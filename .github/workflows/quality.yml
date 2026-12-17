@@ -38,6 +38,12 @@ jobs:
         run: npm run typecheck
       - name: Unit tests
         run: npm test
+      - name: PostgreSQL 17 tools (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          if (!$env:PGBIN) { throw 'Missing runner PostgreSQL clients' }
+          $env:PGBIN >> $env:GITHUB_PATH
+          "UG_PG_BIN=$env:PGBIN" >> $env:GITHUB_ENV
       - name: PostgreSQL integration
         run: npm run test:db
       - name: PostgreSQL 17 clients (Ubuntu)
@@ -51,11 +57,6 @@ jobs:
           fi
           sudo apt-get install -y postgresql-client-17
           echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
-      - name: PostgreSQL 17 clients (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          if (!$env:PGBIN) { throw 'Missing runner PostgreSQL clients' }
-          $env:PGBIN >> $env:GITHUB_PATH
       - name: PostgreSQL 17 clients (macOS)
         if: runner.os == 'macOS'
         run: |

@@ -1,5 +1,6 @@
 import EmbeddedPostgres from 'embedded-postgres'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomInt, randomUUID } from 'node:crypto'
@@ -8,9 +9,47 @@ export const member = randomUUID(),
   colleague = randomUUID(),
   outsider = randomUUID()
 
+// Windows hosted runners cannot start the embedded server directly. Use
+// pg_ctl from the runner installation, never its service or existing data.
+async function startInstalled(bin, options) {
+  const root = options.databaseDir
+  const data = join(root, 'data')
+  const file = join(root, 'password')
+  const run = (tool, args) => execFileSync(join(bin, tool), args, { stdio: 'inherit' })
+  await writeFile(file, options.password + '\n', { mode: 0o600 })
+  try {
+    run('initdb', [
+      '-D',
+      data,
+      '-U',
+      options.user,
+      '-A',
+      options.authMethod,
+      '--pwfile=' + file,
+      ...options.initdbFlags,
+    ])
+  } finally {
+    await rm(file, { force: true })
+  }
+  run('pg_ctl', [
+    'start',
+    '-D',
+    data,
+    '-w',
+    '-l',
+    join(root, 'postgres.log'),
+    '-o',
+    '-h 127.0.0.1 -p ' + options.port,
+  ])
+  return async () => {
+    run('pg_ctl', ['stop', '-D', data, '-m', 'fast', '-w'])
+    await rm(root, { recursive: true, force: true, maxRetries: 3 })
+  }
+}
+
 // Disposable cluster. Only Supabase's roles and JWT helpers are simulated.
 export async function startDatabase(rev1 = false) {
-  const cluster = new EmbeddedPostgres({
+  const options = {
     databaseDir: await mkdtemp(join(tmpdir(), 'ug-')),
     user: 'postgres',
     password: randomUUID(),
@@ -22,9 +61,16 @@ export async function startDatabase(rev1 = false) {
     postgresFlags: ['-h', '127.0.0.1', '-k', ''],
     onLog() {},
     onError() {},
-  })
-  await cluster.initialise()
-  await cluster.start()
+  }
+  const cluster = new EmbeddedPostgres(options)
+  let stopServer
+  if (process.env.UG_PG_BIN) {
+    stopServer = await startInstalled(process.env.UG_PG_BIN, options)
+  } else {
+    await cluster.initialise()
+    await cluster.start()
+    stopServer = () => cluster.stop()
+  }
   const clients = []
   async function connect(id, anonymous = false, database = 'postgres') {
     const client = cluster.getPgClient(database, '127.0.0.1')
@@ -40,7 +86,7 @@ export async function startDatabase(rev1 = false) {
   }
   async function stop() {
     await Promise.all(clients.map((c) => c.end()))
-    await cluster.stop()
+    await stopServer()
   }
   try {
     const admin = await connect()

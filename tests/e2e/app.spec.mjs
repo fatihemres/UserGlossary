@@ -503,10 +503,15 @@ test('reviewed move, edit, base restore and exact XLSX reimport through the work
   await modal(page).getByLabel('Target').fill('Ara')
   await acknowledge()
   await button(page, 'Save changes').click()
-  await expect(page.getByText('Ara', { exact: true })).toBeVisible()
+  // Wait for the saved table value, not the same text in the closing editor.
+  await expect(rows.getByText('Ara', { exact: true })).toBeVisible()
   async function selectBoth() {
     await expect(rows).toHaveCount(2)
-    for (const box of await page.locator('tbody input[type=checkbox]').all()) await box.check()
+    const boxes = rows.getByRole('checkbox')
+    await expect(boxes).toHaveCount(2)
+    await boxes.nth(0).check()
+    await boxes.nth(1).check()
+    await expect(rows.locator('input:checked')).toHaveCount(2)
   }
   await selectBoth()
   await button(page, 'Change scope').click()
