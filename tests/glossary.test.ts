@@ -1,0 +1,13 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { filterTerms, searchTerms, checkConflict, type Term } from '../src/domain/glossary.ts';
+const base: Term = {id:'1', accountId:'uber', productId:null, sourceLocale:'en-US', targetLocale:'tr-TR', source:'Call', target:'Arama', notes:''};
+const row = (id:string, patch:Partial<Term> = {}):Term => ({...base,...patch,id});
+const rows = [base,row('2',{productId:'eats'}),row('3',{productId:'one'}),row('4',{accountId:'cisco'}),row('5',{targetLocale:'ar-SA'}),row('6',{archivedAt:'2026-12-17'})];
+test('All includes all active scopes in account and pair',()=>assert.deepEqual(filterTerms(rows,{...base,productId:null}).map(t=>t.id),['1','2','3']));
+test('product includes General and selected product only',()=>assert.deepEqual(filterTerms(rows,{...base,productId:'eats'}).map(t=>t.id),['1','2']));
+test('search respects source and target locale casing',()=>{const t=row('7',{source:'Internet',target:'İnternet'});assert.equal(searchTerms([t],'internet',{exact:true,field:'source'}).length,1);assert.equal(searchTerms([t],'internet',{exact:true,field:'target'}).length,1);assert.equal(searchTerms([t],'internet',{exact:true,field:'target',caseSensitive:true}).length,0)});
+test('exact duplicate uses same scope and canonical text',()=>assert.deepEqual(checkConflict([base],row('8',{source:' Call '})).duplicates.map(t=>t.id),['1']));
+test('alternative in same or overlapping scope warns',()=>assert.deepEqual(checkConflict(rows,row('8',{productId:'eats',target:'Çağrı'})).conflicts.map(t=>t.id),['1','2']));
+test('unrelated products, other accounts, other locales, archived and self do not conflict',()=>assert.deepEqual(checkConflict([rows[2],rows[3],rows[4],rows[5],row('8')],row('8',{productId:'eats'})),{duplicates:[],conflicts:[]}));
+test('canonical Unicode duplicate',()=>assert.equal(checkConflict([row('9',{source:'Café'})],row('10',{source:'Cafe\u0301'})).duplicates.length,1));

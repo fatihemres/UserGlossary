@@ -1,0 +1,61 @@
+import { createClient } from '@supabase/supabase-js'
+import type { Action, Kind, Selection, Snapshot } from './domain/model'
+
+const url = import.meta.env.VITE_SUPABASE_URL
+const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
+export const client =
+  key &&
+  !key.endsWith('REPLACE_ME') &&
+  /^https:\/\/[^/]+\/?$|^http:\/\/(localhost|127\.0\.0\.1):\d+\/?$/.test(url)
+    ? createClient(url, key, {
+        auth: { persistSession: false, detectSessionInUrl: false },
+        global: { fetch: (input, init) => fetch(input, { ...init, cache: 'no-store' }) },
+      })
+    : null
+
+export async function read(scope: Selection) {
+  const { data, error } = await client!.rpc('glossary_snapshot', {
+    p_account: scope.accountId,
+    p_source: scope.sourceLocale,
+    p_target: scope.targetLocale,
+  })
+  if (error) throw error
+  if (!data || !Array.isArray(data.entries)) throw new Error('Missing snapshot')
+  return data as Snapshot
+}
+export async function write(kind: Kind, action: Action, item: object) {
+  const { data, error } = await client!.rpc('glossary_write', { kind, action, item })
+  if (error) throw error
+  return data as string
+}
+
+export function explain(error: unknown) {
+  const { message, code } = error as { message?: string; code?: string }
+  if (code === '42501' || code === 'PGRST301')
+    return 'Access denied. Ask the project administrator to check your membership.'
+  if (code === '23505') return 'This name or term already exists in this scope.'
+  if (code === '23514') return 'Check the fields. Product names All and General are reserved.'
+  if (message === 'Active dependents') return 'Move or archive active terms and products first.'
+  if (message === 'Review alternatives')
+    return 'Check overlapping translations and add a note. Close and refresh if the glossary has changed.'
+  if (message === 'Stale revision' || message?.startsWith('Inactive') || code === '23503')
+    return 'This record or scope changed. Close and refresh before trying again.'
+  return 'Could not confirm the request. Check the connection and refresh before retrying.'
+}
+
+export async function batch(op: string, context: object, items: object[]) {
+  const { error } = await client!.rpc('glossary_batch', { op, context, items })
+  if (error) throw error
+}
+export async function records(context: object) {
+  const { data, error } = await client!.rpc('glossary_records', { context })
+  if (error) throw error
+  return data as (import('./domain/model').Entry & {
+    kind?: 'account' | 'product'
+    at: string
+    scope: string
+    inactive: boolean
+    actor: string
+    operation: string
+  })[]
+}

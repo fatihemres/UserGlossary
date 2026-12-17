@@ -1,0 +1,39 @@
+# M2 glossary files
+
+## Workflow
+
+Select an account, product filter and language pair. Use **Import** to choose or drop one file, or paste a tab-separated spreadsheet range and choose whether it includes headings. Preview every row. Map source and target to separate columns. Optional mappings are scope, notes, account and both locales. Blank or omitted scope in a custom table uses the current product, or General in All. A row explicitly marked General stays shared. Product names must match an existing active product in the selected account. The product view accepts only that product and General. Recognized account and locale fields must match the destination. Structured formats fix the mapping. Only mapped columns become data.
+
+An invalid row or exact duplicate blocks the entire submission. Correct the input and preview again. Overlapping alternatives need a note on the new row and explicit review. Base terms and noted alternatives can appear in either order. Preview and creation process blank-note rows first, preserving the original preview positions and text. Existing entries still take precedence during validation. A second conflicting translation without a note remains invalid. Changes to the workspace after preview require refresh and a new review. One confirmation commits one transaction. In case of a network interruption check the latest snapshot before retrying.
+
+Import limits are 4 MiB UTF-8 or binary, 1,000 entries, 32 columns, 150 characters per heading, 16,000 UTF-16 units per field. Browser batches are bounded to 7 MB of serialized items and the server checks 8 MiB of JSON text. Extremely large exports can exceed import limits. Split them into smaller selections. Use JSON for exact string interchange. All format readers accept structured glossaries only.
+
+**Selection** uses checkboxes. The heading checkbox selects every search match across all pages, replacing the prior selection. Search changes retain checked rows. Clear selection before switching tasks. Changes of account, product or language and normal refresh clear selection. Move excludes unchanged rows. Confirm the count before a move or archive. History and recycle bin are scoped by account and language. Restore archived accounts first, products next and terms last. Product names displayed in history resolve from stored IDs to current names.
+
+**Export** requests a new snapshot and offers selected entries or the full scope independent of search and pagination. Reopen after a disconnect. Complete exports keep the stable Rev1 name. All eleven formats insert `__SELECTED-<16 hex digits>` immediately before `_USER_GLOSSARY_` for a selection. The selection tag hashes the sorted entry IDs. Reordering the same selection keeps the name. Selecting every row explicitly still labels the file SELECTED. Choose Complete scope to replace a full project source. Applicable product notes remain associated with their product. The user controls downloaded files and clipboard data.
+
+## Supported structures and limits
+
+The ordered columns are `Source`, `Target`, `Scope`, `Notes`, `Account`, `Source locale`, `Target locale`. Product and account notes are guidance metadata. Import creates terms only and never changes catalog notes.
+
+| Format | Supported structure and limitations |
+| --- | --- |
+| Markdown | Rev1 User Glossary heading, account and locale metadata and exact four-column GFM table. Escaped separators, HTML and line breaks decode on import. Line endings normalize to LF. Arbitrary Markdown documents are rejected. |
+| XLSX | Office Open XML workbook. First sheet contains headers then entries. Optional second sheet named Metadata. Plain string exports. Up to 32,767 UTF-16 units per cell and 1,048,575 data rows. |
+| XLS | BIFF8 in a real OLE container with a shared string table and the same sheets. Conservative limit of 3,500 UTF-16 units per cell and 65,535 data rows. Both writers read back cells before download and fail on detected loss. |
+| CSV, TSV, TXT | UTF-8 with BOM, comma for CSV and tab for TSV/TXT. Header first. Fields use double quotes and doubled embedded quotes. Embedded newlines remain inside quotes. No free-form metadata. A protective apostrophe precedes formula-like prefixes, leading tab/CR/LF and existing initial apostrophes. New exports add an eighth column, `User Glossary encoding`, containing `apostrophe-v1` on every data row. Only the exact extended layout with that value authorizes removing one protective apostrophe from eligible cells. Missing or unknown markers in that layout block import. The marker is discarded before field mapping. Spreadsheet applications can reinterpret text on re-save. Prefer XLSX for spreadsheet editing. |
+| JSON | Object with format string `User Glossary 1`, metadata and rows as seven-string arrays in column order. |
+| XML | UTF-8 glossary root, version 1, metadata as JSON text followed by entry elements with source, target, scope, notes, account, sourceLocale and targetLocale children in order. |
+| TBX | Bilingual TBX-Basic subset described below. |
+| HTML | Export only. Escaped standalone reference table, automatic direction, no scripts or remote resources. |
+| PDF | Export only. Browser canvas performs shaping and bidi layout with system fonts. JPEG pages preserve visual appearance. There is no searchable text layer, semantic tagging or editable table. Long tokens may wrap between code points. Up to 250 pages per file. Use HTML for text selection or assistive technology. |
+
+**Literal text and older files.** Ordinary CSV, TSV, TXT and pasted cells preserve leading apostrophes, even with the seven standard headings. For example, `'=literal` stays `'=literal`. In a marked export the same original value is stored as `''=literal`, while `=literal` is stored as `'=literal`. Keep the encoding column intact for exact reimport. Older unmarked M2 exports are indistinguishable from external files. They now load literally. For known older exports only, re-export from the source using Rev1 or explicitly add the eighth heading and marker values to an unchanged copy. Never mark an ordinary spreadsheet as encoded.
+
+Use values-only spreadsheets. The reader uses the displayed text of external numeric and date cells, so Excel formatting can change representation. Detected formulas, links, error cells, merged cells and VBA are rejected. Scripts and external resources are never invoked. XLSX inspection bounds declared expansion to 16 MiB and 200 ZIP members before repacking. Workbook parsing runs in a dedicated worker with a ten-second timeout. XML/TBX input rejects DTDs, entity declarations, comments, CDATA and processing instructions other than the XML declaration. XML markup inside terms must be escaped. No remote schema resolution occurs.
+
+## TBX-Basic DCA profile
+
+Use the [LTAC TBX-Basic 1.2.1 dialect](https://ltac-global.github.io/TBX-Basic_dialect/) with namespace `urn:iso:std:iso:30042:ed-2`, type TBX-Basic, style dca and xml:lang on the root. The file description contains sourceDesc with a single p carrying guidance metadata. The body contains one conceptEntry per translation with a unique ID. Two concept-level admin elements store customerSubset (account) then projectSubset (scope). An optional plain note follows. Exactly two langSec elements in source then target order each carry xml:lang, one termSec and one term. General is the literal scope General. No synonyms within one language section, inline markup, DCT, v2 martif, extra data categories or multilingual concepts beyond the pair. Empty TBX export is blocked.
+
+The importer checks the supported structure locally, then validates row values against the chosen account and pair. A synthetic export also passed the official [Core RNG](https://github.com/LTAC-Global/TBX_Core_RNG) and Basic DCA assertions during M2. This is a restricted interchange profile. Other valid TBX structures may be rejected.

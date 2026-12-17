@@ -1,0 +1,308 @@
+import { before, after, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { startDatabase, member, colleague, outsider } from './postgres.mjs'
+
+let db, a, b, accountId, productId
+const write = async (client, kind, action, item) =>
+  (await client.query('select public.glossary_write($1,$2,$3) id', [kind, action, item])).rows[0].id
+const read = async (c, account = accountId, source = 'en-US', target = 'tr-TR') =>
+  (await c.query('select public.glossary_snapshot($1,$2,$3) data', [account, source, target])).rows[0]
+    .data
+const term = (patch = {}) => ({
+  accountId,
+  productId: null,
+  sourceLocale: 'en-US',
+  targetLocale: 'tr-TR',
+  source: 'Café',
+  target: 'Kafe',
+  notes: '',
+  ...patch,
+})
+before(async () => {
+  db = await startDatabase()
+  a = await db.connect(member)
+  b = await db.connect(colleague)
+  accountId = await write(a, 'account', 'create', { name: 'Test' })
+  productId = await write(a, 'product', 'create', { accountId, name: 'Web' })
+})
+after(async () => db?.stop())
+
+test('no anonymous, anonymous-JWT, uninvited or revoked access', async () => {
+  const anon = await db.connect(null)
+  await assert.rejects(read(anon), { code: '42501' })
+  await assert.rejects(anon.query('select * from accounts'), { code: '42501' })
+  await assert.rejects(write(anon, 'account', 'create', { name: 'No' }), { code: '42501' })
+  await db.admin.query('update provisioned_members set active=false where user_id=$1', [colleague])
+  try {
+    for (const client of [await db.connect(member, true), await db.connect(outsider), b]) {
+      assert.equal((await client.query('select * from accounts')).rowCount, 0)
+      await assert.rejects(read(client), { code: '42501' })
+      await assert.rejects(write(client, 'account', 'create', { name: 'No' }), { code: '42501' })
+      await assert.rejects(client.query('insert into provisioned_members(user_id) values(auth.uid())'), {
+        code: '42501',
+      })
+      await assert.rejects(client.query('update provisioned_members set active=true'), { code: '42501' })
+    }
+  } finally {
+    await db.admin.query('update provisioned_members set active=true where user_id=$1', [colleague])
+  }
+})
+test('members cannot change membership, bypass revisions, delete data or forge history', async () => {
+  for (const sql of [
+    'select * from provisioned_members',
+    'update provisioned_members set active=true',
+    'insert into provisioned_members(user_id) values(auth.uid())',
+    'delete from accounts',
+    "update products set name='x'",
+    'insert into glossary_entries default values',
+    'delete from entry_history',
+    'truncate glossary_state',
+  ])
+    await assert.rejects(a.query(sql), { code: '42501' })
+})
+test('parent scope, locale isolation, reserved names, archived parents and stale catalog writes', async () => {
+  for (const name of [' All ', 'GENERAL'])
+    await assert.rejects(write(a, 'product', 'create', { accountId, name }), { code: '23514' })
+  const id = await write(a, 'account', 'create', { name: 'Other' })
+  await assert.rejects(write(a, 'term', 'create', term({ accountId: id, productId })), { code: '23503' })
+  await assert.rejects(write(a, 'term', 'create', term({ targetLocale: 'tr' })), { code: '23514' })
+  await write(a, 'account', 'edit', { id, revision: 1, name: 'Other 2' })
+  await assert.rejects(write(b, 'account', 'archive', { id, revision: 1 }), /Stale revision/)
+  await write(b, 'account', 'archive', { id, revision: 2 })
+  await assert.rejects(write(a, 'term', 'create', term({ accountId: id })), /Inactive/)
+  await assert.rejects(write(a, 'product', 'create', { accountId: id, name: 'x' }), /Inactive/)
+  await assert.rejects(write(a, 'account', 'archive', { id: accountId, revision: 1 }), /dependents/)
+  await write(b, 'account', 'restore', { id, revision: 3 })
+  await write(a, 'term', 'create', term({ accountId: id, targetLocale: 'ar-SA', target: 'قهوة' }))
+  assert.equal((await read(b, id)).entries.length, 0)
+  assert.equal((await read(b, id, 'en-US', 'ar-SA')).entries[0].target, 'قهوة')
+  assert.equal((await read(b, accountId, 'en-US', 'ar-SA')).entries.length, 0)
+})
+test('concurrent null-scope NFC duplicates and stale edits have one winner, with atomic history', async () => {
+  const results = await Promise.allSettled([
+    write(a, 'term', 'create', term()),
+    write(b, 'term', 'create', term({ source: '\tCafe\u0301\u00a0' })),
+  ])
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
+  assert.equal(results.find((r) => r.status === 'rejected').reason.code, '23505')
+  const [row] = (await read(b)).entries
+  const edits = await Promise.allSettled(
+    [a, b].map((c, i) => write(c, 'term', 'edit', { ...row, target: 'Edit' + i })),
+  )
+  assert.equal(edits.filter((r) => r.status === 'fulfilled').length, 1)
+  assert.match(edits.find((r) => r.status === 'rejected').reason.message, /Stale revision/)
+  const before = await read(a)
+  await write(b, 'term', 'archive', { id: row.id, revision: 2 })
+  const archived = await read(a)
+  assert.equal(archived.revision, before.revision + 1)
+  assert.equal(archived.entries.length, 0)
+  await write(a, 'term', 'restore', { id: row.id, revision: 3 })
+  const history = (
+    await a.query('select * from entry_history where entry_id=$1 order by revision', [row.id])
+  ).rows
+  assert.deepEqual(
+    history.map((r) => r.operation),
+    ['create', 'edit', 'archive', 'restore'],
+  )
+  assert.equal(history[2].actor_id, colleague)
+  assert.equal(history[3].snapshot.revision, 4)
+  assert.equal(history[3].snapshot.archived_at, null)
+  await write(a, 'term', 'archive', { id: row.id, revision: 4 })
+  await write(a, 'term', 'create', before.entries[0])
+  await assert.rejects(write(b, 'term', 'restore', { id: row.id, revision: 5 }), { code: '23505' })
+})
+test('overlapping alternatives require current review and a note, unrelated scopes remain valid', async () => {
+  const variant = term({ source: 'call', target: 'Çağrı', productId })
+  await write(a, 'term', 'create', variant)
+  const other = await write(a, 'product', 'create', { accountId, name: 'Mobile' })
+  await write(b, 'term', 'create', { ...variant, productId: other, target: 'Arama' })
+  const general = term({ source: 'Call', target: 'Ara', reviewedRevision: (await read(b)).revision })
+  await assert.rejects(write(b, 'term', 'create', general), /Review alternatives/)
+  await assert.rejects(
+    write(b, 'term', 'create', { ...general, reviewedRevision: 0, notes: 'Verb' }),
+    /Review alternatives/,
+  )
+  await write(b, 'term', 'create', { ...general, notes: 'Verb' })
+  await assert.rejects(write(a, 'product', 'archive', { id: productId, revision: 1 }), /dependents/)
+})
+test('concurrent archive and child creation cannot leave an active orphan', async () => {
+  const id = await write(a, 'product', 'create', { accountId, name: 'Race' })
+  const results = await Promise.allSettled([
+    write(b, 'product', 'archive', { id, revision: 1 }),
+    write(a, 'term', 'create', term({ productId: id, source: 'Race' })),
+  ])
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
+  assert.equal(
+    (
+      await a.query(
+        'select 1 from products p join glossary_entries e on e.product_id=p.id where p.archived_at is not null and e.archived_at is null',
+      )
+    ).rowCount,
+    0,
+  )
+})
+
+test('product restore and duplicate guards preserve scope after archive', async () => {
+  const id = await write(a, 'product', 'create', { accountId, name: 'Recovery' })
+  const input = term({ source: 'Help', target: 'Yardım', productId: id })
+  const termId = await write(a, 'term', 'create', input)
+  await write(a, 'term', 'archive', { id: termId, revision: 1 })
+  await write(a, 'product', 'archive', { id, revision: 1 })
+  await assert.rejects(write(a, 'term', 'restore', { id: termId, revision: 2 }), /Inactive/)
+  await write(a, 'product', 'restore', { id, revision: 2 })
+  await write(b, 'term', 'restore', { id: termId, revision: 2 })
+  await assert.rejects(write(a, 'term', 'create', input), { code: '23505' })
+  await write(a, 'term', 'create', { ...input, source: 'HELP' })
+  assert.equal((await read(a)).entries.filter((t) => t.productId === id).length, 2)
+})
+
+test('Turkish comparisons, long notes and complete snapshots over 1,000 rows', async () => {
+  const input = term({
+    sourceLocale: 'tr-TR',
+    targetLocale: 'en-US',
+    source: 'İletişim',
+    target: 'Contact',
+    notes: 'Σ'.repeat(4000),
+  })
+  await write(a, 'term', 'create', input)
+  await assert.rejects(
+    write(b, 'term', 'create', { ...input, source: 'iletişim', target: 'Communication' }),
+    /Review alternatives/,
+  )
+  await db.admin.query(
+    `insert into glossary_entries(account_id,source_locale,target_locale,source,target,updated_by)
+    select $1,'tr-TR','en-US','Kaynak '||i,'Target '||i,$2 from generate_series(1,1001) i`,
+    [accountId, member],
+  )
+  const { entries } = await read(b, accountId, 'tr-TR', 'en-US')
+  assert.equal(entries.length, 1002)
+  assert.equal(entries.find((t) => t.source === input.source).notes, input.notes)
+})
+
+const batch = async (client, op, context, items) =>
+  (await client.query('select glossary_batch($1,$2,$3) n', [op, context, JSON.stringify(items)])).rows[0]
+    .n
+const records = async (client, ctx) =>
+  (await client.query('select glossary_records($1) records', [ctx])).rows[0].records
+async function context() {
+  return {
+    accountId,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    revision: (await read(a)).revision,
+  }
+}
+test('management RPCs reject anonymous, uninvited and anonymous JWT callers', async () => {
+  const ctx = await context()
+  for (const c of [await db.connect(null), await db.connect(outsider), await db.connect(member, true)]) {
+    await assert.rejects(batch(c, 'create', ctx, [term()]), { code: '42501' })
+    await assert.rejects(records(c, ctx), { code: '42501' })
+  }
+})
+test('batch rollback covers history, state, duplicates, unreviewed alternatives and isolation', async () => {
+  const ctx = await context()
+  const input = term({ source: 'Bulk' })
+  const before = (await a.query('select count(*) from entry_history')).rows
+  for (const second of [
+    input,
+    { ...input, target: 'Different', notes: 'Context' },
+    term({ accountId: member }),
+    term({ sourceLocale: 'tr-TR' }),
+    term({ productId: member }),
+  ]) {
+    await assert.rejects(batch(a, 'create', ctx, [input, second]))
+    assert.equal((await context()).revision, ctx.revision)
+    assert.deepEqual((await a.query('select count(*) from entry_history')).rows, before)
+  }
+  assert.equal(
+    await batch(a, 'create', { ...ctx, reviewed: true }, [
+      input,
+      { ...input, target: 'Different', notes: 'Verb' },
+    ]),
+    2,
+  )
+})
+test('concurrent batches serialize, stale rows roll back, history and trash retain actor and scope', async () => {
+  const ctx = await context()
+  const run = await Promise.allSettled(
+    [a, b].map((c, i) =>
+      batch(c, 'create', ctx, [
+        term({ source: 'Race A', target: String(i) }),
+        term({ source: 'Race B' }),
+      ]),
+    ),
+  )
+  assert.equal(run.filter((r) => r.status === 'fulfilled').length, 1)
+  assert.match(run.find((r) => r.status === 'rejected').reason.message, /Stale/)
+  const rows = async () => (await read(a)).entries.filter((r) => /^Race [AB]$/.test(r.source))
+  const active = await rows()
+  assert.equal(active.length, 2)
+  const move = { ...(await context()), destination: productId }
+  await assert.rejects(batch(a, 'move', move, [active[0], { ...active[1], revision: 99 }]), /Stale/)
+  await assert.rejects(batch(a, 'move', { ...move, accountId: member }, active), /Stale/)
+  assert.equal((await rows())[0].productId, null)
+  await batch(a, 'move', move, active)
+  const moved = await rows()
+  assert.ok(moved.every((t) => t.productId === productId))
+  await batch(b, 'archive', await context(), moved)
+  const archived = (await records(a, ctx)).filter((t) => /^Race [AB]$/.test(t.source))
+  assert.equal(archived.length, 2)
+  await batch(b, 'restore', await context(), archived)
+  const history = await records(a, { ...ctx, entryId: archived[0].id })
+  assert.deepEqual(
+    history.map((h) => h.operation),
+    ['restore', 'archive', 'edit', 'create'],
+  )
+  assert.equal(history[0].actor, colleague)
+  assert.equal(history[3].scope, 'General')
+  assert.deepEqual(await records(a, { ...ctx, entryId: archived[0].id, accountId: member }), [])
+})
+
+for (const reverse of [false, true])
+  test(
+    'batch imports base, same-scope and product alternatives with raw notes, reversed=' + reverse,
+    async () => {
+      const source = reverse ? 'Call reversed' : 'Call forward'
+      const base = term({ source, target: 'Arama', notes: '\u00a0 ' })
+      const rows = [
+        base,
+        { ...base, target: 'Çağrı', notes: 'Technical context' },
+        { ...base, productId, target: 'Ara', notes: 'Button' },
+      ]
+      if (reverse) rows.reverse()
+      const ctx = await context()
+      await assert.rejects(batch(a, 'create', ctx, rows), /Review alternatives/)
+      assert.equal((await context()).revision, ctx.revision)
+      assert.equal(await batch(a, 'create', { ...ctx, reviewed: true }, rows), 3)
+      const created = (await read(b)).entries.filter((t) => t.source === source)
+      assert.equal(created.length, 3)
+      for (const { id, revision, ...fields } of created) {
+        assert.ok(rows.some((t) => t.target === fields.target))
+        assert.deepEqual(
+          fields,
+          rows.find((t) => t.target === fields.target),
+        )
+        assert.equal(revision, 1)
+        const history = await records(b, { ...ctx, entryId: id })
+        assert.equal(history.length, 1)
+        assert.equal(history[0].actor, member)
+      }
+      await assert.rejects(batch(b, 'create', { ...ctx, reviewed: true }, rows), /Stale revision/)
+    },
+  )
+test('reordered batch rolls back base, revision and history on a late duplicate or existing conflict', async () => {
+  const noted = term({ source: 'Existing note', target: 'Çağrı', notes: 'Technical context' })
+  await write(a, 'term', 'create', noted)
+  const ctx = { ...(await context()), reviewed: true }
+  const fresh = term({ source: 'Rollback base', target: 'Arama' })
+  const before = (await a.query('select count(*) from entry_history')).rows
+  await assert.rejects(batch(b, 'create', ctx, [noted, fresh]), { code: '23505' })
+  await assert.rejects(
+    batch(b, 'create', ctx, [fresh, { ...noted, notes: '', target: 'Arama' }]),
+    /Review alternatives/,
+  )
+  assert.equal((await context()).revision, ctx.revision)
+  assert.deepEqual((await a.query('select count(*) from entry_history')).rows, before)
+  assert.ok(!(await read(b)).entries.some((t) => t.source === fresh.source))
+})

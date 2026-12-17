@@ -1,0 +1,31 @@
+# Changelog
+
+## Unreleased — V1.0.0
+- M0: prepared Codex kickoff, product specification, architectural baseline and milestone gates.
+- Carried forward existing TypeScript domain starter and tests.
+
+### 2026-12-17 — Audit baseline
+- Targeted review accepted M2-001, M2-002 and M2-003. Independent technical and security audit and production approval remain pending. M3 is on hold.
+
+### 2026-12-17 — M2 Rev1
+- M2-001. Validate and insert unqualified base terms first regardless of file order. Preserve row references and require review of overlapping alternatives. Adds migration 202612170003.
+- M2-002. Mark protected CSV, TSV and TXT rows explicitly. Preserve literal apostrophes in unmarked files and clipboard data.
+- M2-003. Separate selected filenames with SELECTED and a stable selection tag in every adapter. Complete-scope names remain unchanged.
+
+### 2026-12-17 — M2 review
+- Recorded independent technical approval of M1 Rev1 and closure of M1-001 through M1-003. Live Supabase and actual platforms remain release gates.
+- Added all eleven exports and nine structured imports, selection across search results, file drop, spreadsheet paste, mapping, validation and transactional confirmation.
+- Added versioned batch and record RPCs, bulk archive and moves, recycle bin, restoration and actor-attributed history.
+- Added synthetic recovery drill, multilingual PDF evidence, TBX validation, browser coverage and operating guides. No deployment or M3 work.
+
+### 2026-12-17 — M1 Rev1
+- M1-001. Markdown labels product notes in All and limits selected exports to the applicable product guidance.
+- M1-002. Shared export filenames distinguish All from a product and include a stable tag from the original names.
+- M1-003. Going offline invalidates export. Reopening after reconnection requests current data.
+
+### 2026-12-17 — M1 review
+- Added a runnable React glossary with invite-only access, account/product/pair selection, search, sorting, contextual alternatives, clipboard and archival workflows.
+- Added Supabase migration, membership policies, atomic revision checks, history, active identity constraints, restore support and archive guards.
+- Added complete-scope Markdown download and copy with UTC metadata and stable locale filenames.
+- Made Windows 10/11 and macOS browser and PWA acceptance mandatory for V1. Added PostgreSQL integration and Playwright Chromium/WebKit tests alongside the starter and Vitest coverage.
+- Added setup instructions and review evidence. No external resources created or deployments made.

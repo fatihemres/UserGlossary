@@ -1,0 +1,24 @@
+# Decision log
+
+| ID | Decision | Status |
+|---|---|---|
+| D001 | Shared glossary only; no document ingestion/term extraction, AI API, CAT or QA engine. | Agreed |
+| D002 | Account → product, default All; General stored as null; selected product includes General; scope shown. | Agreed |
+| D003 | Source, target, notes, full language pair, dates; context alternatives with conflict warning. | Agreed |
+| D004 | Export standalone glossary for freelancers and GPT project/chat sources; multiple formats per spec; no direct AI integration. | Agreed |
+| D005 | Online first, installable PWA; React/TS/Vite, Supabase, Cloudflare Pages, private Git. | Working baseline |
+| D006 | No V1 role UI; invite-only equal access with backend enforcement; PM/Translator permissions V2. | Working baseline / security requirement |
+| D007 | Codex is implementation agent; owner selects GPT Astra 6.3 in their Codex environment. ChatGPT is PM/architect/QA. | Agreed |
+| D008 | Deliver M1 first, then M2 and M3 after review. No scope expansion; no paid or external resources without approval. | Working baseline |
+
+Record new material decisions here with rationale, status, and date. Do not treat implementation assumptions as owner approval.
+
+| ID | Date | Decision and rationale | Status |
+|---|---|---|---|
+| D009 | 2026-12-17 | Windows 10/11 and macOS browser and PWA support, one codebase, portable workflows and Playwright Chromium/WebKit coverage are V1 release criteria. No native clients. | Product Owner requirement |
+| D010 | 2026-12-17 | Use a shared change counter for transactional ordering and export metadata. Fetch complete account/pair snapshots for a small team. | M1 implementation assumption, review at pilot |
+| D011 | 2026-12-17 | In-memory sessions and explicit refresh minimize persistent private state. Keep the signed-in page open while working. | M1 implementation assumption |
+| D012 | 2026-12-17 | Use plain CSS and Lucide icons for the small interface. Defer optional CSV/TSV to M2 alongside other adapters. | M1 implementation choice |
+| D013 | 2026-12-17 | M1 Rev1 accepted after independent review. M1-001 through M1-003 closed. Proceed only through M2. | Approved |
+| D014 | 2026-12-17 | Reuse the locked Rev1 mutation path for each item in one atomic batch. Cap changes at 1,000 rows to limit transaction duration. | M2 review |
+| D015 | 2026-12-17 | Use the documented bilingual TBX-Basic DCA subset and browser-shaped PDF image pages. Keep structured source formats for editing. | M2 review |
