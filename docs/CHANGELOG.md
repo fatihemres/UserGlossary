@@ -4,6 +4,12 @@
 - M0: prepared Codex kickoff, product specification, architectural baseline and milestone gates.
 - Carried forward existing TypeScript domain starter and tests.
 
+### 2026-12-17 — M2 acceptance and CI foundation
+- M2 Rev2 accepted after independent verification. F-01 through F-08 closed and PR #1 merged.
+- PR #2 adds three-platform verification, dedicated browser smoke tests, security checks, Dependabot proposals and permanent visual review gates.
+- Corrected overlapping picker icons seen in WebKit during visual inspection. Added a geometry regression check and before-and-after evidence.
+- Production and M3 remain unauthorized. See the [CI report](CI_QUALITY_GATE_REPORT.md).
+
 ### 2026-12-17 — M2 Rev2 for review
 - F-01–F-04. Apply one reviewed conflict rule to edits, restoration and destination scopes. Migration 004 checks legacy data and indexes bounded folded keys.
 - F-05–F-06. Preserve XLSX text, inspect XML structures and enforce streamed expansion limits.
