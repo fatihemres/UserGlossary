@@ -252,20 +252,20 @@ form label {
 .selectbox {
   flex: 1;
   min-width: 0;
-  position: relative;
+  display: flex;
+  align-items: center;
+  padding-left: 13px;
+  gap: 7px;
 }
 .selectbox svg {
-  position: absolute;
-  pointer-events: none;
-  top: 12px;
-  left: 13px;
+  flex-shrink: 0;
   color: #65758a;
 }
 .selectbox select {
   border: 0;
   box-shadow: none;
-  padding-left: 39px;
-  width: 100%;
+  padding-left: 0;
+  flex: 1;
   font-weight: 500;
 }
 .picker .icon {

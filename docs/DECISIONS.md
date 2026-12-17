@@ -24,3 +24,6 @@ Record new material decisions here with rationale, status, and date. Do not trea
 | D015 | 2026-12-17 | Use the documented bilingual TBX-Basic DCA subset and browser-shaped PDF image pages. Keep structured source formats for editing. | M2 review |
 | D016 | 2026-12-17 | Apply one symmetric conflict rule across all writes. Compare final move positions and verify exact folded strings after a bounded hash lookup. Keep the workspace lock and actor history. | M2 Rev2 review |
 | D017 | 2026-12-17 | Count field limits in Unicode code points. Reuse fflate for incremental inflation and use saxes for namespace-aware XML inspection in the worker, where DOMParser is unavailable. | M2 Rev2 review |
+| D018 | 2026-12-17 | M2 Rev2 accepted after independent verification of F-01–F-08. Merge PR #1 with both parents preserved. | Technical PM accepted |
+| D019 | 2026-12-17 | Require smoke, visual inspection, both engines, real disposable PostgreSQL and successful three-OS CI before implementation merges. Use geometric layout checks and reviewed synthetic evidence. | CI review |
+| D020 | 2026-12-17 | Public source, private glossary data. Use SHA-pinned read-only PR jobs with isolated CodeQL upload, native repository protections and human review of dependency proposals. | CI review |

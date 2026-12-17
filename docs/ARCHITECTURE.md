@@ -1,7 +1,7 @@
 # Architecture baseline
 
 ## Stack
-React + TypeScript + Vite; Tailwind CSS and shadcn/ui as needed, not a large custom design system. Supabase PostgreSQL + Auth + JS SDK. Cloudflare Pages for the eventual static PWA. Vitest for application unit tests, Playwright for E2E. Private Git repository. No separate custom API server by default. Free-tier target, not a guaranteed operating cost or SLA.
+React + TypeScript + Vite; Tailwind CSS and shadcn/ui as needed, not a large custom design system. Supabase PostgreSQL + Auth + JS SDK. Cloudflare Pages for the eventual static PWA. Vitest for application unit tests, Playwright for E2E. Public Git repository with synthetic examples only. No separate custom API server by default. Free-tier target, not a guaranteed operating cost or SLA.
 
 ## Data
 - accounts: id, name, notes, timestamps, archive state.
@@ -20,7 +20,7 @@ Local synthetic test data only until hosting approval. Versioned SQL migrations 
 
 ## Shared platform contract (required for V1)
 
-One React/TypeScript build serves the browser and installed PWA on Windows 10/11 and macOS. Target supported Chrome and Edge on both platforms and Safari where available. No native wrappers (including Electron or Tauri), per-OS builds or hardcoded paths. Use portable npm commands. Test-only PostgreSQL tooling resolves the appropriate binary via npm with the same harness on each OS.
+One React/TypeScript build serves the browser and installed PWA on Windows 10/11 and macOS. Target supported Chrome and Edge on both platforms and Safari where available. No native wrappers (including Electron or Tauri), per-OS builds or hardcoded paths. Use portable npm commands. The test harness uses disposable PostgreSQL 17. By default it resolves platform binaries via npm. Windows CI uses the installed PostgreSQL 17 tools to start a private temporary data directory on loopback.
 
 Use keyboard events for Ctrl (Windows) and Cmd (macOS), accessible controls and explicit clipboard gestures with manual fallback. Use the browser file input and drop events for the same File-based import path in M2. Generate exports from bytes via Blob and download links. Avoid mandatory browser-specific filesystem APIs. Restrict M3 PWA caching to static assets. Verify installation and updates on both systems. Playwright Chromium and WebKit runs plus a documented real-platform matrix are release gates. See PRODUCT_SPEC.md for acceptance tests.
 
@@ -38,3 +38,9 @@ The second migration exposes an invoker batch wrapper and a read-only records RP
 Migration 004 shares one private mutation implementation between single and batch callers. Only the owner can pass the list of pending moves. The public RPCs and authenticated grants remain unchanged. Moves compare each final position with stationary and already placed rows. Each pair is checked when the second arrives. The transaction rolls back on any error. A partial index filters active candidates by account, locale pair and SHA-256 of the locale-folded source. Full folded equality and product overlap still decide conflicts. Check constraints validate all stored fields including archived rows. See the [upgrade procedure](M2_REV2_REMEDIATION_REPORT.md#upgrade-procedure).
 
 File parsing stays in the browser. A shared grid feeds mapping, validation, preview and explicit confirmation. Spreadsheet parsing uses a short-lived worker. Excel and PDF writers load on demand. A fresh snapshot feeds the existing filename helper and selected or complete export. File sizes and profile constraints are in [FORMATS.md](FORMATS.md). The [backup drill](BACKUP_RESTORE.md) uses command-line tools outside the frontend.
+
+## Continuous integration
+
+The quality workflow runs Node 24 with the lockfile on Ubuntu, Windows and macOS. Each job runs actual database integration and restore tests. The Playwright preview uses a synthetic loopback URL and intercepts Supabase HTTP requests. RPC calls run real SQL in isolated clusters. The tests do not contact production. The standalone smoke file also runs in the full matrix. Layout checks measure geometry at fixed widths and preserve platform font differences. Reviewers inspect rendered screenshots separately.
+
+Read-only verification and npm auditing are separate from CodeQL analysis. Only CodeQL receives security event upload permission. It analyzes source without running the project build. Action pins, failure artifact limits, advisory coverage and operator checks are documented in the [CI report](CI_QUALITY_GATE_REPORT.md). No deployment workflow is configured.

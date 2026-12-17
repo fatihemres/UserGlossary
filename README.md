@@ -1,6 +1,6 @@
 # User Glossary
 
-Private shared terminology for localization teams. M1 Rev1 was approved. The independent M2 Rev1 audit requested changes. M2 Rev2 addresses F-01 through F-08 for review. Production approval remains pending. M3 is on hold. The app uses React, TypeScript, Vite and the Supabase JS SDK. All active members share every account. Accounts separate terminology, not user permissions.
+Private shared terminology for localization teams. M1 Rev1 was approved. M2 Rev2 passed independent verification and was merged in [PR #1](https://github.com/fatihemres/UserGlossary/pull/1). The [CI foundation](docs/CI_QUALITY_GATE_REPORT.md) is under review. Production approval remains pending. M3 is on hold. The app uses React, TypeScript, Vite and the Supabase JS SDK. All active members share every account. Accounts separate terminology, not user permissions.
 
 [Rev2 remediation and migration](docs/M2_REV2_REMEDIATION_REPORT.md) · [M2 remediation report](docs/M2_REMEDIATION_REPORT.md) · [M2 implementation report](docs/M2_IMPLEMENTATION_REPORT.md) · [Formats and workflow](docs/FORMATS.md) · [Recovery](docs/BACKUP_RESTORE.md)
 
@@ -17,10 +17,13 @@ npm run lint
 npm run typecheck
 npm test
 npm run test:db
+npm run test:smoke
 npm run test:e2e
 npm run build
 npm run dev
 ```
+
+The smoke command runs one complete synthetic lifecycle in each engine. The full browser suite includes those cases, so CI invokes the full suite once. Inspect the generated PNGs in test-results/local before handoff. On Linux use `npx playwright install --with-deps chromium webkit`. The hosted Windows job sets `UG_PG_BIN` to the trusted PostgreSQL 17 tools directory to run a disposable cluster with initdb and pg_ctl. No existing service or database is used. See [the quality gates](AGENTS.md#permanent-definition-of-done).
 
 For a separate recovery drill install PostgreSQL 17 client tools on PATH and run `npm run test:backup`. The ordinary suite only needs the temporary database package. A fresh install downloads SheetJS CE from the official SheetJS CDN.
 

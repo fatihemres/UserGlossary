@@ -22,3 +22,15 @@ Implement the active milestone rather than stopping at a proposal. Run lint, typ
 - Use portable scripts, standard Web APIs and feature detection. Avoid OS-specific dependencies, assumptions and hardcoded paths. Use Ctrl on Windows and Cmd on macOS. Provide accessible alternatives for clipboard denial, file selection, drag-and-drop, import and export.
 - Run Playwright against Chromium and WebKit for UI changes. Document evidence and platform limitations. Verify browser use, PWA installation and private-cache exclusion on the actual release matrix before V1. Engine tests alone do not establish platform or branded-browser compatibility. Never claim unverified native compatibility.
 - Follow the milestone gates. Apply these requirements as each workflow lands and keep every unverified release check open.
+
+## Permanent Definition of Done
+
+Apply these gates to every implementation and remediation, including test or build infrastructure. Compilation and unit tests alone are insufficient.
+
+1. Use synthetic data only. Run a clean lockfile install, lint, typecheck, unit tests, relevant PostgreSQL integrations and backup/restore checks, and the production build. Add regression tests for confirmed defects. Reproduce the failure, fix in-scope defects and verify the fix.
+2. Run `npm run test:smoke` and `npm run test:e2e` (Chromium and WebKit). Launch and interact with the rendered application. Exercise core workflows, new behavior and affected existing flows, including forms, menus, buttons, confirmations, dialogs and keyboard navigation. Inspect browser errors, unhandled exceptions and critical network failures. Isolate intentional negative responses and assert them explicitly.
+3. Visually inspect rendered screenshots at representative desktop, tablet and narrow widths. Check alignment, clipping, overflow, legibility, accessible names, focus, multilingual and RTL content. Exercise relevant empty, loading, disabled, error and offline states. Check both themes when implemented. Capture sanitized before-and-after evidence for meaningful UI changes. Prefer stable layout assertions over cross-platform pixel matching. Never auto-approve changed baselines.
+4. Record commands, results, visual observations, limitations and any blocked or unverified checks in the task report. Report unresolved findings explicitly. Engine runs do not qualify native OS, branded browsers, clipboard or installed PWA behavior.
+5. Use a pull request for changes to main. Verify successful CI on the final review revision and resolve conversations before merge. Inspect failures and fix their causes. Do not bypass gates or expose secrets to PRs. Retain explicit scope, release and deployment approval gates.
+
+For prose-only changes verify accuracy, links, examples, consistency and the diff. Normal PR checks still run. Local database, build, browser and screenshot work can be omitted when no executable, configuration, UI or behavior changes are involved. Test or workflow edits are implementation changes.
