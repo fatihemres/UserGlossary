@@ -29,6 +29,22 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
       ),
     )
     expect(overflow, name + ' horizontal overflow').toBe(false)
+    if (['desktop', 'tablet', 'mobile'].includes(name)) {
+      const pickers = page.locator('.selectbox')
+      await expect(pickers).toHaveCount(2)
+      const aligned = await pickers.evaluateAll((boxes) =>
+        boxes.every((box) => {
+          const icon = box.querySelector('svg').getBoundingClientRect()
+          const select = box.querySelector('select').getBoundingClientRect()
+          return (
+            icon.right <= select.left &&
+            select.width > 0 &&
+            Math.abs(icon.y + icon.height / 2 - select.y - select.height / 2) < 2
+          )
+        }),
+      )
+      expect(aligned, name + ' picker icons must be centered beside their fields').toBe(true)
+    }
     await page.screenshot({
       path: info.outputPath(name + '.png'),
       animations: 'disabled',
