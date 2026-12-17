@@ -22,3 +22,5 @@ Record new material decisions here with rationale, status, and date. Do not trea
 | D013 | 2026-12-17 | M1 Rev1 accepted after independent review. M1-001 through M1-003 closed. Proceed only through M2. | Approved |
 | D014 | 2026-12-17 | Reuse the locked Rev1 mutation path for each item in one atomic batch. Cap changes at 1,000 rows to limit transaction duration. | M2 review |
 | D015 | 2026-12-17 | Use the documented bilingual TBX-Basic DCA subset and browser-shaped PDF image pages. Keep structured source formats for editing. | M2 review |
+| D016 | 2026-12-17 | Apply one symmetric conflict rule across all writes. Compare final move positions and verify exact folded strings after a bounded hash lookup. Keep the workspace lock and actor history. | M2 Rev2 review |
+| D017 | 2026-12-17 | Count field limits in Unicode code points. Reuse fflate for incremental inflation and use saxes for namespace-aware XML inspection in the worker, where DOMParser is unavailable. | M2 Rev2 review |

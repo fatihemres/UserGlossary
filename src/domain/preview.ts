@@ -1,4 +1,4 @@
-import { checkConflict, type Scope, type Term } from './glossary'
+import { assess, validField, type Scope, type Term } from './glossary'
 import { productName, type Snapshot } from './model'
 import { headers, type Grid } from '../formats/common'
 
@@ -11,7 +11,8 @@ export function mapping(grid: Grid) {
 export function preview(grid: Grid, map: number[], data: Snapshot, scope: Scope) {
   const account = data.accounts.find((a) => a.id === scope.accountId)!
   return grid.rows.map((r, i) => {
-    const [source, target, label, notes, name, src, dst] = map.map((k) => r[k] ?? '')
+    const fields = map.map((k) => r[k] ?? '')
+    const [source, target, label, notes, name, src, dst] = fields
     const productId = !label.trim()
       ? scope.productId
       : label === 'General'
@@ -20,10 +21,8 @@ export function preview(grid: Grid, map: number[], data: Snapshot, scope: Scope)
     const term = { ...scope, id: 'new-' + i, source, target, productId: productId ?? null, notes }
     let error = ''
     if (!source.trim() || !target.trim()) error = 'Source and target required'
-    else if (
-      r.some((v) => v.length > 16000 || /\p{Cc}/u.test(v.replace(/[\n\r\t]/g, '')) || /\p{Cs}/u.test(v))
-    )
-      error = 'Invalid control character or field over 16,000 characters'
+    else if (fields.some((v) => !validField(v)))
+      error = 'Unsupported character or field over 16,000 characters'
     else if (
       (map[4] >= 0 && name !== account.name) ||
       (map[5] >= 0 && src !== scope.sourceLocale) ||
@@ -44,7 +43,8 @@ export function review(candidates: Candidate[], data: Snapshot, creating = true)
     if (!index.has(key)) index.set(key, [])
     return index.get(key)!
   }
-  for (const t of data.entries) bucket(t).push(t)
+  const replacing = new Set(creating ? [] : candidates.map(({ term }) => term.id))
+  for (const t of data.entries) if (!replacing.has(t.id)) bucket(t).push(t)
   // Match batch creation order without moving the user's preview rows.
   const order = candidates.map((_, i) => i)
   const hasNotes = (i: number) => Number(!!candidates[i].term.notes.trim())
@@ -56,14 +56,10 @@ export function review(candidates: Candidate[], data: Snapshot, creating = true)
   function validate({ term, error }: Candidate) {
     if (error) return { term, error, warning: '' }
     const rows = bucket(term)
-    const { duplicates, conflicts } = checkConflict(rows, term)
-    const others = conflicts.filter(
-      (c) =>
-        c.target.trim().normalize() !== term.target.trim().normalize() ||
-        c.notes.trim().normalize() !== term.notes.trim().normalize(),
-    )
+    const { duplicates, alternatives: others, needsNote } = assess(rows, term)
     if (duplicates.length) error = 'Duplicate in this scope'
-    else if (others.length && !term.notes.trim()) error = 'Add a note for this alternative'
+    else if (needsNote)
+      error = 'Two overlapping translations need context. Add a note to one or choose a different scope.'
     const warning = others.length
       ? 'Review ' +
         others.length +
@@ -74,7 +70,7 @@ export function review(candidates: Candidate[], data: Snapshot, creating = true)
         ' · ' +
         others[0].notes
       : ''
-    if (!error) rows.push(term)
+    if (!error) rows.push({ ...term, archivedAt: null })
     return { term, error, warning }
   }
 }

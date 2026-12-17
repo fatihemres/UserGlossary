@@ -40,3 +40,17 @@ export function checkConflict(terms: readonly Term[], candidate: Term): {duplica
   }
   return {duplicates,conflicts};
 }
+
+export function validField(value: string, limit = 16000) {
+  return value.length <= 2 * limit && (value.length <= limit || Array.from(value).length <= limit) &&
+    !/[\p{Cs}\uFFFE\uFFFF]|\p{Cc}/u.test(value.replace(/[\t\n\r]/g, ''))
+}
+
+export function assess(terms: readonly Term[], term: Term) {
+  const { duplicates, conflicts } = checkConflict(terms, term)
+  const alternatives = conflicts.filter(
+    (t) => nfc(t.target) !== nfc(term.target) || nfc(t.notes) !== nfc(term.notes),
+  )
+  const needsNote = !term.notes.trim() && alternatives.some((t) => !t.notes.trim())
+  return { duplicates, alternatives, needsNote }
+}

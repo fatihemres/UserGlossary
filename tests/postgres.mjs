@@ -9,7 +9,7 @@ export const member = randomUUID(),
   outsider = randomUUID()
 
 // Disposable cluster. Only Supabase's roles and JWT helpers are simulated.
-export async function startDatabase() {
+export async function startDatabase(rev1 = false) {
   const cluster = new EmbeddedPostgres({
     databaseDir: await mkdtemp(join(tmpdir(), 'ug-')),
     user: 'postgres',
@@ -72,12 +72,20 @@ export async function startDatabase() {
         'utf8',
       ),
     )
+    const upgrade = async () =>
+      admin.query(
+        await readFile(
+          new URL('../supabase/migrations/202612170004_integrity.sql', import.meta.url),
+          'utf8',
+        ),
+      )
+    if (!rev1) await upgrade()
     await admin.query('insert into auth.users values ($1),($2),($3)', [member, colleague, outsider])
     await admin.query('insert into public.provisioned_members(user_id) values ($1),($2)', [
       member,
       colleague,
     ])
-    return { admin, connect, stop }
+    return { admin, connect, stop, upgrade }
   } catch (error) {
     await stop()
     throw error

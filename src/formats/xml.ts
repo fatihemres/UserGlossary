@@ -1,4 +1,5 @@
 import { grid, requireValid, xmlEscape as esc, type ExportData } from './common'
+import { validField } from '../domain/glossary'
 
 const ns = 'urn:iso:std:iso:30042:ed-2'
 const declaration = '<?xml version="1.0" encoding="UTF-8"?>'
@@ -6,8 +7,9 @@ const fields = ['source', 'target', 'scope', 'notes', 'account', 'sourceLocale',
 export function xml({ metadata, rows }: ExportData, tbx: boolean) {
   requireValid(!tbx || rows.length, 'TBX requires at least one term.')
   requireValid(
-    rows.every((r) => r.every((v) => !/[\p{Cs}\uFFFE\uFFFF]|\p{Cc}/u.test(v.replace(/[\t\r\n]/g, '')))),
-    'An entry contains unsupported XML characters. Use JSON.',
+    rows.every((r) => r.every((v) => validField(v))) &&
+      Object.entries(metadata).every(([k, v]) => validField(k) && validField(v)),
+    'Correct unsupported characters or oversized fields in terms and catalog guidance before XML or TBX export.',
   )
   const meta = esc(JSON.stringify(metadata))
   if (!tbx)

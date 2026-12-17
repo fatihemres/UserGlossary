@@ -1,5 +1,5 @@
 import * as X from 'xlsx'
-import { unzipSync, zipSync } from 'fflate'
+import { checkedZip, exactString } from './ooxml'
 import { grid, headers, requireValid, type ExportData } from './common'
 
 export function workbook({ rows, metadata }: ExportData, type: 'xls' | 'xlsx') {
@@ -14,7 +14,11 @@ export function workbook({ rows, metadata }: ExportData, type: 'xls' | 'xlsx') {
         values.every((r) => r.every((c) => c.length <= limit)),
       'Workbook limit exceeded. Use JSON for long cells or large glossaries.',
     )
-    const sheet = X.utils.aoa_to_sheet([...values])
+    // Escape the leading underscore of literal OOXML character codes.
+    const cells = values.map((r) =>
+      r.map((v) => (type === 'xlsx' ? v.replace(/_(?=x[0-9a-f]{4}_)/gi, '_x005F_') : v)),
+    )
+    const sheet = X.utils.aoa_to_sheet(cells)
     sheet['!cols'] = [30, 44, 24, 50, 24, 18, 18].map((wch) => ({ wch }))
     X.utils.book_append_sheet(book, sheet, name)
   }
@@ -24,43 +28,21 @@ export function workbook({ rows, metadata }: ExportData, type: 'xls' | 'xlsx') {
   // Reject any silent loss, especially in legacy BIFF8.
   const check = X.read(bytes, { cellHTML: false, cellText: false })
   for (const name of book.SheetNames) {
-    const before = book.Sheets[name]
+    const before = name === 'Glossary' ? [headers, ...rows] : Object.entries(metadata)
+    const sheet = check.Sheets[name]
     requireValid(
-      Object.keys(before).every((k) => k.startsWith('!') || before[k].v === check.Sheets[name]?.[k]?.v),
+      before.every((row, r) =>
+        row.every((value, c) => {
+          const cell = sheet?.[X.utils.encode_cell({ r, c })]
+          return cell && (type === 'xlsx' ? exactString(cell) : cell.v) === value
+        }),
+      ),
       'Workbook cannot preserve this text. Use JSON.',
     )
   }
   return bytes
 }
 
-function checkedZip(bytes: Uint8Array) {
-  let total = 0,
-    count = 0
-  const files = unzipSync(bytes, {
-    filter: (f) => {
-      total += f.originalSize
-      requireValid(
-        ++count <= 200 &&
-          total <= 16 * 1024 * 1024 &&
-          !/\.\.|vba|externalLinks|embeddings|macrosheets/i.test(f.name),
-        'Workbook archive is too large or contains active content.',
-      )
-      return true
-    },
-  })
-  requireValid(files['xl/workbook.xml'])
-  for (const [name, value] of Object.entries(files)) {
-    if (!/\.(xml|rels)$/i.test(name)) continue
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(value)
-    requireValid(
-      !/<!DOCTYPE|<!ENTITY|\0|TargetMode\s*=\s*["']External|<([\w.-]+:)?f[\s/>]|spreadsheetml.sheet.macroEnabled/i.test(
-        text,
-      ),
-      'Remove formulas, macros, links or unsafe XML before import.',
-    )
-  }
-  return zipSync(files, { level: 0 })
-}
 export function parseWorkbook(bytes: Uint8Array, legacy: boolean) {
   requireValid(
     (legacy ? [208, 207, 17, 224, 161, 177, 26, 225] : [80, 75, 3, 4]).every((v, i) => bytes[i] === v),
@@ -88,6 +70,7 @@ export function parseWorkbook(bytes: Uint8Array, legacy: boolean) {
     const range = X.utils.decode_range(sheet['!ref'])
     requireValid(range.e.r <= 1000 && range.e.c < 32, 'Use at most 1,000 rows and 32 columns.')
     for (const [key, c] of Object.entries(sheet)) {
+      if (!legacy && c.t === 's' && c.r) c.w = c.v = exactString(c)
       if (!key.startsWith('!'))
         requireValid(
           !c.f && !c.F && !c.l && c.t !== 'e',
