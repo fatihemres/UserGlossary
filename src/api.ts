@@ -34,10 +34,12 @@ export function explain(error: unknown) {
   if (code === '42501' || code === 'PGRST301')
     return 'Access denied. Ask the project administrator to check your membership.'
   if (code === '23505') return 'This name or term already exists in this scope.'
+  if (code === '23514' && (message?.includes('_safe_text') || message === 'Invalid catalog text'))
+    return 'Remove unsupported characters and keep each field within 16,000 characters.'
   if (code === '23514') return 'Check the fields. Product names All and General are reserved.'
   if (message === 'Active dependents') return 'Move or archive active terms and products first.'
   if (message === 'Review alternatives')
-    return 'Check overlapping translations and add a note. Close and refresh if the glossary has changed.'
+    return 'Refresh and review overlapping translations. Only one conflicting translation may have blank notes.'
   if (message === 'Stale revision' || message?.startsWith('Inactive') || code === '23503')
     return 'This record or scope changed. Close and refresh before trying again.'
   return 'Could not confirm the request. Check the connection and refresh before retrying.'

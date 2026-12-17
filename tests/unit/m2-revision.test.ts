@@ -33,13 +33,14 @@ for (const reverse of [false, true])
     expect(checks.every((c) => !c.error)).toBe(true)
     expect(checks.map((c) => !!c.warning)).toEqual(rows.map((t) => !!t.notes))
   })
-test('existing alternatives and duplicates still block an unqualified conflicting import', () => {
+test('existing noted alternatives require review and duplicates remain blocked', () => {
   const existing = { ...empty, entries: [{ ...variant, id: 'stored' }] }
   const checks = review(
     [base, variant].map((term) => ({ term, error: '' })),
     existing,
   )
-  expect(checks[0].error).toContain('note')
+  expect(checks[0].error).toBe('')
+  expect(checks[0].warning).toContain('Review')
   expect(checks[1].error).toContain('Duplicate')
   expect(
     review(

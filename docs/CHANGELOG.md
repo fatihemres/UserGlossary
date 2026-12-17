@@ -4,6 +4,12 @@
 - M0: prepared Codex kickoff, product specification, architectural baseline and milestone gates.
 - Carried forward existing TypeScript domain starter and tests.
 
+### 2026-12-17 — M2 Rev2 for review
+- F-01–F-04. Apply one reviewed conflict rule to edits, restoration and destination scopes. Migration 004 checks legacy data and indexes bounded folded keys.
+- F-05–F-06. Preserve XLSX text, inspect XML structures and enforce streamed expansion limits.
+- F-07–F-08. Validate mapped fields by Unicode code point and reject unsafe XML characters in terms and guidance.
+- See [Rev2 verification and migration](M2_REV2_REMEDIATION_REPORT.md). Independent verification and production approval remain pending.
+
 ### 2026-12-17 — Audit baseline
 - Targeted review accepted M2-001, M2-002 and M2-003. Independent technical and security audit and production approval remain pending. M3 is on hold.
 

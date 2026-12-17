@@ -299,10 +299,198 @@ test('reordered batch rolls back base, revision and history on a late duplicate 
   const before = (await a.query('select count(*) from entry_history')).rows
   await assert.rejects(batch(b, 'create', ctx, [noted, fresh]), { code: '23505' })
   await assert.rejects(
-    batch(b, 'create', ctx, [fresh, { ...noted, notes: '', target: 'Arama' }]),
+    batch(b, 'create', { ...ctx, reviewed: false }, [fresh, { ...noted, notes: '', target: 'Arama' }]),
     /Review alternatives/,
   )
   assert.equal((await context()).revision, ctx.revision)
   assert.deepEqual((await a.query('select count(*) from entry_history')).rows, before)
   assert.ok(!(await read(b)).entries.some((t) => t.source === fresh.source))
+})
+
+test('Rev1 upgrade fails safely on legacy text and conflicts, then preserves corrections and history', async () => {
+  const old = await startDatabase(true)
+  try {
+    const c = await old.connect(member)
+    const id = await write(c, 'account', 'create', { name: 'Upgrade' })
+    const base = term({ accountId: id, source: 'Upgrade' })
+    const first = await write(c, 'term', 'create', base)
+    const rev = async () => (await read(c, id)).revision
+    const second = await write(c, 'term', 'create', {
+      ...base,
+      target: 'Alternative',
+      notes: 'Context',
+      reviewedRevision: await rev(),
+    })
+    await write(c, 'term', 'archive', { id: first, revision: 1 })
+    await assert.rejects(
+      write(c, 'term', 'restore', { id: first, revision: 2, reviewedRevision: await rev() }),
+      /Review alternatives/,
+    )
+    await write(c, 'term', 'archive', { id: second, revision: 1 })
+    await write(c, 'term', 'restore', { id: first, revision: 2 })
+    await write(c, 'term', 'restore', { id: second, revision: 2, reviewedRevision: await rev() })
+    const edit = { ...base, id: second, target: 'Alternative', revision: 3 }
+    await write(c, 'term', 'edit', { ...edit, reviewedRevision: await rev() })
+    const bad = await write(c, 'term', 'create', { ...base, source: 'Legacy', notes: '\u0007' })
+    async function blocked(pattern) {
+      const before = await read(c, id)
+      await assert.rejects(old.upgrade(), pattern)
+      await old.admin.query('rollback')
+      assert.deepEqual(await read(c, id), before)
+      assert.equal((await c.query("select to_regclass('active_fold_lookup') idx")).rows[0].idx, null)
+    }
+    await blocked(/term_safe_text/)
+    await write(c, 'term', 'edit', {
+      ...base,
+      source: 'Legacy',
+      id: bad,
+      revision: 1,
+      notes: 'Reviewed',
+    })
+    await blocked(/overlapping blank-note/)
+    await write(c, 'term', 'edit', {
+      ...edit,
+      revision: 4,
+      notes: 'Context',
+      reviewedRevision: await rev(),
+    })
+    const history = async () =>
+      (await c.query('select * from entry_history order by entry_id,revision')).rows
+    const before = await history()
+    await old.upgrade()
+    assert.deepEqual(await history(), before)
+    await write(c, 'term', 'archive', { id: first, revision: 3 })
+    await write(c, 'term', 'restore', { id: first, revision: 4, reviewedRevision: await rev() })
+    assert.equal((await history()).length, before.length + 2)
+    await assert.rejects(c.query("select glossary_private.apply_change('term','create','{}','{}')"), {
+      code: '42501',
+    })
+  } finally {
+    await old.stop()
+  }
+})
+
+for (const reverse of [true, false])
+  test('reviewed edits, moves, restore and reimport, reverse=' + reverse, async () => {
+    const source = 'Move ' + reverse
+    const other = await write(a, 'product', 'create', { accountId, name: 'Other ' + reverse })
+    const rows = async () =>
+      (await read(a)).entries
+        .filter((t) => t.source === source)
+        .sort((l, r) => l.notes.length - r.notes.length)
+    const order = (list) => (reverse ? [...list].reverse() : list)
+    const reviewed = async () => ({ ...(await context()), reviewed: true })
+    const base = await write(a, 'term', 'create', term({ source }))
+    const alt = await write(
+      a,
+      'term',
+      'create',
+      term({ source, target: 'Second', notes: 'Context', reviewedRevision: (await context()).revision }),
+    )
+    const edit = (await rows())[1]
+    await assert.rejects(
+      write(a, 'term', 'edit', { ...edit, notes: ' ', reviewedRevision: (await context()).revision }),
+      /Review alternatives/,
+    )
+    await write(a, 'term', 'edit', {
+      ...edit,
+      notes: 'Updated context',
+      reviewedRevision: (await context()).revision,
+    })
+    for (const destination of [productId, other]) {
+      const items = order(await rows())
+      await assert.rejects(
+        batch(a, 'move', { ...(await context()), destination }, items),
+        /Review alternatives/,
+      )
+      await batch(b, 'move', { ...(await reviewed()), destination }, items)
+      assert.ok((await rows()).every((t) => t.productId === destination))
+    }
+    await write(a, 'term', 'archive', { id: base, revision: 3 })
+    const restore = { id: base, revision: 4 }
+    await assert.rejects(
+      write(a, 'term', 'restore', { ...restore, reviewedRevision: (await context()).revision - 1 }),
+      /Review alternatives/,
+    )
+    await write(b, 'term', 'restore', { ...restore, reviewedRevision: (await context()).revision })
+    const saved = await rows()
+    await batch(a, 'archive', await context(), saved)
+    const archived = order(saved.map((t) => ({ id: t.id, revision: t.revision + 1 })))
+    await batch(b, 'restore', await reviewed(), archived)
+    const latest = await rows()
+    assert.deepEqual(
+      latest.map((t) => [t.id, t.notes]),
+      [
+        [base, ''],
+        [alt, 'Updated context'],
+      ],
+    )
+    const history = await a.query(
+      "select * from entry_history where entry_id=$1 and operation='restore'",
+      [base],
+    )
+    assert.equal(history.rowCount, 2)
+    assert.ok(history.rows.every((r) => r.actor_id === colleague))
+    await batch(a, 'archive', await context(), latest)
+    await batch(a, 'create', await reviewed(), order(latest))
+    assert.deepEqual(
+      (await rows()).map((t) => [t.target, t.notes, t.productId]),
+      latest.map((t) => [t.target, t.notes, t.productId]),
+    )
+  })
+
+test('independent blank bases cannot be collapsed or restored into overlap, even reviewed', async () => {
+  const other = await write(a, 'product', 'create', { accountId, name: 'Separate' })
+  const first = term({ source: 'Collision', productId })
+  const second = { ...first, productId: other, target: 'Other' }
+  const one = await write(a, 'term', 'create', first)
+  const two = await write(a, 'term', 'create', second)
+  const ctx = { ...(await context()), reviewed: true, destination: null }
+  const items = [
+    { id: one, revision: 1 },
+    { id: two, revision: 1 },
+  ]
+  const count = async () => (await a.query('select count(*) from entry_history')).rows
+  const before = await count()
+  for (const order of [items, [...items].reverse()])
+    await assert.rejects(batch(b, 'move', ctx, order), /Review alternatives/)
+  assert.deepEqual(await count(), before)
+  assert.equal((await context()).revision, ctx.revision)
+  await write(a, 'term', 'archive', items[0])
+  await batch(a, 'move', { ...(await context()), destination: null, reviewed: true }, [items[1]])
+  await assert.rejects(
+    write(a, 'term', 'restore', { id: one, revision: 2, reviewedRevision: (await context()).revision }),
+    /Review alternatives/,
+  )
+  assert.ok((await records(a, await context())).some((t) => t.id === one))
+})
+
+test('code-point boundaries, controls and XML-safe fields enforced on all write paths', async () => {
+  let seed = 73
+  const long = Array.from({ length: 16000 }, (_, i) => {
+    if (i < 4) return ['İ', 'Ω', 'ع', '😀'][i]
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return String.fromCodePoint(0x4e00 + (seed % 20000))
+  }).join('')
+  const text = '😀'.repeat(15989) + 'E\u0301İΩع\t\r\nabc'
+  assert.equal([...text].length, 16000)
+  const input = term({ source: long, notes: text, target: text })
+  const id = await write(a, 'term', 'create', input)
+  const stored = await a.query('select length(source) n, pg_column_size(source) bytes from glossary_entries where id=$1', [id])
+  assert.equal(stored.rows[0].n, 16000)
+  assert.ok(stored.rows[0].bytes > 32000)
+  assert.equal((await read(a)).entries.find((t) => t.id === id).notes, text)
+  await assert.rejects(write(a, 'term', 'create', input), { code: '23505' })
+  await batch(a, 'create', await context(), [{ ...input, source: text }])
+  for (const invalid of [text + 'x', '\u0007', '\u0085', '\u007f', '\uFFFE', '\uFFFF']) {
+    const bad = term({ source: 'Bad', notes: invalid })
+    await assert.rejects(write(a, 'term', 'create', bad), { code: '23514' })
+    await assert.rejects(batch(b, 'create', await context(), [bad]))
+    await assert.rejects(write(a, 'account', 'create', { name: 'Bad', notes: invalid }), {
+      code: '23514',
+    })
+    await assert.rejects(write(a, 'product', 'create', { accountId, name: 'P' + invalid }), {
+      code: '23514',
+    })
+  }
 })

@@ -1,6 +1,6 @@
 # Roadmap — V1.0.0
 
-Status: M1 Rev1 technically approved on 2026-12-17. M2 Rev1 accepted as the independent audit baseline. Production approval remains pending. M3 has not started.
+Status: M1 Rev1 technically approved on 2026-12-17. M2 Rev2 awaiting technical review. Production approval remains pending. M3 has not started.
 
 ## M1 — Core vertical slice
 - Runnable React UI, account/product CRUD, default All, full locale selection, glossary CRUD/search/copy and explicit scope.
@@ -14,7 +14,7 @@ Status: M1 Rev1 technically approved on 2026-12-17. M2 Rev1 accepted as the inde
 ## M2 — Glossary data management
 Complete remaining structured import/export adapters per product spec; mapping/preview, safe formats, bulk actions, conflict control, trash/history/restore UI, backup/restore procedure. Test all formats and concurrency. Verify picker, drag-and-drop, clipboard, multilingual import and downloads on both platforms. No source document parsing or extraction.
 
-**[M2 Rev1](M2_REMEDIATION_REPORT.md) passed targeted review.** M2-001 through M2-003 are closed. The independent Antigravity technical and security audit is pending. M3 requires separate authorization.
+**[M2 Rev1](M2_REMEDIATION_REPORT.md) passed targeted review.** M2-001 through M2-003 are closed. The independent audit required revisions. Verify [Rev2 F-01 through F-08](M2_REV2_REMEDIATION_REPORT.md) before any approval. F-09 through F-15 remain outside this revision. M3 requires separate authorization.
 
 ## M3 — Release preparation
 Realtime or reliable refresh, PWA, keyboard shortcuts, responsive/RTL polish, security and two-user tests, backup restoration, release checklist. Staging/hosting only with approval. Validate export compatibility and free-tier constraints; test no private caching. Release only after product spec definition of done and owner review.

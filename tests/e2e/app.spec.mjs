@@ -106,6 +106,9 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   await modal(page).getByLabel('Target').fill('Arama')
   await expect(button(modal(page), 'Add term')).toBeDisabled()
   await modal(page).getByRole('textbox', { name: 'Notes' }).fill('Noun')
+  await modal(page)
+    .getByRole('checkbox', { name: /reviewed/ })
+    .check()
   await button(modal(page), 'Add term').click()
   await expect(page.locator('tbody').getByText('Arama', { exact: true })).toBeVisible()
   await field(page, 'Product').selectOption({ label: 'Studio' })
@@ -144,6 +147,9 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   await button(page, 'Close').click()
   await button(page, 'Edit term').click()
   await modal(page).getByLabel('Target').fill('Bul')
+  await modal(page)
+    .getByRole('checkbox', { name: /reviewed/ })
+    .check()
   await button(page, 'Save changes').click()
   await button(page, 'Clear search').click()
   await expect(page.getByText('Bul', { exact: true })).toBeVisible()
@@ -525,4 +531,106 @@ test('alternative-first paste retains literal text and requires review, then dow
   await modal(page).getByLabel('Entries').selectOption('all')
   await expect(name).not.toContainText('SELECTED')
   await expect(modal(page)).toContainText('3 terms')
+})
+
+test('reviewed move, edit, base restore and exact XLSX reimport through the worker', async ({
+  page,
+}) => {
+  test.setTimeout(90000)
+  const { create, accountId, c } = await fixture(page, 'Revisions')
+  const notes =
+    'Context\r\nWindows\rStandalone _x000D_ _x000A_ TargetMode="External" spreadsheetml.sheet.macroEnabled'
+  const term = {
+    accountId,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'Call',
+    target: 'Arama',
+    notes: '',
+  }
+  await create('term', term)
+  const revision = (await c.query('select revision from glossary_state')).rows[0].revision
+  await create('term', { ...term, target: 'Çağrı', notes, reviewedRevision: revision })
+  await button(page, 'Refresh glossary').click()
+  const rows = page.locator('tbody tr')
+  const row = (name) => rows.filter({ hasText: name })
+  const acknowledge = () =>
+    modal(page)
+      .getByRole('checkbox', { name: /reviewed/ })
+      .check()
+  await expect(rows).toHaveCount(2)
+  await row('Çağrı').getByTitle('Edit term').click()
+  await modal(page).getByRole('textbox', { name: 'Notes' }).fill('')
+  await expect(button(page, 'Save changes')).toBeDisabled()
+  await expect(modal(page)).toContainText('Add a note')
+  await button(page, 'Cancel').click()
+  await row('Arama').getByTitle('Edit term').click()
+  await modal(page).getByLabel('Target').fill('Ara')
+  await acknowledge()
+  await button(page, 'Save changes').click()
+  await expect(page.getByText('Ara', { exact: true })).toBeVisible()
+  async function selectBoth() {
+    await expect(rows).toHaveCount(2)
+    for (const box of await page.locator('tbody input[type=checkbox]').all()) await box.check()
+  }
+  await selectBoth()
+  await button(page, 'Change scope').click()
+  await modal(page).getByLabel('Destination').selectOption({ label: 'Mobile' })
+  await expect(modal(page)).toContainText('0 errors')
+  await acknowledge()
+  await button(page, 'Confirm move (2)').click()
+  await expect(page.locator('tbody .chip').filter({ hasText: 'Mobile' })).toHaveCount(2)
+  await row('Ara').getByTitle('Edit term').click()
+  await button(page, 'Archive').click()
+  await button(page, 'Confirm archive').click()
+  await expect(rows).toHaveCount(1)
+  await button(page, 'Recycle bin').click()
+  await button(page, 'Restore').click()
+  await expect(button(page, 'Confirm restore (1)')).toBeDisabled()
+  await acknowledge()
+  await button(page, 'Confirm restore (1)').click()
+  await expect(rows).toHaveCount(2)
+  await button(page, 'Export').click()
+  await modal(page).getByLabel('Format').selectOption('xlsx')
+  const pending = page.waitForEvent('download')
+  await button(page, 'Download .xlsx').click()
+  const buffer = await readFile(await (await pending).path())
+  await button(page, 'Close').click()
+  await selectBoth()
+  await button(page, 'Archive selected').click()
+  await button(page, 'Confirm archive (2)').click()
+  await expect(page.getByText('Çağrı', { exact: true })).toHaveCount(0)
+  await button(page, 'Import').click()
+  const picker = page.locator('input[type=file]')
+  const load = (bytes) =>
+    picker.setInputFiles({
+      name: 'Δ.xlsx',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from(bytes),
+    })
+  const { unsafeWorkbooks, forged } = await import('../workbook-fixtures.ts')
+  for (const bad of [...Object.values(unsafeWorkbooks(buffer)), forged(buffer)]) {
+    await load(bad)
+    await expect(picker).toBeEnabled()
+    await expect(modal(page).getByRole('alert')).toBeVisible()
+    await expect(modal(page).locator('.preview')).toHaveCount(0)
+  }
+  await load(buffer)
+  await expect(modal(page)).toContainText('2 rows · 0 errors')
+  await acknowledge()
+  await button(page, 'Confirm import (2)').click()
+  await expect(rows).toHaveCount(2)
+  const entries = (
+    await c.query(
+      'select target,notes from glossary_entries where account_id=$1 and archived_at is null',
+      [accountId],
+    )
+  ).rows
+  expect(entries).toEqual(
+    expect.arrayContaining([
+      { target: 'Çağrı', notes },
+      { target: 'Ara', notes: '' },
+    ]),
+  )
 })

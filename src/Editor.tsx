@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Archive, X } from 'lucide-react'
-import { checkConflict, type Scope } from './domain/glossary'
+import { assess, validField, type Scope } from './domain/glossary'
 import { productName, type Entry, type Kind, type Named, type Snapshot } from './domain/model'
 import { explain, write } from './api'
 
@@ -62,18 +62,20 @@ export function Editor({ edit, data, scope, close, saved, online, denied }: Prop
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const candidate = { ...term, notes }
-  const { duplicates, conflicts } =
-    kind === 'term' ? checkConflict(data.entries, candidate) : { duplicates: [], conflicts: [] }
-  const alternatives = conflicts.filter(
-    (t) =>
-      t.target.trim().normalize() !== candidate.target.trim().normalize() ||
-      t.notes.trim().normalize() !== notes.trim().normalize(),
-  )
-  const needsNote = alternatives.length > 0 && !row && !notes.trim()
-  const invalid =
+  const { duplicates, alternatives, needsNote } =
     kind === 'term'
+      ? assess(data.entries, candidate)
+      : { duplicates: [], alternatives: [], needsNote: false }
+  const badText =
+    !validField(notes) ||
+    (kind === 'term' ? !validField(term.source) || !validField(term.target) : !validField(name, 100))
+  const [reviewed, setReviewed] = useState(false)
+  const invalid =
+    badText ||
+    (alternatives.length > 0 && !reviewed) ||
+    (kind === 'term'
       ? !term.source.trim() || !term.target.trim() || duplicates.length > 0 || needsNote
-      : !name.trim()
+      : !name.trim())
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (busy || !online || (!archive && invalid)) return
@@ -104,7 +106,12 @@ export function Editor({ edit, data, scope, close, saved, online, denied }: Prop
         if (!busy) close()
       }}
     >
-      <form onSubmit={submit}>
+      <form
+        onSubmit={submit}
+        onChange={(e) => {
+          if (!(e.target instanceof HTMLInputElement && e.target.type === 'checkbox')) setReviewed(false)
+        }}
+      >
         {archive ? (
           <p>
             Archive <strong dir="auto">{kind === 'term' ? term.source : name}</strong>? It will disappear
@@ -152,13 +159,7 @@ export function Editor({ edit, data, scope, close, saved, online, denied }: Prop
             ) : (
               <label>
                 Name
-                <input
-                  dir="auto"
-                  required
-                  maxLength={100}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
+                <input dir="auto" required value={name} onChange={(e) => setName(e.target.value)} />
               </label>
             )}
             <label>
@@ -173,6 +174,12 @@ export function Editor({ edit, data, scope, close, saved, online, denied }: Prop
                 }
               />
             </label>
+            {badText && (
+              <p role="alert">
+                Remove unsupported characters or shorten the text. Names allow 100 characters and other
+                fields 16,000.
+              </p>
+            )}
             {duplicates.length > 0 && <p role="alert">This term already exists in this scope.</p>}
             {alternatives.length > 0 && (
               <aside className="warning">
@@ -183,9 +190,18 @@ export function Editor({ edit, data, scope, close, saved, online, denied }: Prop
                     {t.notes && '— ' + t.notes}
                   </div>
                 ))}
-                {needsNote
-                  ? 'Add a note to explain the alternative.'
-                  : 'Save only if this difference is intentional.'}
+                {needsNote ? (
+                  'Add a note to explain the alternative.'
+                ) : (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={reviewed}
+                      onChange={(e) => setReviewed(e.target.checked)}
+                    />
+                    I reviewed the contextual alternatives.
+                  </label>
+                )}
               </aside>
             )}
           </>
