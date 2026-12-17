@@ -3,8 +3,10 @@ import { defineConfig } from '@playwright/test'
 export default defineConfig({
   testDir: 'tests/e2e',
   workers: 1,
+  reporter: process.env.CI ? [['list'], ['github']] : 'list',
   outputDir: 'test-results/local',
   use: {
+    screenshot: 'only-on-failure',
     actionTimeout: 5000,
     baseURL: 'http://127.0.0.1:4183',
     viewport: { width: 1360, height: 1020 },
