@@ -230,23 +230,23 @@ export function Workspace({ userId }: { userId: string }) {
       reconcile(latest)
     } catch (err) {
       if (seq !== requests.current.sequence) return
+      requests.current.sequence++
       setStale(true)
-      setError(explain(err))
-      setDialog((open) => (open === 'export' ? null : open))
-      setManual('')
+      if (!dialog && !manage && !manual) setError(explain(err))
     } finally {
       checking.current = false
     }
   })
   const reconcile = useEffectEvent((latest: number) => {
-    if (latest === data?.revision) {
+    if (latest === data?.revision && !changed) {
       if (stale) setError('')
       setStale(false)
-    } else if ((dialog && dialog !== 'export') || manage) {
+    } else if (dialog || manage || manual) {
+      // Invalidate any older clipboard or download check still in flight.
+      requests.current.sequence++
       setChanged(true)
       setStale(true)
     } else {
-      setManual('')
       void load(scope, false, [], true)
     }
   })
@@ -327,15 +327,33 @@ export function Workspace({ userId }: { userId: string }) {
     else if (kind === 'product') change({ ...scope, productId: value })
     else void load(scope)
   }
+  // Bind delivery to the exact view that started the operation. A close,
+  // navigation, disconnect or unmount invalidates pending output.
+  async function current() {
+    if (disabled || !navigator.onLine) return false
+    const seq = requests.current.sequence
+    try {
+      const latest = await revision()
+      if (seq !== requests.current.sequence || !navigator.onLine) return false
+      if (latest === data?.revision) return true
+      setChanged(true)
+    } catch {
+      if (seq !== requests.current.sequence) return false
+    }
+    requests.current.sequence++
+    setStale(true)
+    return false
+  }
   async function copy(value: string, id: string) {
-    const { disconnects } = requests.current
-    if (id === 'markdown' && !navigator.onLine) return
+    const seq = requests.current.sequence
+    if (!(await current())) return
     try {
       await navigator.clipboard.writeText(value)
+      if (seq !== requests.current.sequence) return
       setCopied(id)
       setTimeout(() => setCopied((old) => (old === id ? '' : old)), 1800)
     } catch {
-      if (id !== 'markdown' || disconnects === requests.current.disconnects) setManual(value)
+      if (seq === requests.current.sequence && (await current())) setManual(value)
     }
   }
   const selected: Scope = { ...scope, accountId: scope.accountId ?? '' }
@@ -356,19 +374,24 @@ export function Workspace({ userId }: { userId: string }) {
   )
   const account = data?.accounts.find((a) => a.id === scope.accountId)
   const close = () => {
+    requests.current.sequence++
     setDialog(null)
     setManage(undefined)
     setCopied('')
     if (changed && navigator.onLine) void load(scope, false, [], true)
   }
   const disabled = loading || !online || stale
-  const notice = !online
-    ? 'Offline. Showing the last available view. Reconnect to sync.'
-    : changed
-      ? 'Glossary changed. Keep a copy of unsaved work, then close and reopen to review changes.'
-      : stale
-        ? 'View may be out of date. Waiting to sync. Refresh to retry.'
-        : ''
+  let notice = ''
+  if (!online) notice = 'Offline. Showing the last available view. Reconnect to sync.'
+  else if (changed) {
+    if (manual)
+      notice = 'Glossary changed. Copying is paused. Close and review the latest text before copying again.'
+    else if (dialog === 'export')
+      notice = 'Glossary changed. Close and reopen Export for a fresh snapshot.'
+    else if (dialog || manage)
+      notice = 'Glossary changed. Keep a copy of unsaved work, then close and reopen to review changes.'
+    else notice = 'Glossary changed. Refresh before copying again.'
+  } else if (stale) notice = 'View may be out of date. Waiting to sync. Refresh to retry.'
 
   return (
     <main className="wrap">
@@ -420,7 +443,7 @@ export function Workspace({ userId }: { userId: string }) {
           )}
         </div>
       </div>
-      {!dialog && !manage && notice && <p role="alert">{notice}</p>}
+      {!dialog && !manage && !manual && notice && <p role="alert">{notice}</p>}
       {error && <p role="alert">{error}</p>}
       {loading && !data ? (
         <p role="status">Loading glossary…</p>
@@ -618,6 +641,7 @@ export function Workspace({ userId }: { userId: string }) {
                                 </span>
                                 <button
                                   title="Copy target"
+                                  disabled={disabled}
                                   aria-label={
                                     'Copy target for ' +
                                     t.source +
@@ -710,7 +734,7 @@ export function Workspace({ userId }: { userId: string }) {
                 </section>
               </>
             )}
-            <SyncNotice.Provider value={notice}>
+            <SyncNotice.Provider value={manual ? '' : notice}>
               {dialog && typeof dialog === 'object' && (
                 <Editor
                   edit={dialog}
@@ -731,6 +755,8 @@ export function Workspace({ userId }: { userId: string }) {
                   ids={checks}
                   copied={copied}
                   copy={copy}
+                  disabled={disabled}
+                  current={current}
                   close={close}
                 />
               )}
@@ -750,13 +776,24 @@ export function Workspace({ userId }: { userId: string }) {
         )
       )}
       {manual && (
-        <Dialog title="Copy manually" close={() => setManual('')}>
-          <p>Clipboard unavailable. Select the text and press {apple ? 'Cmd' : 'Ctrl'}+C.</p>
+        <Dialog
+          title="Copy manually"
+          close={() => {
+            setManual('')
+            if (!dialog) close()
+          }}
+        >
+          {notice ? (
+            <p role="alert">{notice}</p>
+          ) : (
+            <p>Clipboard unavailable. Select the text and press {apple ? 'Cmd' : 'Ctrl'}+C.</p>
+          )}
           <textarea
             aria-label="Text to copy"
             rows={7}
             readOnly
-            value={manual}
+            disabled={disabled}
+            value={disabled ? '' : manual}
             onFocus={(e) => e.target.select()}
           />
         </Dialog>

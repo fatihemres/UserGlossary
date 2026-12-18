@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Download } from 'lucide-react'
 import { Dialog } from './Editor'
 import { formats, type Format } from './formats/common'
-import { revision } from './api'
 import { prepare } from './formats'
 import type { Snapshot } from './domain/model'
 import type { Scope } from './domain/glossary'
@@ -12,43 +11,35 @@ type Props = {
   scope: Scope
   ids: string[]
   copied: string
-  copy: (text: string, id: string) => void
+  copy: (text: string, id: string) => Promise<void>
+  current: () => Promise<boolean>
+  disabled: boolean
   close: () => void
 }
-export function ExportDialog({ data, scope, ids, copied, copy, close }: Props) {
+export function ExportDialog({ data, scope, ids, copied, copy, current, disabled, close }: Props) {
   const [format, setFormat] = useState<Format>('md')
   const [only, setOnly] = useState(ids.length > 0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const active = useRef(true)
-  useEffect(
-    () => () => {
+  const active = useRef(false)
+  useLayoutEffect(() => {
+    active.current = !disabled
+    return () => {
       active.current = false
-    },
-    [],
-  )
+    }
+  }, [disabled])
   const { accountId, productId, sourceLocale, targetLocale } = scope
   const file = useMemo(
     () => prepare(data, { accountId, productId, sourceLocale, targetLocale }, only ? ids : []),
     [data, accountId, productId, sourceLocale, targetLocale, only, ids],
   )
-  async function current() {
-    try {
-      if (navigator.onLine && (await revision()) === data.revision)
-        return active.current && navigator.onLine
-      setError('Glossary changed. Close and reopen Export for a fresh snapshot.')
-    } catch {
-      setError('Unable to verify the glossary. Reconnect and reopen Export.')
-    }
-    return false
-  }
   async function download() {
-    if (!navigator.onLine || busy) return
+    if (!navigator.onLine || busy || disabled) return
     setBusy(true)
     setError('')
     try {
       const content = await file.encode(format)
-      if (!(await current())) return
+      if (!active.current || !(await current()) || !active.current) return
       const url = URL.createObjectURL(
         new Blob([typeof content === 'string' ? content : new Uint8Array(content)], {
           type: 'application/octet-stream',
@@ -122,14 +113,14 @@ export function ExportDialog({ data, scope, ids, copied, copy, close }: Props) {
         <p>Formula-like values and leading apostrophes receive a protective apostrophe.</p>
       )}
       <code>{file.name(format)}</code>
-      {error && <p role="alert">{error}</p>}
+      {!disabled && error && <p role="alert">{error}</p>}
       <footer>
         {format === 'md' && (
           <button
-            disabled={busy}
+            disabled={busy || disabled}
             onClick={async () => {
               setBusy(true)
-              if (await current()) copy(file.text, 'markdown')
+              await copy(file.text, 'markdown')
               setBusy(false)
             }}
           >
@@ -146,7 +137,7 @@ export function ExportDialog({ data, scope, ids, copied, copy, close }: Props) {
             )}
           </button>
         )}
-        <button disabled={busy} className="primary" onClick={download}>
+        <button disabled={busy || disabled} className="primary" onClick={download}>
           <Download />
           {busy ? 'Preparing…' : 'Download .' + format}
         </button>

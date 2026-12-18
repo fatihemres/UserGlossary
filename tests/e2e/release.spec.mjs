@@ -3,113 +3,9 @@ import { member, colleague } from '../postgres.mjs'
 import { db, registerDatabase, login, button, field, modal, create } from './harness.mjs'
 
 registerDatabase()
-const marker = 'Private-Δ-قهوة'
 const wake = (page) => page.evaluate(() => window.dispatchEvent(new Event('focus')))
 const shot = (page, info, name) =>
   page.screenshot({ path: info.outputPath(name + '.png'), fullPage: true })
-
-async function privacy(page) {
-  const state = await page.evaluate(async () => {
-    const paths = []
-    const keys = await caches.keys()
-    for (const key of keys) {
-      const cache = await caches.open(key)
-      for (const req of await cache.keys()) {
-        paths.push(new URL(req.url).pathname)
-        const text = await (await cache.match(req)).text()
-        if (/Private-Δ|synthetic-session|synthetic-refresh|alex@example\.test/.test(text))
-          throw new Error('Private content in cache')
-      }
-    }
-    return {
-      paths,
-      keys,
-      local: JSON.stringify(localStorage),
-      session: JSON.stringify(sessionStorage),
-      dbs: await indexedDB.databases(),
-    }
-  })
-  expect(state.paths).toContain('/')
-  expect(state.paths).not.toContain('/index.html')
-  expect(
-    state.paths.every((path) =>
-      /^\/(assets\/[\w.-]+\.(css|js)|manifest\.webmanifest|icon-\d+\.png)?$/.test(path),
-    ),
-  ).toBe(true)
-  expect(state.dbs).toEqual([])
-  expect(state.session).toBe('{}')
-  expect(state.local).not.toMatch(/Private-Δ|synthetic-session|synthetic-refresh|alex@example\.test/)
-  return state.keys
-}
-
-test('static-only shell, private storage, offline reload, headers and controlled update', async ({
-  page,
-  context,
-}, info) => {
-  test.setTimeout(60000)
-  const response = await page.request.get('/')
-  const headers = response.headers()
-  expect(headers['content-security-policy']).toContain("frame-ancestors 'none'")
-  expect(headers['content-security-policy']).toContain("script-src 'self';")
-  expect(headers['x-content-type-options']).toBe('nosniff')
-  expect(headers['x-frame-options']).toBe('DENY')
-  expect(headers['referrer-policy']).toBe('no-referrer')
-  expect(headers['permissions-policy']).toContain('camera=()')
-  expect(headers['cache-control']).toContain('no-cache')
-  const manifest = await (await page.request.get('/manifest.webmanifest')).json()
-  expect(manifest).toMatchObject({ display: 'standalone', scope: '/', start_url: '/' })
-  for (const icon of manifest.icons) expect((await page.request.get(icon.src)).ok()).toBe(true)
-  const c = await db.connect(member)
-  const id = (
-    await c.query("select glossary_write('account','create',$1) id", [{ name: marker, notes: marker }])
-  ).rows[0].id
-  await login(page)
-  await field(page, 'Account').selectOption(id)
-  await button(page, 'Add term').click()
-  await create(page, 'term', { Source: marker, Target: 'اسم', Notes: marker })
-  await expect(page.locator('tbody')).toContainText(marker)
-  await expect
-    .poll(() => page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())?.active), {
-      timeout: 12000,
-    })
-    .toBe(true)
-  await button(page, 'Export').click()
-  const downloaded = page.waitForEvent('download')
-  await button(page, 'Download .md').click()
-  await downloaded
-  await button(page, 'Close').click()
-  await privacy(page)
-  await button(page, 'Sign out').click()
-  await expect(field(page, 'Email')).toBeVisible()
-  await expect(page.locator('body')).not.toContainText(marker)
-  await privacy(page)
-  // An offline reload from a *signed-in* workspace must also discard private state.
-  await field(page, 'Email').fill('alex@example.test')
-  await field(page, 'Password').fill('synthetic-only')
-  await button(page, 'Sign in').click()
-  await expect(page.locator('tbody')).toContainText(marker)
-  await context.setOffline(true)
-  await page.reload()
-  await expect(button(page, 'Sign in')).toBeDisabled()
-  expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true)
-  await expect(page.locator('body')).not.toContainText(marker)
-  await expect(page.getByRole('alert')).toContainText('Offline')
-  await shot(page, info, 'offline-shell')
-  await privacy(page)
-  await context.setOffline(false)
-  await expect(button(page, 'Sign in')).toBeEnabled()
-  await page.evaluate(async () => {
-    await caches.open('unrelated-cache')
-    await caches.open('user-glossary-shell-obsolete')
-    await navigator.serviceWorker.register('/sw.js?next')
-  })
-  await expect(button(page, 'Update and reload')).toBeVisible({ timeout: 12000 })
-  await shot(page, info, 'update')
-  await Promise.all([page.waitForEvent('load'), button(page, 'Update and reload').click()])
-  const keys = await privacy(page)
-  expect(keys).toContain('unrelated-cache')
-  expect(keys).not.toContain('user-glossary-shell-obsolete')
-})
 
 async function openPair(page, name) {
   const c = await db.connect(member)
@@ -407,5 +303,174 @@ test('missing storage, invalid JSON and obsolete selections cannot brick startup
     } finally {
       await page.close()
     }
+  }
+})
+
+async function sharing(page, browser, name) {
+  const id = await openPair(page, name)
+  await button(page, 'Add term').click()
+  await create(page, 'term', { Source: 'Coffee', Target: 'قهوة' })
+  const other = await browser.newPage()
+  await login(other, colleague)
+  await field(other, 'Account').selectOption(id)
+  await expect(other.locator('tbody')).toContainText('Coffee')
+  return other
+}
+
+async function publish(other, target) {
+  await other.getByTitle('Edit term').click()
+  await modal(other).getByLabel('Target').fill(target)
+  await button(other, 'Save changes').click()
+  await expect(other.locator('tbody')).toContainText(target)
+}
+
+async function changedOnce(page, title) {
+  await expect(page.getByRole('dialog', { name: title })).toContainText('Glossary changed')
+  await expect(page.locator('[role=alert]').filter({ hasText: 'Glossary changed' })).toHaveCount(1)
+}
+
+test('remote save freezes selected export without losing format or allowing stale delivery', async ({
+  page,
+  browser,
+}, info) => {
+  const other = await sharing(page, browser, 'Export review')
+  try {
+    await field(page, 'Select Coffee').check()
+    await button(page, 'Export').click()
+    await modal(page).getByLabel('Format').selectOption('xlsx')
+    await publish(other, 'Kahve')
+    await wake(page)
+    await changedOnce(page, 'Export glossary')
+    await expect(modal(page).getByLabel('Entries')).toHaveValue('selected')
+    await expect(modal(page).getByLabel('Format')).toHaveValue('xlsx')
+    await expect(button(page, 'Download .xlsx')).toBeDisabled()
+    await shot(page, info, 'export-frozen')
+    await modal(page).getByLabel('Format').selectOption('md')
+    await expect(button(page, 'Copy as Markdown')).toBeDisabled()
+    await button(page, 'Close').click()
+    await expect(page.locator('tbody')).toContainText('Kahve')
+    await expect(field(page, 'Select Coffee')).toBeChecked()
+  } finally {
+    await other.close()
+  }
+})
+
+test('remote save invalidates manual row and Markdown text with one visible warning', async ({
+  page,
+  browser,
+}, info) => {
+  const other = await sharing(page, browser, 'Copy review')
+  try {
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }))
+    await field(page, 'Theme').selectOption('dark')
+    await page.getByTitle('Copy target').click()
+    await expect(field(page, 'Text to copy')).toHaveValue('قهوة')
+    await publish(other, 'Kahve')
+    await wake(page)
+    await changedOnce(page, 'Copy manually')
+    await expect(field(page, 'Text to copy')).toHaveValue('')
+    await expect(field(page, 'Text to copy')).toBeDisabled()
+    await shot(page, info, 'manual-frozen')
+    await button(page, 'Close').click()
+    await expect(page.locator('tbody')).toContainText('Kahve')
+    await button(page, 'Export').click()
+    await button(page, 'Copy as Markdown').click()
+    await expect(field(page, 'Text to copy')).toHaveValue(/Kahve/)
+    await publish(other, 'Καφές')
+    await wake(page)
+    await changedOnce(page, 'Copy manually')
+    await expect(field(page, 'Text to copy')).toHaveValue('')
+    await button(page.getByRole('dialog', { name: 'Copy manually' }), 'Close').click()
+    await changedOnce(page, 'Export glossary')
+    await expect(button(page, 'Copy as Markdown')).toBeDisabled()
+    await db.admin.query('update provisioned_members set active=false where user_id=$1', [member])
+    await wake(page)
+    await expect(field(page, 'Email')).toBeVisible()
+    await expect(page.locator('table, dialog')).toHaveCount(0)
+  } finally {
+    await db.admin.query('update provisioned_members set active=true where user_id=$1', [member])
+    await other.close()
+  }
+})
+
+test('a late clipboard check cannot override a newer heartbeat', async ({ page, browser }) => {
+  const other = await sharing(page, browser, 'Delayed response')
+  const pending = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  try {
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async (text) => { window.copied = text } },
+      })
+    })
+    await button(page, 'Export').click()
+    const client = await db.connect(member)
+    await page.route('**/rpc/glossary_revision', async (route) => {
+      const { rows } = await client.query('select to_jsonb(glossary_revision()) rev')
+      pending.resolve()
+      await release.promise
+      await route.fulfill({ json: rows[0].rev })
+    }, { times: 1 })
+    await button(page, 'Copy as Markdown').click()
+    await pending.promise
+    await publish(other, 'Café')
+    await wake(page)
+    await changedOnce(page, 'Export glossary')
+    const response = page.waitForResponse((r) => r.url().endsWith('/glossary_revision'))
+    release.resolve()
+    await response
+    await expect(button(page, 'Download .md')).toBeDisabled()
+    expect(await page.evaluate(() => window.copied)).toBeUndefined()
+  } finally {
+    release.resolve()
+    await other.close()
+  }
+})
+
+test('remote changes during PDF and spreadsheet preparation prevent delivery even before polling', async ({
+  page,
+  browser,
+}) => {
+  const other = await sharing(page, browser, 'During generation')
+  const downloads = []
+  page.on('download', (file) => downloads.push(file.suggestedFilename()))
+  try {
+    for (const [format, chunk, target] of [
+      ['pdf', 'pdf', 'Kahve'],
+      ['xlsx', 'excel', 'Καφές'],
+    ]) {
+      await button(page, 'Export').click()
+      await modal(page).getByLabel('Format').selectOption(format)
+      const gate = Promise.withResolvers()
+      const started = Promise.withResolvers()
+      await page.route(
+        '**/assets/' + chunk + '-*.js',
+        async (route) => {
+          started.resolve()
+          await gate.promise
+          await route.continue()
+        },
+        { times: 1 },
+      )
+      await button(page, 'Download .' + format).click()
+      try {
+        await started.promise
+        await publish(other, target)
+        if (format === 'pdf') {
+          await wake(page)
+          await changedOnce(page, 'Export glossary')
+        }
+      } finally {
+        gate.resolve()
+      }
+      await expect(button(page, 'Download .' + format)).toBeDisabled()
+      await changedOnce(page, 'Export glossary')
+      await expect(modal(page).getByLabel('Format')).toHaveValue(format)
+      await button(page, 'Close').click()
+      await expect(page.locator('tbody')).toContainText(target)
+    }
+    expect(downloads).toEqual([])
+  } finally {
+    await other.close()
   }
 })

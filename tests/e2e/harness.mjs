@@ -66,6 +66,14 @@ export async function login(page, id = member, beforeSignIn) {
       })
     }
   })
+  // Keep the routed SDK transport outside worker control. WebKit bypasses
+  // page.route after clients.claim(). shell.spec runs the real root scope
+  // with a loopback HTTP server, including signed-in and offline coverage.
+  await page.addInitScript(() => {
+    const sw = navigator.serviceWorker
+    const register = sw.register.bind(sw)
+    sw.register = (url, options) => register(url, { ...options, scope: '/transport-test/' })
+  })
   await page.goto('/')
   await beforeSignIn?.()
   await field(page, 'Email').fill(email)

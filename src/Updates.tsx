@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 export function Updates() {
-  const [waiting, setWaiting] = useState<ServiceWorker>()
+  const [waiting, setWaiting] = useState(false)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return
@@ -11,7 +11,7 @@ export function Updates() {
       const worker = registration?.installing
       if (!worker) return
       worker.addEventListener('statechange', () => {
-        if (worker.state === 'installed' && navigator.serviceWorker.controller) setWaiting(worker)
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) setWaiting(true)
         if (worker.state === 'redundant' && !registration?.active) setFailed(true)
       })
     }
@@ -20,7 +20,7 @@ export function Updates() {
       .then((reg) => {
         if (stopped) return
         registration = reg
-        if (reg.waiting) setWaiting(reg.waiting)
+        if (reg.waiting) setWaiting(true)
         track()
         reg.addEventListener('updatefound', track)
       })
@@ -39,18 +39,8 @@ export function Updates() {
   if (!waiting) return null
   return (
     <div className="updates bar" role="status">
-      Update available. Save your work in all tabs first. Reloading requires sign-in.
-      <button
-        onClick={() => {
-          if (waiting.state === 'activated') return location.reload()
-          navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), {
-            once: true,
-          })
-          waiting.postMessage('activate-update')
-        }}
-      >
-        Update and reload
-      </button>
+      Update available. Save your work, close all tabs and app windows for User Glossary, then reopen and
+      sign in.
     </div>
   )
 }
