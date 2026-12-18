@@ -66,8 +66,8 @@ export default defineConfig(({ mode }) => {
           ].join('\n')
           writeFileSync(join(dir, '_headers'), policy + '\n')
           const paths = [
+            // Pages redirects explicit index.html URLs. Cache only the canonical root.
             '/',
-            '/index.html',
             '/manifest.webmanifest',
             '/icon-192.png',
             '/icon-512.png',

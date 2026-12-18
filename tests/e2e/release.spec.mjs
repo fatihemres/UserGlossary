@@ -30,9 +30,10 @@ async function privacy(page) {
     }
   })
   expect(state.paths).toContain('/')
+  expect(state.paths).not.toContain('/index.html')
   expect(
     state.paths.every((path) =>
-      /^\/(index\.html|assets\/[\w.-]+\.(css|js)|manifest\.webmanifest|icon-\d+\.png)?$/.test(path),
+      /^\/(assets\/[\w.-]+\.(css|js)|manifest\.webmanifest|icon-\d+\.png)?$/.test(path),
     ),
   ).toBe(true)
   expect(state.dbs).toEqual([])
