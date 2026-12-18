@@ -43,7 +43,7 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
   const generation = useRef(0)
   const account = data.accounts.find((a) => a.id === scope.accountId)!
   useEffect(() => {
-    if (mode !== 'trash' && !history) return
+    if (!online || (mode !== 'trash' && !history)) return
     let active = true
     setList(undefined)
     records({ ...scope, accountId: scope.accountId || null, entryId: history, catalog })
@@ -56,7 +56,7 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
     return () => {
       active = false
     }
-  }, [mode, scope, history, catalog])
+  }, [mode, scope, history, catalog, online])
   async function parse(file?: File) {
     const current = ++generation.current
     setGrid(undefined)
@@ -110,7 +110,6 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
         )
       refresh()
     } catch (e) {
-      if ((e as { code?: string }).code === '42501') return refresh()
       setError(explain(e) + ' Refresh before retrying.')
       setBusy(false)
     }
@@ -143,6 +142,7 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
         )}
         {mode === 'trash' && account && !history && !restore && (
           <button
+            disabled={!online}
             onClick={() => {
               setCatalog(!catalog)
               setList(undefined)
@@ -281,7 +281,9 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
         {(history || (mode === 'trash' && !restore)) && (
           <>
             {history && mode === 'trash' && (
-              <button onClick={() => setHistory(undefined)}>Back to recycle bin</button>
+              <button disabled={!online} onClick={() => setHistory(undefined)}>
+                Back to recycle bin
+              </button>
             )}
             {!list && !error && <p>Loading…</p>}
             {list?.length === 0 && <p>No records in this scope.</p>}
@@ -305,11 +307,16 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
                 </small>
                 {!history && (
                   <footer>
-                    {!r.kind && <button onClick={() => setHistory(r.id)}>History</button>}
+                    {!r.kind && (
+                      <button disabled={!online} onClick={() => setHistory(r.id)}>
+                        History
+                      </button>
+                    )}
                     {r.inactive ? (
                       <span>Restore the product first.</span>
                     ) : (
                       <button
+                        disabled={!online}
                         onClick={() => {
                           setRestore(r)
                           setAccepted(false)
@@ -370,7 +377,6 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
         )}
         {tooBig && <p role="alert">Use up to 1,000 terms and 7 MB per change.</p>}
         {error && <p role="alert">{error}</p>}
-        {!online && <p role="alert">Reconnect before saving.</p>}
         {busy && <p role="status">Working…</p>}
         {!!items.length && (
           <footer>

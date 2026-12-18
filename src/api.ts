@@ -9,28 +9,51 @@ export const client =
   /^https:\/\/[^/]+\/?$|^http:\/\/(localhost|127\.0\.0\.1):\d+\/?$/.test(url)
     ? createClient(url, key, {
         auth: { persistSession: false, detectSessionInUrl: false },
-        global: { fetch: (input, init) => fetch(input, { ...init, cache: 'no-store' }) },
+        global: {
+          fetch: async (input, init) => {
+            const result = await fetch(input, { ...init, cache: 'no-store' })
+            if ((result.status === 401 || result.status === 403) && result.url.includes('/rest/v1/'))
+              window.dispatchEvent(new Event('access-denied'))
+            return result
+          },
+        },
       })
     : null
 
+function fail(error: { code: string }): never {
+  if (['42501', 'PGRST301', 'PGRST302', 'PGRST303'].includes(error.code))
+    window.dispatchEvent(new Event('access-denied'))
+  throw error
+}
+
+export async function revision() {
+  const { data, error } = await client!.rpc('glossary_revision').abortSignal(AbortSignal.timeout(12000))
+  if (error) fail(error)
+  if (!Number.isSafeInteger(data)) throw new Error('Missing revision')
+  return data as number
+}
+
 export async function read(scope: Selection) {
-  const { data, error } = await client!.rpc('glossary_snapshot', {
-    p_account: scope.accountId,
-    p_source: scope.sourceLocale,
-    p_target: scope.targetLocale,
-  })
-  if (error) throw error
+  const { data, error } = await client!
+    .rpc('glossary_snapshot', {
+      p_account: scope.accountId,
+      p_source: scope.sourceLocale,
+      p_target: scope.targetLocale,
+    })
+    .abortSignal(AbortSignal.timeout(30000))
+  if (error) fail(error)
   if (!data || !Array.isArray(data.entries)) throw new Error('Missing snapshot')
   return data as Snapshot
 }
 export async function write(kind: Kind, action: Action, item: object) {
   const { data, error } = await client!.rpc('glossary_write', { kind, action, item })
-  if (error) throw error
+  if (error) fail(error)
   return data as string
 }
 
 export function explain(error: unknown) {
-  const { message, code } = error as { message?: string; code?: string }
+  const { message: raw, code } = (error ?? {}) as { message?: unknown; code?: string }
+  const message = typeof raw === 'string' ? raw : ''
   if (code === '42501' || code === 'PGRST301')
     return 'Access denied. Ask the project administrator to check your membership.'
   if (code === '23505') return 'This name or term already exists in this scope.'
@@ -47,11 +70,11 @@ export function explain(error: unknown) {
 
 export async function batch(op: string, context: object, items: object[]) {
   const { error } = await client!.rpc('glossary_batch', { op, context, items })
-  if (error) throw error
+  if (error) fail(error)
 }
 export async function records(context: object) {
   const { data, error } = await client!.rpc('glossary_records', { context })
-  if (error) throw error
+  if (error) fail(error)
   return data as (import('./domain/model').Entry & {
     kind?: 'account' | 'product'
     at: string

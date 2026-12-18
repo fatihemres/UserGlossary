@@ -47,8 +47,8 @@ for (const ext of ['xls', 'xlsx'] as const)
     expect(buf[0]).toBe(ext === 'xls' ? 208 : 80)
     const book = X.read(buf)
     expect(book.SheetNames).toEqual(['Glossary', 'Metadata'])
-    expect(book.Sheets.Glossary.A2.f).toBeUndefined()
-    expect(parseWorkbook(buf, ext === 'xls').rows[0]).toEqual(expected)
+    for (const address of ['A2', 'A3']) expect(book.Sheets.Glossary[address].f).toBeUndefined()
+    expect(parseWorkbook(buf, ext === 'xls').rows.find(r => r[0] === row.source)).toEqual(expected)
     const long = 'Ω'.repeat(400)
     const output = await prepare({ ...data, entries: [{ ...row, notes: long }] }, scope, []).encode(ext)
     expect(parseWorkbook(output as Uint8Array, ext === 'xls').rows[0][3]).toBe(long)
@@ -123,5 +123,5 @@ test('reject empty TBX and workbook truncation, keep spreadsheet controls revers
     scope,
     [],
   ).encode('csv')
-  expect(parseDelimited(String(output).slice(1), ',').rows.map((r) => r[0])).toEqual(terms)
+  expect(parseDelimited(String(output).slice(1), ',').rows.map((r) => r[0])).toEqual([...terms].sort(new Intl.Collator(scope.sourceLocale).compare))
 })

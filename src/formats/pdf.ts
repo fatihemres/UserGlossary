@@ -71,11 +71,12 @@ export async function pdf({ metadata, rows }: ExportData) {
   }
   start()
   for (const [k, v] of Object.entries(metadata))
-    if (v)
-      await field(
-        k.startsWith('Product notes') ? 'Product notes' : k,
-        k.startsWith('Product notes') ? k.slice(18) + ' — ' + v : v,
-      )
+    if (v) {
+      if (k.startsWith('Product notes for ')) {
+        await field('Product', k.slice('Product notes for '.length))
+        await field('Product notes', v)
+      } else await field(k, v)
+    }
   for (const [i, r] of rows.entries()) {
     y += 22
     if (y > 1480) {

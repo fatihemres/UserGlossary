@@ -494,3 +494,31 @@ test('code-point boundaries, controls and XML-safe fields enforced on all write 
     })
   }
 })
+
+test('004 upgrade, membership heartbeat and repeated IDs reject without touching history', async () => {
+  const old = await startDatabase(true)
+  try {
+    await old.upgrade()
+    const user = await old.connect(member)
+    const owner = await write(user, 'account', 'create', { name: 'Upgrade' })
+    const id = await write(user, 'term', 'create', term({ accountId: owner }))
+    const dest = await write(user, 'product', 'create', { accountId: owner, name: 'Desktop' })
+    const before = await read(user, owner)
+    await old.release()
+    const heartbeat = 'select glossary_revision() revision'
+    assert.equal(Number((await user.query(heartbeat)).rows[0].revision), before.revision)
+    for (const guest of [await old.connect(null), await old.connect(outsider), await old.connect(member, true)])
+      await assert.rejects(guest.query(heartbeat), { code: '42501' })
+    const ctx = { ...term(), accountId: owner, destination: dest, revision: before.revision }
+    for (const op of ['move', 'archive', 'restore']) {
+      const items = [{ id, revision: 1 }, { id: id.toUpperCase(), revision: 2 }]
+      await assert.rejects(user.query('select glossary_batch($1,$2,$3)', [op, ctx, JSON.stringify(items)]), /distinct ID/)
+    }
+    assert.deepEqual(await read(user, owner), before)
+    assert.equal((await user.query('select * from entry_history')).rowCount, 1)
+    await old.admin.query('update provisioned_members set active=false')
+    await assert.rejects(user.query(heartbeat), { code: '42501' })
+  } finally {
+    await old.stop()
+  }
+})

@@ -1,6 +1,6 @@
 import * as X from 'xlsx'
 import { checkedZip, exactString } from './ooxml'
-import { grid, headers, requireValid, type ExportData } from './common'
+import { FormatError, grid, headers, requireValid, type ExportData } from './common'
 
 export function workbook({ rows, metadata }: ExportData, type: 'xls' | 'xlsx') {
   const book = X.utils.book_new()
@@ -44,6 +44,15 @@ export function workbook({ rows, metadata }: ExportData, type: 'xls' | 'xlsx') {
 }
 
 export function parseWorkbook(bytes: Uint8Array, legacy: boolean) {
+  try {
+    return readValues(bytes, legacy)
+  } catch (error) {
+    if (error instanceof FormatError) throw error
+    throw new FormatError('Damaged or unsupported workbook. Save a new values-only copy and retry.')
+  }
+}
+
+function readValues(bytes: Uint8Array, legacy: boolean) {
   requireValid(
     (legacy ? [208, 207, 17, 224, 161, 177, 26, 225] : [80, 75, 3, 4]).every((v, i) => bytes[i] === v),
     'File signature does not match workbook type.',

@@ -163,7 +163,7 @@ function inspect(value: Uint8Array) {
   try {
     parser.write(text).close()
   } catch {
-    throw new Error(unsafe)
+    requireValid(false, unsafe)
   }
   if (encoding === 'utf-8') return value
   return new TextEncoder().encode(text.replace(/^<\?xml\s.*?\?>/s, ''))

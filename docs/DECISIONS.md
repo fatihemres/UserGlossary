@@ -6,7 +6,7 @@
 | D002 | Account → product, default All; General stored as null; selected product includes General; scope shown. | Agreed |
 | D003 | Source, target, notes, full language pair, dates; context alternatives with conflict warning. | Agreed |
 | D004 | Export standalone glossary for freelancers and GPT project/chat sources; multiple formats per spec; no direct AI integration. | Agreed |
-| D005 | Online first, installable PWA; React/TS/Vite, Supabase, Cloudflare Pages, private Git. | Working baseline |
+| D005 | Online first, installable PWA; React/TS/Vite, Supabase, Cloudflare Pages, public source and private records (D020). | Working baseline |
 | D006 | No V1 role UI; invite-only equal access with backend enforcement; PM/Translator permissions V2. | Working baseline / security requirement |
 | D007 | Codex is implementation agent; owner selects GPT Astra 6.3 in their Codex environment. ChatGPT is PM/architect/QA. | Agreed |
 | D008 | Deliver M1 first, then M2 and M3 after review. No scope expansion; no paid or external resources without approval. | Working baseline |
@@ -25,5 +25,9 @@ Record new material decisions here with rationale, status, and date. Do not trea
 | D016 | 2026-12-17 | Apply one symmetric conflict rule across all writes. Compare final move positions and verify exact folded strings after a bounded hash lookup. Keep the workspace lock and actor history. | M2 Rev2 review |
 | D017 | 2026-12-17 | Count field limits in Unicode code points. Reuse fflate for incremental inflation and use saxes for namespace-aware XML inspection in the worker, where DOMParser is unavailable. | M2 Rev2 review |
 | D018 | 2026-12-17 | M2 Rev2 accepted after independent verification of F-01–F-08. Merge PR #1 with both parents preserved. | Technical PM accepted |
-| D019 | 2026-12-17 | Require smoke, visual inspection, both engines, real disposable PostgreSQL and successful three-OS CI before implementation merges. Use geometric layout checks and reviewed synthetic evidence. | CI review |
-| D020 | 2026-12-17 | Public source, private glossary data. Use SHA-pinned read-only PR jobs with isolated CodeQL upload, native repository protections and human review of dependency proposals. | CI review |
+| D019 | 2026-12-17 | Require smoke, visual inspection, both engines, real disposable PostgreSQL and successful three-OS CI before implementation merges. Use geometric layout checks and reviewed synthetic evidence. | Accepted with PR #2 |
+| D020 | 2026-12-17 | Public source, private glossary data. Use SHA-pinned read-only PR jobs with isolated CodeQL upload, native repository protections and human review of dependency proposals. | Accepted with PR #2 |
+| D021 | 2026-12-18 | Use a 15-second visible-page membership and revision check, plus focus and reconnect checks. Keep the global revision and freeze dirty workflows on remote change. | M3A review |
+| D022 | 2026-12-18 | Use build-time integrity hashes and a static-only service worker. Keep session and glossary data in memory. Generate Pages policy from the same validated origin. | M3A review |
+| D023 | 2026-12-18 | Use native theme selection and CSS tokens. Shorten only oversized export labels while preserving checksums and full locales. | M3A review |
+| D024 | 2026-12-18 | Retain current indexes pending measured archive or parent lookup pressure. Test separate SQL recovery in addition to custom-format recovery. | M3A review |

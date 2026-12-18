@@ -37,25 +37,67 @@ test('logical dump restores records, history, membership, RLS and working functi
       input: dump,
       env,
     })
-    const restored = await db.connect(undefined, false, 'recovered')
-    for (const table of [
-      'accounts',
-      'products',
-      'glossary_entries',
-      'entry_history',
-      'glossary_state',
-      'provisioned_members',
-      'auth.users',
-    ]) {
-      const sql = 'select to_jsonb(t) from ' + table + ' t order by to_jsonb(t)'
-      assert.deepEqual((await restored.query(sql)).rows, (await db.admin.query(sql)).rows)
+    // Also exercise the documented separate SQL restore in the same cluster.
+    // Cluster roles already exist. Avoid persisting any dump on disk.
+    const sqlDump = (mode) => execFileSync('pg_dump', [mode, '-d', 'postgres'], { env })
+    await db.admin.query('create database sql_recovery template template0')
+    execFileSync('psql', ['-X', '-1', '-v', 'ON_ERROR_STOP=on', '-d', 'sql_recovery', '-f', '-'], {
+      input: Buffer.concat([
+        sqlDump('--schema-only'),
+        Buffer.from('\nSET LOCAL session_replication_role = replica;\n'),
+        sqlDump('--data-only'),
+      ]),
+      env,
+    })
+    for (const database of ['recovered', 'sql_recovery']) {
+      const restored = await db.connect(undefined, false, database)
+      for (const table of [
+        'accounts',
+        'products',
+        'glossary_entries',
+        'entry_history',
+        'glossary_state',
+        'provisioned_members',
+        'auth.users',
+      ]) {
+        const sql = 'select to_jsonb(t) from ' + table + ' t order by to_jsonb(t)'
+        assert.deepEqual((await restored.query(sql)).rows, (await db.admin.query(sql)).rows)
+      }
+      for (const query of [
+        'select m.user_id from provisioned_members m left join auth.users u on u.id=m.user_id where u.id is null',
+        'select e.id from glossary_entries e left join accounts a on a.id=e.account_id ' +
+          'left join products p on (p.account_id,p.id)=(e.account_id,e.product_id) ' +
+          'where a.id is null or (e.product_id is not null and p.id is null) or ' +
+          '(e.archived_at is null and (a.archived_at is not null or p.archived_at is not null))',
+        'select e.id from glossary_entries e left join entry_history h on h.entry_id=e.id and h.revision=e.revision where h.entry_id is null',
+      ])
+        assert.equal((await restored.query(query)).rowCount, 0)
+      const guest = await db.connect(outsider, false, database)
+      await assert.rejects(guest.query("select glossary_records('{}')"), { code: '42501' })
+      for (const table of [
+        'glossary_entries',
+        'accounts',
+        'products',
+        'entry_history',
+        'glossary_state',
+      ])
+        assert.equal((await guest.query('select * from ' + table)).rowCount, 0)
+      for (const sql of [
+        'select glossary_revision()',
+        "select glossary_snapshot(null,'en-US','tr-TR')",
+        "select glossary_write('term','create','{}')",
+        "select glossary_batch('move','{}','[]')",
+        'select * from provisioned_members',
+      ])
+        await assert.rejects(guest.query(sql), { code: '42501' })
+      const user = await db.connect(member, false, database)
+      await user.query("select glossary_write('term','restore',$1)", [{ id, revision: 2 }])
+      assert.equal((await user.query('select count(*) from entry_history')).rows[0].count, '4')
+      await assert.rejects(
+        user.query("select glossary_write('term','restore',$1)", [{ id, revision: 2 }]),
+        /Stale revision/,
+      )
     }
-    const guest = await db.connect(outsider, false, 'recovered')
-    await assert.rejects(guest.query("select glossary_records('{}')"), { code: '42501' })
-    assert.equal((await guest.query('select * from glossary_entries')).rowCount, 0)
-    const user = await db.connect(member, false, 'recovered')
-    await user.query("select glossary_write('term','restore',$1)", [{ id, revision: 2 }])
-    assert.equal((await user.query('select count(*) from entry_history')).rows[0].count, '4')
   } finally {
     await db.stop()
   }

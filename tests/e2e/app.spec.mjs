@@ -48,7 +48,10 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   await field(page, 'Product').selectOption({ label: 'Studio' })
   await expect(field(page, 'Product').locator('option:checked')).toHaveText('Studio')
   await expect(page.getByText('Workspace', { exact: true })).toBeVisible()
-  await page.keyboard.press('Control+k')
+  await page.locator('h1').click()
+  await page.keyboard.press(
+    await page.evaluate(() => (/Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')),
+  )
   await expect(field(page, 'Search terms')).toBeFocused()
   await field(page, 'Search terms').fill('ara')
   await field(page, 'Exact match').check()
@@ -63,12 +66,13 @@ test('create, revise, handle conflicts, export, change scope and archive', async
       configurable: true,
     }),
   )
-  await button(page, 'Copy target').click()
+  await page.getByRole('button', { name: /^Copy target for / }).click()
   await expect.poll(() => page.evaluate(() => window.copied)).toBe('Ara')
   await button(page, 'Export').click()
   await expect(modal(page)).toContainText('3 terms')
   await expect(modal(page)).toContainText('General + Studio')
   await button(page, 'Copy as Markdown').click()
+  await expect(button(page, 'Copied')).toBeVisible()
   const copied = await page.evaluate(() => window.copied)
   const pending = page.waitForEvent('download')
   await button(page, 'Download .md').click()
@@ -79,7 +83,7 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   expect(await readFile(await file.path(), 'utf8')).toBe(copied)
   expect(copied).toContain('Çalışma alanı')
   await button(page, 'Close').click()
-  await button(page, 'Edit term').click()
+  await page.getByRole('button', { name: /^Edit term for / }).click()
   await modal(page).getByLabel('Target').fill('Bul')
   await modal(page)
     .getByRole('checkbox', { name: /reviewed/ })
@@ -88,7 +92,10 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   await button(page, 'Clear search').click()
   await expect(page.getByText('Bul', { exact: true })).toBeVisible()
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }))
-  await button(page, 'Copy target').first().click()
+  await page
+    .getByRole('button', { name: /^Copy target for / })
+    .first()
+    .click()
   await expect(field(page, 'Text to copy')).toBeVisible()
   await button(page, 'Close').click()
   await page.getByRole('row').filter({ hasText: 'Workspace' }).getByTitle('Edit term').click()
@@ -175,10 +182,17 @@ test('two sessions share changes and reject a stale form', async ({ page, browse
     if (browserName === 'webkit') {
       await page.setViewportSize({ width: 390, height: 844 })
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
-      await page.keyboard.press('Meta+k')
+      await page.locator('h1').click()
+      await page.keyboard.press(
+        await page.evaluate(() => (/Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')),
+      )
       await expect(field(page, 'Search terms')).toBeFocused()
     }
-    for (const p of [page, other]) await button(p, 'Edit term').first().click()
+    for (const p of [page, other])
+      await p
+        .getByRole('button', { name: /^Edit term for / })
+        .first()
+        .click()
     await modal(other).getByLabel('Target').fill('Updated')
     await button(other, 'Save changes').click()
     await expect(other.getByText('Updated', { exact: true })).toBeVisible()
@@ -223,7 +237,7 @@ async function fixture(page, name) {
   const create = async (kind, item) =>
     (await c.query("select glossary_write($1,'create',$2) id", [kind, item])).rows[0].id
   const accountId = await create('account', { name })
-  const productId = await create('product', { accountId, name: 'Mobile' })
+  const productId = await create('product', { accountId, name: 'Mobile', notes: 'ملاحظات المنتج' })
   await login(page)
   await field(page, 'Account').selectOption(accountId)
   await expect(field(page, 'Account')).toHaveValue(accountId)
@@ -289,6 +303,14 @@ for (const portable of [true, false])
       await field(page, 'Target locale').fill('ar-SA')
       await button(page, 'Apply').click()
       await expect(page.locator('tbody tr')).toHaveCount(1)
+      if (portable)
+        await page.evaluate(() => {
+          const original = CanvasRenderingContext2D.prototype.fillText
+          CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+            if (text.includes('ملاحظات')) window.noteLayout = [this.direction, this.textAlign, text]
+            return original.call(this, text, ...args)
+          }
+        })
       const files = []
       await button(page, 'Export').click()
       for (const ext of portable
@@ -305,6 +327,11 @@ for (const portable of [true, false])
         expect(name).toContain('en-US_ar-SA.' + ext)
         const buffer = await readFile(await download.path())
         if (ext === 'pdf') {
+          expect(await page.evaluate(() => window.noteLayout)).toEqual([
+            'rtl',
+            'right',
+            'ملاحظات المنتج',
+          ])
           const { PDFDocument, PDFRawStream, PDFName } = await import('@cantoo/pdf-lib')
           const doc = await PDFDocument.load(buffer)
           const images = doc.context
@@ -549,6 +576,11 @@ test('reviewed move, edit, base restore and exact XLSX reimport through the work
       buffer: Buffer.from(bytes),
     })
   const { unsafeWorkbooks, forged } = await import('../workbook-fixtures.ts')
+  const corrupt = Buffer.from(buffer)
+  const start = 30 + corrupt.readUInt16LE(26) + corrupt.readUInt16LE(28)
+  corrupt[start] = 7
+  await load(corrupt)
+  await expect(modal(page).getByRole('alert')).toContainText(/damaged|Damaged/)
   for (const bad of [...Object.values(unsafeWorkbooks(buffer)), forged(buffer)]) {
     await load(bad)
     await expect(picker).toBeEnabled()

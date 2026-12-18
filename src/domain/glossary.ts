@@ -54,3 +54,10 @@ export function assess(terms: readonly Term[], term: Term) {
   const needsNote = !term.notes.trim() && alternatives.some((t) => !t.notes.trim())
   return { duplicates, alternatives, needsNote }
 }
+
+export function exportTerms(terms: readonly Term[], scope: Scope) {
+  const order = new Intl.Collator(scope.sourceLocale)
+  return filterTerms(terms, scope).sort(
+    (a, b) => order.compare(a.source, b.source) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  )
+}

@@ -1,8 +1,19 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
 import { Archive, X } from 'lucide-react'
 import { assess, validField, type Scope } from './domain/glossary'
 import { productName, type Entry, type Kind, type Named, type Snapshot } from './domain/model'
 import { explain, write } from './api'
+
+export const SyncNotice = createContext('')
 
 export function Dialog({
   title,
@@ -15,8 +26,11 @@ export function Dialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const heading = useId()
+  const notice = useContext(SyncNotice)
   useEffect(() => {
-    ref.current?.showModal()
+    const dialog = ref.current
+    if (dialog && !dialog.open) dialog.showModal()
+    return () => dialog?.close()
   }, [])
   return (
     <dialog
@@ -33,6 +47,7 @@ export function Dialog({
           <X />
         </button>
       </div>
+      {notice && <p role="alert">{notice}</p>}
       {children}
     </dialog>
   )
@@ -46,10 +61,9 @@ type Props = {
   close: () => void
   online: boolean
   saved: (kind: Kind, id: string, archive: boolean) => void
-  denied: () => void
 }
 
-export function Editor({ edit, data, scope, close, saved, online, denied }: Props) {
+export function Editor({ edit, data, scope, close, saved, online }: Props) {
   const { kind, row } = edit
   const [name, setName] = useState(edit.kind !== 'term' ? (edit.row?.name ?? '') : '')
   const [term, setTerm] = useState(
@@ -78,7 +92,7 @@ export function Editor({ edit, data, scope, close, saved, online, denied }: Prop
       : !name.trim())
   async function submit(e: FormEvent) {
     e.preventDefault()
-    if (busy || !online || (!archive && invalid)) return
+    if (busy || !online || !navigator.onLine || (!archive && invalid)) return
     setBusy(true)
     setError('')
     const identity = row ? { id: row.id, revision: row.revision } : {}
@@ -94,7 +108,6 @@ export function Editor({ edit, data, scope, close, saved, online, denied }: Prop
       )
       saved(kind, id, archive)
     } catch (err) {
-      if ((err as { code: string }).code === '42501') return denied()
       setError(explain(err))
       setBusy(false)
     }
@@ -207,13 +220,12 @@ export function Editor({ edit, data, scope, close, saved, online, denied }: Prop
           </>
         )}
         {error && <p role="alert">{error}</p>}
-        {!online && <p role="alert">Reconnect to save changes.</p>}
         <footer>
           {row && !archive && (
             <button
               type="button"
               className="danger plain"
-              disabled={busy}
+              disabled={busy || !online}
               onClick={() => {
                 setError('')
                 setArchive(true)
@@ -236,7 +248,7 @@ export function Editor({ edit, data, scope, close, saved, online, denied }: Prop
           </button>
           <button
             className={archive ? 'destructive' : 'primary'}
-            disabled={busy || !online || (!archive && invalid)}
+            disabled={busy || !online || !navigator.onLine || (!archive && invalid)}
           >
             {busy ? 'Saving…' : archive ? 'Confirm archive' : row ? 'Save changes' : 'Add ' + kind}
           </button>
