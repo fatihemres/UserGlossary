@@ -4,6 +4,12 @@
 - M0: prepared Codex kickoff, product specification, architectural baseline and milestone gates.
 - Carried forward existing TypeScript domain starter and tests.
 
+### 2026-12-18 — CI accepted and M3A submitted for review
+- Merged approved PR #2. Added membership-checked revision polling and atomic repeated-ID rejection in migration 005.
+- Added theme preferences, an installable static-only shell, controlled updates, Pages headers and release runbooks.
+- Corrected shortcut handling, preference recovery, stale controls, row labels, long filenames, PDF note direction, export ordering and workbook error messages.
+- Expanded two-member, browser privacy, visual, database and recovery verification. See [M3A](M3A_IMPLEMENTATION_REPORT.md). Production approval remains pending.
+
 ### 2026-12-17 — M2 acceptance and CI foundation
 - M2 Rev2 accepted after independent verification. F-01 through F-08 closed and PR #1 merged.
 - PR #2 adds three-platform verification, dedicated browser smoke tests, security checks, Dependabot proposals and permanent visual review gates.

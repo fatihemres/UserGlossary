@@ -111,3 +111,18 @@ test('all eleven adapters share order-independent selection tags, stable complet
   )
   expect(new TextEncoder().encode(long).length).toBeLessThan(256)
 })
+
+test('common export rows follow locale order and stable ID ties, ignoring blank guidance', async () => {
+  const data = { ...populated, entries: [
+    { ...mobile, source: 'Zulu' }, base, variant, { ...base, id: '4', source: 'Alpha' },
+  ], accounts: [{ ...empty.accounts[0], notes: '  ' }], products: [{ ...empty.products[0], notes: '\t' }] }
+  const file = prepare(data, scope, [])
+  const json = JSON.parse(String(await file.encode('json')))
+  expect(json.rows.map((r: string[]) => r[1])).toEqual(['Arama', 'Çağrı', 'Arama', 'Ara'])
+  expect(json.metadata.accountNotes).toBe('')
+  expect(json.metadata).not.toHaveProperty('Product notes for Mobile')
+  expect(file.text).not.toMatch(/Account notes|Product notes/)
+  expect(parseMarkdown(file.text).rows.map(r => r.slice(0, 4))).toEqual(json.rows.map((r: string[]) => r.slice(0, 4)))
+  for (const ext of ['csv', 'tsv', 'txt'] as const)
+    expect(parseDelimited(String(await file.encode(ext)).slice(1), ext === 'csv' ? ',' : '\t').rows).toEqual(json.rows)
+})

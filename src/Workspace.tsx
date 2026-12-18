@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowRight,
@@ -17,8 +17,8 @@ import {
   Search,
   X,
 } from 'lucide-react'
-import { explain, read } from './api'
-import { Dialog, Editor, type Edit } from './Editor'
+import { explain, read, revision } from './api'
+import { Dialog, Editor, SyncNotice, type Edit } from './Editor'
 import { filterTerms, searchTerms, type Scope, type SearchOptions } from './domain/glossary'
 import {
   defaults,
@@ -57,7 +57,16 @@ const apple = /Mac|iPhone|iPad/.test(navigator.platform)
 function preferences(key: string): Selection {
   try {
     const prefs = JSON.parse(localStorage.getItem(key) ?? 'null')
-    if (prefs && locale(prefs.sourceLocale) && locale(prefs.targetLocale)) return prefs
+    const sourceLocale = locale(prefs?.sourceLocale)
+    const targetLocale = locale(prefs?.targetLocale)
+    const id = (v: unknown) =>
+      typeof v === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(v)
+        ? v.toLowerCase()
+        : null
+    if (sourceLocale && targetLocale && sourceLocale !== targetLocale) {
+      const accountId = id(prefs.accountId)
+      return { sourceLocale, targetLocale, accountId, productId: accountId ? id(prefs.productId) : null }
+    }
   } catch {
     /* Storage is optional. */
   }
@@ -65,12 +74,14 @@ function preferences(key: string): Selection {
 }
 
 function Picker({
+  disabled,
   kind,
   items,
   id,
   choose,
   edit,
 }: {
+  disabled: boolean
   kind: 'account' | 'product'
   items: Named[]
   id: string | null
@@ -83,6 +94,7 @@ function Picker({
       <div className="selectbox">
         {kind === 'account' ? <Building2 /> : <Boxes />}
         <select
+          disabled={disabled}
           aria-label={kind === 'account' ? 'Account' : 'Product'}
           value={id ?? ''}
           onChange={(e) => {
@@ -105,10 +117,11 @@ function Picker({
       </div>
       <button
         className="icon"
+        disabled={disabled}
         title={active ? 'Edit ' + kind : 'Add ' + kind}
         onClick={() => edit({ kind, row: active })}
       >
-        {active ? <Pencil /> : <Plus />}
+        {active ? <Pencil aria-hidden="true" /> : <Plus />}
       </button>
     </div>
   )
@@ -120,6 +133,8 @@ export function Workspace({ userId }: { userId: string }) {
   const [data, setData] = useState<Snapshot>()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [stale, setStale] = useState(false)
+  const [changed, setChanged] = useState(false)
   const [online, setOnline] = useState(navigator.onLine)
   const [dialog, setDialog] = useState<Edit | 'languages' | 'export' | null>(null)
   const [query, setQuery] = useState('')
@@ -138,15 +153,21 @@ export function Workspace({ userId }: { userId: string }) {
   const requests = useRef({ sequence: 0, disconnects: 0 })
 
   const load = useCallback(
-    async (next: Selection, exporting = false, checks: string[] = []) => {
+    async (next: Selection, exporting = false, checks: string[] = [], background = false) => {
+      if (!navigator.onLine) {
+        setDialog(null)
+        setManage(undefined)
+        setLoading(false)
+        return
+      }
       const request = ++requests.current.sequence
       const { disconnects } = requests.current
       setLoading(true)
       setError('')
       setDialog(null)
       setManage(undefined)
-      if (!exporting) setChecks([])
-      setCount(100)
+      if (!exporting && !background) setChecks([])
+      if (!background) setCount(100)
       try {
         const result = await read(next)
         if (request !== requests.current.sequence) return
@@ -157,6 +178,12 @@ export function Workspace({ userId }: { userId: string }) {
             result.accountId === next.accountId && result.products.some((p) => p.id === next.productId)
               ? next.productId
               : null,
+        }
+        setStale(false)
+        setChanged(false)
+        if (background) {
+          const visible = new Set(filterTerms(result.entries, updated as Scope).map((t) => t.id))
+          setChecks((ids) => ids.filter((id) => visible.has(id)))
         }
         setScope(updated)
         setData(result)
@@ -182,7 +209,7 @@ export function Workspace({ userId }: { userId: string }) {
         else if (exporting) setError('Scope changed. Check your selection before exporting.')
       } catch (err) {
         if (request !== requests.current.sequence) return
-        setData(undefined)
+        setStale(true)
         setError(explain(err))
       } finally {
         if (request === requests.current.sequence) setLoading(false)
@@ -190,30 +217,95 @@ export function Workspace({ userId }: { userId: string }) {
     },
     [prefKey],
   )
+  // Coalesce focus and visibility notifications. A newer read or disconnect
+  // supersedes a heartbeat. Freeze a draft's original snapshot until dismissal.
+  const checking = useRef(false)
+  const check = useEffectEvent(async () => {
+    if (document.hidden || !navigator.onLine || loading || checking.current) return
+    const seq = requests.current.sequence
+    checking.current = true
+    try {
+      const latest = await revision()
+      if (seq !== requests.current.sequence) return
+      reconcile(latest)
+    } catch (err) {
+      if (seq !== requests.current.sequence) return
+      setStale(true)
+      setError(explain(err))
+      setDialog((open) => (open === 'export' ? null : open))
+      setManual('')
+    } finally {
+      checking.current = false
+    }
+  })
+  const reconcile = useEffectEvent((latest: number) => {
+    if (latest === data?.revision) {
+      if (stale) setError('')
+      setStale(false)
+    } else if ((dialog && dialog !== 'export') || manage) {
+      setChanged(true)
+      setStale(true)
+    } else {
+      setManual('')
+      void load(scope, false, [], true)
+    }
+  })
   useEffect(() => {
     const active = requests.current
     void load(preferences(prefKey))
+    let timer: number
+    const soon = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => void check(), 250)
+    }
+    const interval = window.setInterval(() => void check(), 15000)
     const connection = () => {
       setOnline(navigator.onLine)
       if (!navigator.onLine) {
         active.disconnects++
+        active.sequence++
+        setLoading(false)
+        setStale(true)
         setDialog((open) => (open === 'export' ? null : open))
         setManual('')
         setCopied('')
-      }
+      } else soon()
     }
     const shortcut = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !document.querySelector('dialog')) {
+      const modifier = apple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+      if (
+        !modifier ||
+        e.shiftKey ||
+        e.altKey ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        e.key.toLowerCase() !== 'k' ||
+        document.querySelector('dialog[open]')
+      )
+        return
+      if (
+        e.target instanceof HTMLElement &&
+        (e.target.isContentEditable || e.target.closest('input, textarea, select, [role="textbox"]'))
+      )
+        return
+      if (search.current) {
         e.preventDefault()
         search.current?.focus()
         search.current?.select()
       }
     }
+    window.addEventListener('focus', soon)
+    document.addEventListener('visibilitychange', soon)
     window.addEventListener('offline', connection)
     window.addEventListener('online', connection)
     window.addEventListener('keydown', shortcut)
     return () => {
       active.sequence++
+      window.clearTimeout(timer)
+      window.clearInterval(interval)
+      window.removeEventListener('focus', soon)
+      document.removeEventListener('visibilitychange', soon)
       window.removeEventListener('offline', connection)
       window.removeEventListener('online', connection)
       window.removeEventListener('keydown', shortcut)
@@ -265,19 +357,33 @@ export function Workspace({ userId }: { userId: string }) {
   const account = data?.accounts.find((a) => a.id === scope.accountId)
   const close = () => {
     setDialog(null)
+    setManage(undefined)
     setCopied('')
+    if (changed && navigator.onLine) void load(scope, false, [], true)
   }
-  const disabled = loading || !online
+  const disabled = loading || !online || stale
+  const notice = !online
+    ? 'Offline. Showing the last available view. Reconnect to sync.'
+    : changed
+      ? 'Glossary changed. Keep a copy of unsaved work, then close and reopen to review changes.'
+      : stale
+        ? 'View may be out of date. Waiting to sync. Refresh to retry.'
+        : ''
 
   return (
     <main className="wrap">
       <div className="bar title">
-        <h1>Glossary</h1>
+        <div>
+          <h1>Glossary</h1>
+          <small className="sync" aria-live="polite">
+            {!online ? 'Offline' : loading ? 'Syncing…' : stale ? 'Out of date' : 'Auto-sync on'}
+          </small>
+        </div>
         <div className="actions">
           <button
             title="Refresh glossary"
             className="icon"
-            disabled={disabled}
+            disabled={loading || !online}
             onClick={() => load(scope)}
           >
             <RefreshCw />
@@ -314,9 +420,9 @@ export function Workspace({ userId }: { userId: string }) {
           )}
         </div>
       </div>
-      {!online && <p role="alert">Offline. Reconnect and refresh to edit or export.</p>}
+      {!dialog && !manage && notice && <p role="alert">{notice}</p>}
       {error && <p role="alert">{error}</p>}
-      {loading ? (
+      {loading && !data ? (
         <p role="status">Loading glossary…</p>
       ) : (
         data && (
@@ -341,6 +447,7 @@ export function Workspace({ userId }: { userId: string }) {
                   <div>
                     <span className="caption">Account</span>
                     <Picker
+                      disabled={disabled}
                       kind="account"
                       id={scope.accountId}
                       items={data.accounts}
@@ -351,6 +458,7 @@ export function Workspace({ userId }: { userId: string }) {
                   <div>
                     <span className="caption">Product</span>
                     <Picker
+                      disabled={disabled}
                       kind="product"
                       id={scope.productId}
                       items={data.products}
@@ -361,6 +469,7 @@ export function Workspace({ userId }: { userId: string }) {
                   <div>
                     <span className="caption">Language pair</span>
                     <button
+                      disabled={disabled}
                       className="pair"
                       title="Change languages"
                       onClick={() => setDialog('languages')}
@@ -369,7 +478,7 @@ export function Workspace({ userId }: { userId: string }) {
                       {scope.sourceLocale}
                       <ArrowRight />
                       {scope.targetLocale}
-                      <Pencil />
+                      <Pencil aria-hidden="true" />
                     </button>
                   </div>
                 </section>
@@ -509,10 +618,22 @@ export function Workspace({ userId }: { userId: string }) {
                                 </span>
                                 <button
                                   title="Copy target"
+                                  aria-label={
+                                    'Copy target for ' +
+                                    t.source +
+                                    ' · ' +
+                                    t.target +
+                                    ' · ' +
+                                    productName(data.products, t.productId)
+                                  }
                                   className="icon"
                                   onClick={() => copy(t.target, t.id)}
                                 >
-                                  {copied === t.id ? <Check /> : <Copy />}
+                                  {copied === t.id ? (
+                                    <Check aria-hidden="true" />
+                                  ) : (
+                                    <Copy aria-hidden="true" />
+                                  )}
                                 </button>
                               </div>
                             </td>
@@ -526,20 +647,38 @@ export function Workspace({ userId }: { userId: string }) {
                             <td>
                               <button
                                 title="Term history"
+                                aria-label={
+                                  'Term history for ' +
+                                  t.source +
+                                  ' · ' +
+                                  t.target +
+                                  ' · ' +
+                                  productName(data.products, t.productId)
+                                }
+                                disabled={disabled}
                                 className="icon"
                                 onClick={() => {
                                   setEntry(t)
                                   setManage('history')
                                 }}
                               >
-                                <History />
+                                <History aria-hidden="true" />
                               </button>
                               <button
                                 title="Edit term"
+                                aria-label={
+                                  'Edit term for ' +
+                                  t.source +
+                                  ' · ' +
+                                  t.target +
+                                  ' · ' +
+                                  productName(data.products, t.productId)
+                                }
+                                disabled={disabled}
                                 className="icon"
                                 onClick={() => setDialog({ kind: 'term', row: t })}
                               >
-                                <Pencil />
+                                <Pencil aria-hidden="true" />
                               </button>
                             </td>
                           </tr>
@@ -571,39 +710,42 @@ export function Workspace({ userId }: { userId: string }) {
                 </section>
               </>
             )}
-            {dialog && typeof dialog === 'object' && (
-              <Editor
-                edit={dialog}
-                data={data}
-                scope={selected}
-                close={close}
-                saved={saved}
-                online={online}
-                denied={() => load(scope)}
-              />
-            )}
-            {dialog === 'languages' && <LanguageDialog scope={scope} change={change} close={close} />}
-            {dialog === 'export' && (
-              <ExportDialog
-                data={data}
-                scope={selected}
-                ids={checks}
-                copied={copied}
-                copy={copy}
-                close={close}
-              />
-            )}
-            {manage && (
-              <Management
-                mode={manage}
-                data={data}
-                scope={selected}
-                entries={manage === 'history' && entry ? [entry] : chosen}
-                online={online}
-                close={() => setManage(undefined)}
-                refresh={() => load(scope)}
-              />
-            )}
+            <SyncNotice.Provider value={notice}>
+              {dialog && typeof dialog === 'object' && (
+                <Editor
+                  edit={dialog}
+                  data={data}
+                  scope={selected}
+                  close={close}
+                  saved={saved}
+                  online={!disabled}
+                />
+              )}
+              {dialog === 'languages' && (
+                <LanguageDialog disabled={disabled} scope={scope} change={change} close={close} />
+              )}
+              {dialog === 'export' && (
+                <ExportDialog
+                  data={data}
+                  scope={selected}
+                  ids={checks}
+                  copied={copied}
+                  copy={copy}
+                  close={close}
+                />
+              )}
+              {manage && (
+                <Management
+                  mode={manage}
+                  data={data}
+                  scope={selected}
+                  entries={manage === 'history' && entry ? [entry] : chosen}
+                  online={!disabled}
+                  close={close}
+                  refresh={() => load(scope)}
+                />
+              )}
+            </SyncNotice.Provider>
           </>
         )
       )}
@@ -624,10 +766,12 @@ export function Workspace({ userId }: { userId: string }) {
 }
 
 function LanguageDialog({
+  disabled,
   scope,
   change,
   close,
 }: {
+  disabled: boolean
   scope: Selection
   change: (s: Selection) => void
   close: () => void
@@ -638,6 +782,7 @@ function LanguageDialog({
       <form
         onSubmit={(e) => {
           e.preventDefault()
+          if (disabled) return
           const form = new FormData(e.currentTarget)
           const sourceLocale = locale(String(form.get('Source')))
           const targetLocale = locale(String(form.get('Target')))
@@ -670,7 +815,9 @@ function LanguageDialog({
           <button type="button" onClick={close}>
             Cancel
           </button>
-          <button className="primary">Apply</button>
+          <button className="primary" disabled={disabled}>
+            Apply
+          </button>
         </footer>
       </form>
     </Dialog>

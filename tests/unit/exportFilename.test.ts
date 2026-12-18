@@ -28,3 +28,17 @@ test('bounded portable names retain full locales and share a stable stem across 
   expect(file('md')).not.toMatch(/[<>:"/\\|?*]/)
   expect(new TextEncoder().encode(file('xlsx')).length).toBeLessThan(256)
 })
+
+test('all stems fit Windows and decomposed filename budgets including selection tags', () => {
+  for (const input of ['a', '한', 'ệ', '𐐀', 'CON.*?:|/\\', 'NUL']) {
+    const file = (ext: string) => exportFilename(input.repeat(100), input.repeat(100),
+      'zh-Hant-TW', 'es-419', ext, ['2', '1'])
+    const value = file('xlsx')
+    expect(value.length).toBeLessThanOrEqual(160)
+    expect(file('md')).toBe(value.slice(0, -4) + 'md')
+    expect(value).toMatch(/__PRODUCT-.+__[0-9a-f]{16}__SELECTED-[0-9a-f]{16}_USER_GLOSSARY_zh-Hant-TW_es-419.xlsx$/)
+    expect(value).not.toMatch(/[<>:"/\\|?*]|^(CON|NUL|PRN|AUX|LPT\d|COM\d)\./i)
+    for (const form of ['NFC', 'NFD'] as const)
+      expect(new TextEncoder().encode(value.normalize(form)).length).toBeLessThanOrEqual(200)
+  }
+})

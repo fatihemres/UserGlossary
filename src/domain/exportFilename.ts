@@ -27,8 +27,18 @@ export function exportFilename(
   extension: string,
   selectedIds: readonly string[] = [],
 ) {
-  const filter = product === null ? 'ALL' : 'PRODUCT-' + label(product)
+  const a = Array.from(label(account))
+  const p = product === null ? [] : Array.from(label(product))
   const tag = checksum([account, product])
   const subset = selectedIds.length ? '__SELECTED-' + checksum([...selectedIds].sort()) : ''
-  return `${label(account)}__${filter}__${tag}${subset}_USER_GLOSSARY_${sourceLocale}_${targetLocale}.${extension}`
+  // Reserve five characters for the longest extension across all adapters.
+  const suffix = '__' + tag + subset + '_USER_GLOSSARY_' + sourceLocale + '_' + targetLocale
+  const stem = () => a.join('') + '__' + (product === null ? 'ALL' : 'PRODUCT-' + p.join('')) + suffix
+  const bytes = (s: string) => utf8.encode(s.normalize('NFD')).length
+  while (stem().length + 5 > 160 || bytes(stem()) + 5 > 200 || utf8.encode(stem()).length + 5 > 200) {
+    if (a.length <= 1 && p.length <= 1) throw new Error('Invalid export locale length.')
+    if (p.length <= 1 || (a.length > 1 && bytes(a.join('')) >= bytes(p.join('')))) a.pop()
+    else p.pop()
+  }
+  return stem() + '.' + extension
 }

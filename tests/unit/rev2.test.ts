@@ -104,3 +104,11 @@ test('edit, restore and final move previews enforce only overlapping blank confl
   expect(restore.error).toBe('')
   expect(restore.warning).toContain('Review')
 })
+
+test('corrupt compressed workbook returns recoverable guidance without parser details', () => {
+  const bad = zipSync({ 'xl/workbook.xml': strToU8('text'.repeat(200)) })
+  const view = new DataView(bad.buffer)
+  const start = 30 + view.getUint16(26, true) + view.getUint16(28, true)
+  bad[start] = 7
+  expect(() => parseWorkbook(bad, false)).toThrow(/Damaged or unsupported workbook/)
+})

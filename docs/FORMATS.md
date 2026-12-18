@@ -1,4 +1,4 @@
-# M2 glossary files
+# Glossary files
 
 ## Workflow
 
@@ -10,7 +10,7 @@ Import limits are 4 MiB UTF-8 or binary, 1,000 entries, 32 columns, 150 characte
 
 **Selection** uses checkboxes. The heading checkbox selects every search match across all pages, replacing the prior selection. Search changes retain checked rows. Clear selection before switching tasks. Changes of account, product or language and normal refresh clear selection. Move excludes unchanged rows. Confirm the count before a move or archive. History and recycle bin are scoped by account and language. Restore archived accounts first, products next and terms last. Product names displayed in history resolve from stored IDs to current names.
 
-**Export** requests a new snapshot and offers selected entries or the full scope independent of search and pagination. Reopen after a disconnect. Complete exports keep the stable Rev1 name. All eleven formats insert `__SELECTED-<16 hex digits>` immediately before `_USER_GLOSSARY_` for a selection. The selection tag hashes the sorted entry IDs. Reordering the same selection keeps the name. Selecting every row explicitly still labels the file SELECTED. Choose Complete scope to replace a full project source. Applicable product notes remain associated with their product. The user controls downloaded files and clipboard data.
+**Export** requests a new snapshot and offers selected entries or the full scope independent of search and pagination. Reopen after a disconnect. Complete exports keep the stable Rev1 name within the [portability budget](#portable-filenames-and-order). All eleven formats insert `__SELECTED-<16 hex digits>` immediately before `_USER_GLOSSARY_` for a selection. The selection tag hashes the sorted entry IDs. Reordering the same selection keeps the name. Selecting every row explicitly still labels the file SELECTED. Choose Complete scope to replace a full project source. Applicable product notes remain associated with their product. The user controls downloaded files and clipboard data.
 
 ## Supported structures and limits
 
@@ -37,3 +37,11 @@ Use values-only spreadsheets. The reader uses the displayed text of external num
 Use the [LTAC TBX-Basic 1.2.1 dialect](https://ltac-global.github.io/TBX-Basic_dialect/) with namespace `urn:iso:std:iso:30042:ed-2`, type TBX-Basic, style dca and xml:lang on the root. The file description contains sourceDesc with a single p carrying guidance metadata. The body contains one conceptEntry per translation with a unique ID. Two concept-level admin elements store customerSubset (account) then projectSubset (scope). An optional plain note follows. Exactly two langSec elements in source then target order each carry xml:lang, one termSec and one term. General is the literal scope General. No synonyms within one language section, inline markup, DCT, v2 martif, extra data categories or multilingual concepts beyond the pair. Empty TBX export is blocked.
 
 The importer checks the supported structure locally, then validates row values against the chosen account and pair. A synthetic export also passed the official [Core RNG](https://github.com/LTAC-Global/TBX_Core_RNG) and Basic DCA assertions during M2. This is a restricted interchange profile. Other valid TBX structures may be rejected.
+
+## Portable filenames and order
+
+M3A retains the earlier sanitized NFC labels (up to 72 UTF-8 bytes each) whenever the complete stem fits. It reserves five characters for a dot and the longest extension across all eleven formats. The component budget is 160 UTF-16 code units and 200 UTF-8 bytes in both NFC and NFD. If necessary, remove whole code points from the end of the label with the larger decomposed byte count, preserving at least one per label. Only letters, numbers, combining marks, hyphens and underscores enter labels. The mandatory scope and locale suffix keeps the stem distinct from a Windows device name. Original scope and selection checksums never change due to shortening.
+
+[Excel counts the full path](https://support.microsoft.com/en-us/office/excel-specifications-and-limits-1672b34d-7043-467e-8e27-269d656771c3) against 218 characters. A 160-unit filename leaves 58 for the directory including its separator. Use a short destination if necessary. Browsers may append duplicate-download suffixes. When replacing a project source, match the original scope tag and locale pair, check the new term count, and confirm Complete scope. Verify the new attachment and remove the previous version even if the visible names differ. A SELECTED file is partial.
+
+All exports use source-locale collation and stable entry-ID ties. Locale data can vary by browser release. Account and product guidance consisting entirely of whitespace is omitted or empty. Nonblank guidance retains original text. PDF labels the product separately so each note paragraph sets its own direction. For corrupt spreadsheets, save another values-only copy or use a structured text format.

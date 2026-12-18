@@ -31,27 +31,32 @@ export async function login(page, id = member, beforeSignIn) {
     const request = route.request()
     if (request.headers().authorization !== 'Bearer synthetic-session')
       return route.fulfill({ status: 401 })
-    const body = request.postDataJSON()
+    const body = request.postData() ? request.postDataJSON() : {}
     const snapshot = request.url().endsWith('/glossary_snapshot')
     const batch = request.url().endsWith('/glossary_batch')
     const records = request.url().endsWith('/glossary_records')
-    const sql = batch
-      ? 'select glossary_batch($1,$2,$3) result'
-      : records
-        ? 'select glossary_records($1) result'
-        : snapshot
-          ? 'select glossary_snapshot($1,$2,$3) result'
-          : 'select glossary_write($1,$2,$3) result'
+    const heartbeat = request.url().endsWith('/glossary_revision')
+    const sql = heartbeat
+      ? 'select to_jsonb(glossary_revision()) result'
+      : batch
+        ? 'select glossary_batch($1,$2,$3) result'
+        : records
+          ? 'select glossary_records($1) result'
+          : snapshot
+            ? 'select glossary_snapshot($1,$2,$3) result'
+            : 'select glossary_write($1,$2,$3) result'
     try {
       const result = await client.query(
         sql,
-        batch
-          ? [body.op, body.context, JSON.stringify(body.items)]
-          : records
-            ? [body.context]
-            : snapshot
-              ? [body.p_account, body.p_source, body.p_target]
-              : [body.kind, body.action, body.item],
+        heartbeat
+          ? []
+          : batch
+            ? [body.op, body.context, JSON.stringify(body.items)]
+            : records
+              ? [body.context]
+              : snapshot
+                ? [body.p_account, body.p_source, body.p_target]
+                : [body.kind, body.action, body.item],
       )
       await route.fulfill({ json: result.rows[0].result })
     } catch (e) {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Download } from 'lucide-react'
 import { Dialog } from './Editor'
 import { formats, type Format } from './formats/common'
+import { revision } from './api'
 import { prepare } from './formats'
 import type { Snapshot } from './domain/model'
 import type { Scope } from './domain/glossary'
@@ -31,13 +32,23 @@ export function ExportDialog({ data, scope, ids, copied, copy, close }: Props) {
     () => prepare(data, { accountId, productId, sourceLocale, targetLocale }, only ? ids : []),
     [data, accountId, productId, sourceLocale, targetLocale, only, ids],
   )
+  async function current() {
+    try {
+      if (navigator.onLine && (await revision()) === data.revision)
+        return active.current && navigator.onLine
+      setError('Glossary changed. Close and reopen Export for a fresh snapshot.')
+    } catch {
+      setError('Unable to verify the glossary. Reconnect and reopen Export.')
+    }
+    return false
+  }
   async function download() {
     if (!navigator.onLine || busy) return
     setBusy(true)
     setError('')
     try {
       const content = await file.encode(format)
-      if (!active.current || !navigator.onLine) return
+      if (!(await current())) return
       const url = URL.createObjectURL(
         new Blob([typeof content === 'string' ? content : new Uint8Array(content)], {
           type: 'application/octet-stream',
@@ -114,7 +125,14 @@ export function ExportDialog({ data, scope, ids, copied, copy, close }: Props) {
       {error && <p role="alert">{error}</p>}
       <footer>
         {format === 'md' && (
-          <button onClick={() => copy(file.text, 'markdown')}>
+          <button
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true)
+              if (await current()) copy(file.text, 'markdown')
+              setBusy(false)
+            }}
+          >
             {copied === 'markdown' ? (
               <>
                 <Check />

@@ -45,8 +45,14 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
       )
       expect(aligned, name + ' picker icons must be centered beside their fields').toBe(true)
     }
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await page.screenshot({ path: info.outputPath(name + '-dark.png'), fullPage: true })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
     await page.screenshot({
       path: info.outputPath(name + '.png'),
+      caret: 'initial',
       animations: 'disabled',
       fullPage: true,
     })
@@ -94,12 +100,15 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
   await button(page, 'Add term').click()
   await expect(button(modal(page), 'Add term')).toBeDisabled()
   await create(page, 'term', { Source: 'Coffee', Target: 'بن' })
-  await button(page, 'Edit term').click()
+  await page.getByRole('button', { name: /^Edit term for / }).click()
   await modal(page).getByLabel('Target').fill('قهوة')
   await inspect('editor')
   await button(page, 'Save changes').click()
   await expect(page.locator('tbody').getByText('قهوة', { exact: true })).toHaveCSS('direction', 'rtl')
-  await page.keyboard.press('Control+k')
+  await page.locator('h1').click()
+  await page.keyboard.press(
+    await page.evaluate(() => (/Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')),
+  )
   const search = field(page, 'Search terms')
   await expect(search).toBeFocused()
   await search.fill('nothing')
@@ -114,7 +123,7 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
       },
     }),
   )
-  await button(page, 'Copy target').click()
+  await page.getByRole('button', { name: /^Copy target for / }).click()
   await expect.poll(() => page.evaluate(() => window.smokeCopy)).toBe('قهوة')
   await button(page, 'Clear search').click()
   await button(page, 'Import').click()
@@ -147,6 +156,8 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
   await button(page, 'Confirm archive (1)').click()
   await expect(page.locator('tbody tr')).toHaveCount(1)
   await button(page, 'Recycle bin').click()
+  await expect(button(page, 'Restore')).toBeVisible()
+  await inspect('trash')
   await button(page, 'Restore').click()
   await button(page, 'Confirm restore (1)').click()
   await expect(page.locator('tbody tr')).toHaveCount(2)

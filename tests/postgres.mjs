@@ -125,13 +125,20 @@ export async function startDatabase(rev1 = false) {
           'utf8',
         ),
       )
-    if (!rev1) await upgrade()
+    const release = async () =>
+      admin.query(
+        await readFile(new URL('../supabase/migrations/202612170005_sync.sql', import.meta.url), 'utf8'),
+      )
+    if (!rev1) {
+      await upgrade()
+      await release()
+    }
     await admin.query('insert into auth.users values ($1),($2),($3)', [member, colleague, outsider])
     await admin.query('insert into public.provisioned_members(user_id) values ($1),($2)', [
       member,
       colleague,
     ])
-    return { admin, connect, stop, upgrade }
+    return { admin, connect, stop, upgrade, release }
   } catch (error) {
     await stop()
     throw error
