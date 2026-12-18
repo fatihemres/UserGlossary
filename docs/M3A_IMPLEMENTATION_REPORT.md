@@ -2,6 +2,8 @@
 
 18 December 2026 · [PR #4](https://github.com/fatihemres/UserGlossary/pull/4) · `feature/m3-release-preparation` → `main` · Awaiting independent technical and Product Owner review
 
+This report records the audited M3A baseline. [M3A Rev1](M3A_REV1_REMEDIATION_REPORT.md) supersedes its copy, export and worker update behavior.
+
 Production remains unauthorized. No hosted project, credential, paid resource, deployment or automatic publishing was created. Only synthetic fixtures were used.
 
 ## Review baseline

@@ -4,6 +4,11 @@
 - M0: prepared Codex kickoff, product specification, architectural baseline and milestone gates.
 - Carried forward existing TypeScript domain starter and tests.
 
+### 2026-12-18 — M3A Rev1 submitted for review
+- Keep Export and Copy manually open on remote edits. Block stale delivery and refresh after dismissal.
+- Verify and clean failed shell candidates. Let updates wait until all previous tabs and app windows close.
+- Clarify password recovery, managed-role restoration and custom-domain HTTPS and HSTS qualification.
+
 ### 2026-12-18 — CI accepted and M3A submitted for review
 - Merged approved PR #2. Added membership-checked revision polling and atomic repeated-ID rejection in migration 005.
 - Added theme preferences, an installable static-only shell, controlled updates, Pages headers and release runbooks.

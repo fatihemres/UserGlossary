@@ -20,6 +20,8 @@ Complete remaining structured import/export adapters per product spec; mapping/p
 
 [Implementation and evidence](M3A_IMPLEMENTATION_REPORT.md) cover F-09 through F-15, REV2-OBS-01/02, synchronized workspaces, themes, keyboard and offline controls, export consistency, the static PWA shell, hosting policy and recovery drills. Review remains required before proceeding.
 
+M3A Rev1 addresses synchronization during export and manual copy, failed shell installation, multi-tab updates and operational clarifications. Independent review remains pending on [PR #4](https://github.com/fatihemres/UserGlossary/pull/4).
+
 ## M3B — Deferred, requires explicit approval
 
 Use the [release checklist](RELEASE.md) for live Supabase Auth, grants, RLS, API, performance and hosted recovery. Verify Pages headers, installation, update and rollback, native platforms and cost limits. Gate deployment automation and each production promotion on owner approval. No hosting is enabled here.

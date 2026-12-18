@@ -1,6 +1,6 @@
 # User Glossary · M1 implementation report
 
-See [M3A verification](M3A_IMPLEMENTATION_REPORT.md) for the current commands, results and outstanding checks. The report below records the M1 baseline.
+See [M3A Rev1 verification](M3A_REV1_REMEDIATION_REPORT.md) and the [original M3A results](M3A_IMPLEMENTATION_REPORT.md) for the current commands, results and outstanding checks. The report below records the M1 baseline.
 
 > **Rev1 update.** The original results below describe the first M1 delivery. See [the remediation report](M1_REMEDIATION_REPORT.md) for the revised filename convention, notes, offline handling and verification commands.
 
