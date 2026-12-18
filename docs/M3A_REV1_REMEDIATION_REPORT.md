@@ -70,9 +70,9 @@ The production policy retains self-only executable scripts and workers, restrict
 
 ## GitHub verification
 
-The [implementation run](https://github.com/fatihemres/UserGlossary/actions/runs/50318365614) recorded passing Ubuntu 24.04, Windows Server 2025, npm audit, CodeQL (JS and TS) and CodeQL result checks. The macOS 15 job was still queued when the report was prepared. This interim run is separate from the review run.
+The [implementation run](https://github.com/fatihemres/UserGlossary/actions/runs/50318365614) recorded passing Ubuntu 24.04, Windows Server 2025, npm audit, CodeQL (JS and TS) and CodeQL result checks. GitHub cancelled the macOS 15 job before assigning a runner. No test steps ran on that job. This interim run is separate from the review run.
 
-The final report commit cannot contain its own Git object ID or results generated after it was pushed. The [PR handoff](https://github.com/fatihemres/UserGlossary/pull/4) records the documentation-inclusive SHA and six individual results. Match its SHA to the [PR checks](https://github.com/fatihemres/UserGlossary/pull/4/checks) before approval. Require successful Verify (ubuntu-24.04), Verify (windows-2025), Verify (macos-15), npm audit, CodeQL (JS and TS) and CodeQL checks for that revision.
+The [PR handoff](https://github.com/fatihemres/UserGlossary/pull/4) identifies the documentation-inclusive SHA. Under the [CI handoff policy](../AGENTS.md#permanent-ci-handoff-policy), the Technical PM verifies all six results separately. Pending checks do not authorize merging. Match its SHA to the [PR checks](https://github.com/fatihemres/UserGlossary/pull/4/checks) before approval. Require successful Verify (ubuntu-24.04), Verify (windows-2025), Verify (macos-15), npm audit, CodeQL (JS and TS) and CodeQL checks for that revision.
 
 ## File inventory
 
