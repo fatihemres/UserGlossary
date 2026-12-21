@@ -605,3 +605,216 @@ test('reviewed move, edit, base restore and exact XLSX reimport through the work
     ]),
   )
 })
+
+test('M3C-01: Add term allows switching destination account, refreshes products, resets scope, preserves draft and validates/saves against destination', async ({
+  page,
+}, info) => {
+  test.setTimeout(90000)
+  const { create, accountId: alphaId, productId: alphaProductId, c } = await fixture(page, 'Alpha Corp')
+  const betaId = await create('account', { name: 'Beta Labs', notes: '' })
+  const betaProductId = await create('product', { accountId: betaId, name: 'Beta Suite', notes: '' })
+  const gammaId = await create('account', { name: 'Gamma Archived', notes: '' })
+  await create('term', {
+    accountId: alphaId,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'Token',
+    target: 'Jeton',
+    notes: '',
+  })
+  await create('term', {
+    accountId: betaId,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'Widget',
+    target: 'Araç',
+    notes: '',
+  })
+  await create('term', {
+    accountId: betaId,
+    productId: betaProductId,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'Token',
+    target: 'Belirteç',
+    notes: 'Beta context',
+  })
+
+  await button(page, 'Refresh glossary').click()
+  await field(page, 'Account').selectOption(alphaId)
+  await field(page, 'Product').selectOption(alphaProductId)
+  await expect(page.locator('tbody')).toContainText('Jeton')
+
+  // Edit term must NOT render an Account selector (Add term only)
+  await page.locator('tbody tr').filter({ hasText: 'Jeton' }).getByTitle('Edit term').click()
+  await expect(modal(page).getByLabel('Account')).toHaveCount(0)
+  await button(modal(page), 'Cancel').click()
+  await expect(modal(page)).toHaveCount(0)
+
+  // Open Add term on Alpha Corp -> Mobile product
+  await button(page, 'Add term').click()
+  const dlg = modal(page)
+  const accountSelect = dlg.getByRole('combobox', { name: 'Account', exact: true })
+  const scopeSelect = dlg.getByRole('combobox', { name: 'Scope', exact: true })
+  const sourceField = dlg.getByRole('textbox', { name: /^Source ·/ })
+  const targetField = dlg.getByRole('textbox', { name: /^Target ·/ })
+  const notesField = dlg.getByRole('textbox', { name: 'Notes', exact: true })
+
+  // Account defaults to currently selected account, supports keyboard focus, and sits visually above Scope
+  await expect(accountSelect).toHaveValue(alphaId)
+  await expect(scopeSelect).toHaveValue(alphaProductId)
+  await accountSelect.focus()
+  await expect(accountSelect).toBeFocused()
+  const accountBox = await accountSelect.boundingBox()
+  const scopeBox = await scopeSelect.boundingBox()
+  expect(accountBox && scopeBox && accountBox.y + accountBox.height <= scopeBox.y + 1).toBe(true)
+
+  // Fill multilingual & RTL draft inputs before switching account
+  await sourceField.fill('Token')
+  await targetField.fill('Jeton')
+  await notesField.fill('Cross-account draft note · Türkçe / ملاحظة عربية')
+  await expect(dlg).toContainText('Jeton · General')
+  await expect(button(dlg, 'Add term')).toBeDisabled()
+
+  // Switch destination account to Beta Labs without closing dialog
+  await accountSelect.selectOption(betaId)
+  await expect(dlg).toBeVisible()
+  await expect(accountSelect).toHaveValue(betaId)
+  await expect(scopeSelect).toHaveValue('')
+  await expect(scopeSelect.locator('option')).toHaveText(['General (all products)', 'Beta Suite'])
+
+  // Source, Target, and Notes (including multilingual + RTL text) are preserved verbatim
+  await expect(sourceField).toHaveValue('Token')
+  await expect(targetField).toHaveValue('Jeton')
+  await expect(notesField).toHaveValue('Cross-account draft note · Türkçe / ملاحظة عربية')
+
+  // Validation uses Beta Labs entries & products (not Alpha Corp)
+  await expect(dlg).toContainText('Belirteç · Beta Suite — Beta context')
+  await expect(dlg).not.toContainText('Jeton · General')
+  await expect(button(dlg, 'Add term')).toBeDisabled()
+
+  // Capture rendered UI evidence across desktop (Light/Dark), tablet, and narrow viewports with zero horizontal overflow
+  const assertNoOverflow = async () => {
+    const metrics = await dlg.evaluate((el) => ({
+      docOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+      dlgOverflow: el.scrollWidth > el.clientWidth + 1,
+    }))
+    expect(metrics).toEqual({ docOverflow: false, dlgOverflow: false })
+  }
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await assertNoOverflow()
+  await page.screenshot({ path: info.outputPath('m3c-01-add-term-desktop-light.png'), fullPage: true })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await page.screenshot({ path: info.outputPath('m3c-01-add-term-desktop-dark.png'), fullPage: true })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+
+  await page.setViewportSize({ width: 820, height: 900 })
+  await assertNoOverflow()
+  await page.screenshot({ path: info.outputPath('m3c-01-add-term-tablet-light.png'), fullPage: true })
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await assertNoOverflow()
+  const narrowAccountBox = await accountSelect.boundingBox()
+  const narrowScopeBox = await scopeSelect.boundingBox()
+  expect(
+    narrowAccountBox && narrowScopeBox && narrowAccountBox.y + narrowAccountBox.height <= narrowScopeBox.y + 1,
+  ).toBe(true)
+  await page.screenshot({ path: info.outputPath('m3c-01-add-term-mobile-light.png'), fullPage: true })
+  await page.setViewportSize({ width: 1280, height: 900 })
+
+  // Offline state disables Account switching & saving while preserving the open draft
+  await page.context().setOffline(true)
+  await expect(accountSelect).toBeDisabled()
+  await expect(button(dlg, 'Add term')).toBeDisabled()
+  await expect(sourceField).toHaveValue('Token')
+  await expect(notesField).toHaveValue('Cross-account draft note · Türkçe / ملاحظة عربية')
+  await page.context().setOffline(false)
+  await expect(accountSelect).toBeEnabled()
+
+  // Save reviewed contextual alternative directly into Beta Labs General
+  await dlg.getByRole('checkbox', { name: /reviewed/ }).check()
+  await expect(button(dlg, 'Add term')).toBeEnabled()
+  await button(dlg, 'Add term').click()
+  await expect(dlg).toHaveCount(0)
+
+  // Verify database persisted the reviewed term under Beta Labs General (not Alpha Corp)
+  const reviewedRows = (
+    await c.query(
+      "select account_id, product_id, source, target, notes from public.glossary_entries where notes=$1 and archived_at is null",
+      ['Cross-account draft note · Türkçe / ملاحظة عربية'],
+    )
+  ).rows
+  expect(reviewedRows).toEqual([
+    {
+      account_id: betaId,
+      product_id: null,
+      source: 'Token',
+      target: 'Jeton',
+      notes: 'Cross-account draft note · Türkçe / ملاحظة عربية',
+    },
+  ])
+
+  // Reopen Add term from Alpha Corp, verify destination duplicate check, switch back, and save into Beta Suite
+  await button(page, 'Add term').click()
+  await accountSelect.selectOption(betaId)
+  await expect(scopeSelect).toHaveValue('')
+  await sourceField.fill('Widget')
+  await targetField.fill('Araç')
+  await notesField.fill('')
+  await expect(dlg.getByRole('alert')).toContainText('already exists')
+  await expect(button(dlg, 'Add term')).toBeDisabled()
+
+  // Switching back to Alpha Corp clears Beta Labs duplicate and resets products
+  await accountSelect.selectOption(alphaId)
+  await expect(scopeSelect).toHaveValue('')
+  await expect(scopeSelect.locator('option')).toHaveText(['General (all products)', 'Mobile'])
+  await expect(dlg.getByRole('alert')).toHaveCount(0)
+  await expect(button(dlg, 'Add term')).toBeEnabled()
+
+  // Switch back to Beta Labs, pick Beta Suite, and save a new product-scoped term
+  await accountSelect.selectOption(betaId)
+  await expect(scopeSelect).toHaveValue('')
+  await scopeSelect.selectOption(betaProductId)
+  await sourceField.fill('Release')
+  await targetField.fill('Sürüm')
+  await notesField.fill('Created from Alpha view')
+  await button(dlg, 'Add term').click()
+  await expect(dlg).toHaveCount(0)
+
+  const savedRows = (
+    await c.query(
+      "select account_id, product_id, source, target, notes from public.glossary_entries where source='Release' and archived_at is null",
+    )
+  ).rows
+  expect(savedRows).toEqual([
+    {
+      account_id: betaId,
+      product_id: betaProductId,
+      source: 'Release',
+      target: 'Sürüm',
+      notes: 'Created from Alpha view',
+    },
+  ])
+
+  // Remote-archived destination account cannot silently fall back to another account
+  await button(page, 'Add term').click()
+  const gammaRev = (await c.query('select revision from public.accounts where id=$1', [gammaId])).rows[0].revision
+  await c.query("select glossary_write('account','archive',$1)", [{ id: gammaId, revision: gammaRev }])
+  await accountSelect.selectOption(gammaId)
+  await expect(dlg.getByRole('alert')).toContainText('no longer available')
+  await expect(scopeSelect).toBeDisabled()
+  await expect(button(dlg, 'Add term')).toBeDisabled()
+  await button(dlg, 'Cancel').click()
+  await expect(dlg).toHaveCount(0)
+
+  // Switch workspace to Beta Labs and confirm both cross-account saved terms render cleanly
+  await field(page, 'Account').selectOption(betaId)
+  await expect(page.locator('tbody')).toContainText('Release')
+  await expect(page.locator('tbody')).toContainText('Sürüm')
+  await expect(page.locator('tbody')).toContainText('Beta Suite')
+  await expect(page.locator('tbody')).toContainText('Cross-account draft note')
+})
