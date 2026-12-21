@@ -522,3 +522,149 @@ test('004 upgrade, membership heartbeat and repeated IDs reject without touching
     await old.stop()
   }
 })
+
+test('006 upgrade qualifies every active UPDATE/DELETE for safeupdate and preserves history, locks and grants', async () => {
+  const old = await startDatabase(true)
+  try {
+    await old.upgrade()
+    await old.release()
+    const user = await old.connect(member)
+    const peer = await old.connect(colleague)
+    const owner = await write(user, 'account', 'create', { name: 'SafeUpdateAcct', notes: 'Pre-006' })
+    const prod = await write(user, 'product', 'create', { accountId: owner, name: 'App' })
+    const id = await write(
+      user,
+      'term',
+      'create',
+      term({ accountId: owner, productId: prod, source: 'Save', target: 'Kaydet' }),
+    )
+    const applySig = 'glossary_private.apply_change(text,text,jsonb,uuid[])'
+    const findUnqualified = (def) => {
+      const hits = []
+      const clean = def.replace(/--[^\n]*/g, '')
+      for (const raw of clean.split(';')) {
+        const s = raw.replace(/\s+/g, ' ').trim()
+        const m = s.match(/\b(?:update\s+(?:only\s+)?[\w."]+\s+set|delete\s+from\s+[\w."]+)\b.*/i)
+        if (m && !/\bwhere\b/i.test(m[0])) hits.push(m[0])
+      }
+      return hits
+    }
+    const defBefore = (
+      await old.admin.query('select pg_get_functiondef($1::regprocedure) def', [applySig])
+    ).rows[0].def
+    assert.equal(findUnqualified(defBefore).length, 1)
+    assert.match(findUnqualified(defBefore)[0], /^update public\.glossary_state set /i)
+
+    const dumpTables = async () => {
+      const out = {}
+      for (const tbl of [
+        'accounts',
+        'products',
+        'glossary_entries',
+        'entry_history',
+        'glossary_state',
+        'provisioned_members',
+      ]) {
+        out[tbl] = (
+          await old.admin.query('select to_jsonb(t) from public.' + tbl + ' t order by to_jsonb(t)')
+        ).rows
+      }
+      return out
+    }
+    const tablesBefore = await dumpTables()
+    const revBefore = Number((await user.query('select glossary_revision() r')).rows[0].r)
+
+    await old.safeupdate()
+
+    // State, revision counter, and history remain byte-identical across upgrade.
+    assert.deepEqual(await dumpTables(), tablesBefore)
+    assert.equal(Number((await user.query('select glossary_revision() r')).rows[0].r), revBefore)
+
+    // Verify ownership, search_path, grants, and pg-safeupdate compliance on every active function.
+    const fns = (
+      await old.admin.query(`
+        select n.nspname, p.proname, pg_get_userbyid(p.proowner) as owner,
+               p.prosecdef, p.proconfig, pg_get_functiondef(p.oid) as def
+        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname in ('glossary_private','public') and p.proname not like 'pg_%'
+        order by n.nspname, p.proname
+      `)
+    ).rows
+    assert.equal(fns.length, 14)
+    const unqualified = []
+    for (const fn of fns) {
+      assert.equal(fn.owner, 'postgres')
+      assert.deepEqual(fn.proconfig, ['search_path=""'])
+      for (const hit of findUnqualified(fn.def)) unqualified.push(`${fn.nspname}.${fn.proname}: ${hit}`)
+    }
+    assert.deepEqual(unqualified, [])
+
+    const applyFn = fns.find((f) => f.nspname === 'glossary_private' && f.proname === 'apply_change')
+    assert.equal(applyFn.prosecdef, true)
+    assert.match(
+      applyFn.def,
+      /update public\.glossary_state set revision=revision\+1,changed_at=stamp where singleton = true;/i,
+    )
+    for (const caller of [
+      user,
+      await old.connect(null),
+      await old.connect(outsider),
+      await old.connect(member, true),
+    ]) {
+      await assert.rejects(
+        caller.query("select glossary_private.apply_change('account','create','{}'::jsonb,'{}'::uuid[])"),
+        { code: '42501' },
+      )
+    }
+
+    // Verify single writes, batch writes, stale rejection, rollback and RLS after 006.
+    await write(user, 'account', 'edit', { id: owner, revision: 1, name: 'SafeUpdateAcct2', notes: 'Post-006' })
+    await write(peer, 'term', 'edit', {
+      accountId: owner,
+      productId: prod,
+      id,
+      revision: 1,
+      sourceLocale: 'en-US',
+      targetLocale: 'tr-TR',
+      source: 'Save',
+      target: 'Sakla',
+      notes: 'Edited',
+    })
+    assert.equal(Number((await user.query('select glossary_revision() r')).rows[0].r), revBefore + 2)
+    await assert.rejects(
+      write(user, 'term', 'edit', {
+        accountId: owner,
+        productId: prod,
+        id,
+        revision: 1,
+        sourceLocale: 'en-US',
+        targetLocale: 'tr-TR',
+        source: 'Save',
+        target: 'Stale',
+        notes: '',
+      }),
+      /Stale revision/,
+    )
+    assert.equal(Number((await user.query('select glossary_revision() r')).rows[0].r), revBefore + 2)
+
+    const ctx = {
+      accountId: owner,
+      productId: null,
+      sourceLocale: 'en-US',
+      targetLocale: 'tr-TR',
+      revision: revBefore + 2,
+    }
+    assert.equal(
+      await batch(user, 'create', ctx, [
+        term({ accountId: owner, productId: null, source: 'BatchSafe', target: 'Toplu' }),
+      ]),
+      1,
+    )
+    assert.equal(Number((await user.query('select glossary_revision() r')).rows[0].r), revBefore + 3)
+    await assert.rejects(user.query('update public.glossary_state set revision=99 where singleton=true'), {
+      code: '42501',
+    })
+  } finally {
+    await old.stop()
+  }
+})
