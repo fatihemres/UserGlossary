@@ -4,6 +4,9 @@
 - M0: prepared Codex kickoff, product specification, architectural baseline and milestone gates.
 - Carried forward existing TypeScript domain starter and tests.
 
+### 2026-12-21 — M3B live Supabase safeupdate remediation (migration 006)
+- Added append-only migration [202612210006_safeupdate.sql](../supabase/migrations/202612210006_safeupdate.sql) qualifying the singleton `public.glossary_state` revision update inside `glossary_private.apply_change` with `where singleton = true` to satisfy Supabase `pg-safeupdate` (`SQLSTATE 21000`), discovered during live M3B Supabase qualification. Preserved migrations 001–005, RLS, grants, `search_path = ''`, and transaction semantics, and added automated safeupdate regression coverage. See [M3B safeupdate remediation](M3B_SAFEUPDATE_REMEDIATION_REPORT.md).
+
 ### 2026-12-18 — M3A Rev1 submitted for review
 - Keep Export and Copy manually open on remote edits. Block stale delivery and refresh after dismissal.
 - Verify and clean failed shell candidates. Let updates wait until all previous tabs and app windows close.
