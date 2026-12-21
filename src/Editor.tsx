@@ -11,7 +11,7 @@ import {
 import { Archive, X } from 'lucide-react'
 import { assess, validField, type Scope } from './domain/glossary'
 import { productName, type Entry, type Kind, type Named, type Snapshot } from './domain/model'
-import { explain, write } from './api'
+import { explain, read, write } from './api'
 
 export const SyncNotice = createContext('')
 
@@ -72,19 +72,74 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
       : { ...scope, id: '', source: '', target: '', notes: '' },
   )
   const [notes, setNotes] = useState(row?.notes ?? '')
+  const [remoteData, setRemoteData] = useState<Snapshot | null>(null)
+  const [loadingAccount, setLoadingAccount] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const accountRequest = useRef(0)
+  const [reviewed, setReviewed] = useState(false)
   const [archive, setArchive] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  useEffect(() => {
+    const req = accountRequest
+    return () => {
+      req.current++
+    }
+  }, [])
+  async function switchAccount(nextAccountId: string) {
+    const seq = ++accountRequest.current
+    setTerm((prev) => ({ ...prev, accountId: nextAccountId, productId: null }))
+    setRemoteData(null)
+    setReviewed(false)
+    setError('')
+    setLoadError('')
+    if (nextAccountId === scope.accountId) {
+      setLoadingAccount(false)
+      return
+    }
+    if (!online || !navigator.onLine) {
+      setLoadingAccount(false)
+      setLoadError('Offline. Reconnect to switch accounts.')
+      return
+    }
+    setLoadingAccount(true)
+    try {
+      const next = await read({
+        accountId: nextAccountId,
+        productId: null,
+        sourceLocale: scope.sourceLocale,
+        targetLocale: scope.targetLocale,
+      })
+      if (seq !== accountRequest.current) return
+      if (next.accountId !== nextAccountId) {
+        setLoadError('This account is no longer available. Close and refresh before trying again.')
+        return
+      }
+      setRemoteData(next)
+    } catch (err) {
+      if (seq !== accountRequest.current) return
+      setLoadError(explain(err))
+    } finally {
+      if (seq === accountRequest.current) setLoadingAccount(false)
+    }
+  }
+  const usingCurrent = kind !== 'term' || !!row || term.accountId === scope.accountId
+  const activeData = usingCurrent ? data : remoteData
+  const destinationReady =
+    usingCurrent || (!loadingAccount && !loadError && activeData?.accountId === term.accountId)
+  const activeProducts = destinationReady && activeData ? activeData.products : []
+  const activeEntries = destinationReady && activeData ? activeData.entries : []
+  const activeRevision = activeData?.revision ?? data.revision
   const candidate = { ...term, notes }
   const { duplicates, alternatives, needsNote } =
     kind === 'term'
-      ? assess(data.entries, candidate)
+      ? assess(activeEntries, candidate)
       : { duplicates: [], alternatives: [], needsNote: false }
   const badText =
     !validField(notes) ||
     (kind === 'term' ? !validField(term.source) || !validField(term.target) : !validField(name, 100))
-  const [reviewed, setReviewed] = useState(false)
   const invalid =
+    !destinationReady ||
     badText ||
     (alternatives.length > 0 && !reviewed) ||
     (kind === 'term'
@@ -92,13 +147,13 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
       : !name.trim())
   async function submit(e: FormEvent) {
     e.preventDefault()
-    if (busy || !online || !navigator.onLine || (!archive && invalid)) return
+    if (busy || !destinationReady || !online || !navigator.onLine || (!archive && invalid)) return
     setBusy(true)
     setError('')
     const identity = row ? { id: row.id, revision: row.revision } : {}
     const item =
       kind === 'term'
-        ? { ...candidate, id: row?.id, reviewedRevision: alternatives.length ? data.revision : null }
+        ? { ...candidate, id: row?.id, reviewedRevision: alternatives.length ? activeRevision : null }
         : { ...identity, accountId: scope.accountId || null, name, notes }
     try {
       const id = await write(
@@ -154,20 +209,38 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
                     onChange={(e) => setTerm({ ...term, target: e.target.value })}
                   />
                 </label>
+                {!row && (
+                  <label>
+                    Account
+                    <select
+                      disabled={busy || !online}
+                      value={term.accountId}
+                      onChange={(e) => void switchAccount(e.target.value)}
+                    >
+                      {data.accounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <label>
                   Scope
                   <select
+                    disabled={busy || !destinationReady}
                     value={term.productId ?? ''}
                     onChange={(e) => setTerm({ ...term, productId: e.target.value || null })}
                   >
                     <option value="">General (all products)</option>
-                    {data.products.map((p) => (
+                    {activeProducts.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
                       </option>
                     ))}
                   </select>
                 </label>
+                {loadingAccount && <p role="status">Loading account products…</p>}
               </>
             ) : (
               <label>
@@ -199,7 +272,7 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
                 <strong>Review existing translations</strong>
                 {alternatives.map((t) => (
                   <div key={t.id}>
-                    <bdi>{t.target}</bdi> · {productName(data.products, t.productId)}{' '}
+                    <bdi>{t.target}</bdi> · {productName(activeProducts, t.productId)}{' '}
                     {t.notes && '— ' + t.notes}
                   </div>
                 ))}
@@ -219,7 +292,7 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
             )}
           </>
         )}
-        {error && <p role="alert">{error}</p>}
+        {(loadError || error) && <p role="alert">{loadError || error}</p>}
         <footer>
           {row && !archive && (
             <button

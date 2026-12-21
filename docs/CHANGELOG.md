@@ -4,6 +4,11 @@
 - M0: prepared Codex kickoff, product specification, architectural baseline and milestone gates.
 - Carried forward existing TypeScript domain starter and tests.
 
+### 2026-12-21 — M3C-01 Add term destination account selector (V1 final polish)
+- Added an **Account** selector above **Scope** in the **Add term** dialog (`src/Editor.tsx`), defaulted to the currently selected account.
+- Changing the account inside the dialog refreshes available destination products and conflict/duplicate validation data via `glossary_snapshot`, resets **Scope** to **General**, preserves **Source**, **Target**, and **Notes**, guards against out-of-order responses and archived destination accounts, and saves directly into the chosen account.
+- Added Chromium and WebKit E2E regression coverage in `tests/e2e/app.spec.mjs`. See [M3C-01 implementation report](M3C_01_IMPLEMENTATION_REPORT.md).
+
 ### 2026-12-21 — M3B live Supabase safeupdate remediation (migration 006)
 - Added append-only migration [202612210006_safeupdate.sql](../supabase/migrations/202612210006_safeupdate.sql) qualifying the singleton `public.glossary_state` revision update inside `glossary_private.apply_change` with `where singleton = true` to satisfy Supabase `pg-safeupdate` (`SQLSTATE 21000`), discovered during live M3B Supabase qualification. Preserved migrations 001–005, RLS, grants, `search_path = ''`, and transaction semantics, and added automated safeupdate regression coverage. See [M3B safeupdate remediation](M3B_SAFEUPDATE_REMEDIATION_REPORT.md).
 
