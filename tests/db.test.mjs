@@ -277,12 +277,31 @@ for (const reverse of [false, true])
       assert.equal(await batch(a, 'create', { ...ctx, reviewed: true }, rows), 3)
       const created = (await read(b)).entries.filter((t) => t.source === source)
       assert.equal(created.length, 3)
-      for (const { id, revision, ...fields } of created) {
+      for (const {
+        id,
+        revision,
+        categoryId,
+        partOfSpeech,
+        provenance,
+        examples,
+        createdAt,
+        createdBy,
+        updatedAt,
+        updatedBy,
+        ...fields
+      } of created) {
         assert.ok(rows.some((t) => t.target === fields.target))
         assert.deepEqual(
           fields,
           rows.find((t) => t.target === fields.target),
         )
+        assert.equal(categoryId, '00000000-0000-4000-8000-000000000001')
+        assert.equal(partOfSpeech, null)
+        assert.equal(provenance, null)
+        assert.deepEqual(examples, [])
+        assert.ok(createdAt && updatedAt)
+        assert.equal(createdBy, member)
+        assert.equal(updatedBy, member)
         assert.equal(revision, 1)
         const history = await records(b, { ...ctx, entryId: id })
         assert.equal(history.length, 1)

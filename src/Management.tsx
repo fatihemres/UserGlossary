@@ -125,8 +125,8 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
       <div className="management">
         {catalog ? (
           <p>
-            Archived accounts and archived products for the current account. Restore the account first,
-            then choose it to see its products.
+            Archived accounts, categories, and archived products for the current account. Restore
+            the account first, then choose it to see its products.
           </p>
         ) : (
           <div className="summary">
@@ -149,7 +149,7 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
               setError('')
             }}
           >
-            {catalog ? 'Archived terms' : 'Archived accounts and products'}
+            {catalog ? 'Archived terms' : 'Archived accounts, products and categories'}
           </button>
         )}
         {mode === 'import' && (
@@ -313,7 +313,13 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
                       </button>
                     )}
                     {r.inactive ? (
-                      <span>Restore the product first.</span>
+                      <span>
+                        {r.inactiveCategory && !r.inactiveProduct
+                          ? 'Restore the category first.'
+                          : r.inactiveProduct && r.inactiveCategory
+                            ? 'Restore the product and category first.'
+                            : 'Restore the product first.'}
+                      </span>
                     ) : (
                       <button
                         disabled={!online}

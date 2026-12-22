@@ -450,7 +450,7 @@ test('select all includes undisplayed matches and archived parents can be restor
   await button(page, 'Confirm archive').click()
   await expect(field(page, 'Product')).toHaveValue('')
   await button(page, 'Recycle bin').click()
-  await button(page, 'Archived accounts and products').click()
+  await button(page, 'Archived accounts, products and categories').click()
   await modal(page)
     .locator('article')
     .filter({ hasText: 'Mobile' })

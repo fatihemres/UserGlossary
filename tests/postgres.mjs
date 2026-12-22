@@ -136,17 +136,25 @@ export async function startDatabase(rev1 = false) {
           'utf8',
         ),
       )
+    const v2Terminology = async () =>
+      admin.query(
+        await readFile(
+          new URL('../supabase/migrations/202612220007_v2_terminology.sql', import.meta.url),
+          'utf8',
+        ),
+      )
     if (!rev1) {
       await upgrade()
       await release()
       await safeupdate()
+      await v2Terminology()
     }
     await admin.query('insert into auth.users values ($1),($2),($3)', [member, colleague, outsider])
     await admin.query('insert into public.provisioned_members(user_id) values ($1),($2)', [
       member,
       colleague,
     ])
-    return { admin, connect, stop, upgrade, release, safeupdate }
+    return { admin, connect, stop, upgrade, release, safeupdate, v2Terminology }
   } catch (error) {
     await stop()
     throw error

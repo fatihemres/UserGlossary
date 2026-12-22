@@ -32,7 +32,11 @@ import {
 } from './domain/model'
 import { Management, type Mode } from './Management'
 import { ExportDialog } from './ExportDialog'
-import { History, Upload, Trash2 } from 'lucide-react'
+import { History, Tag, Upload, Trash2 } from 'lucide-react'
+import { CategoriesDialog } from './CategoriesDialog'
+import { writeClipboardText } from './platform/clipboard'
+import { isApplePlatform, isSearchChord } from './platform/shortcuts'
+import { readPreference, writePreference } from './platform/storage'
 
 const locales = [
   'en-US',
@@ -52,11 +56,11 @@ const locales = [
   'zh-TW',
 ]
 const languages = new Intl.DisplayNames(['en'], { type: 'language' })
-const apple = /Mac|iPhone|iPad/.test(navigator.platform)
+const apple = isApplePlatform
 
 function preferences(key: string): Selection {
   try {
-    const prefs = JSON.parse(localStorage.getItem(key) ?? 'null')
+    const prefs = JSON.parse(readPreference(key) ?? 'null')
     const sourceLocale = locale(prefs?.sourceLocale)
     const targetLocale = locale(prefs?.targetLocale)
     const id = (v: unknown) =>
@@ -136,7 +140,7 @@ export function Workspace({ userId }: { userId: string }) {
   const [stale, setStale] = useState(false)
   const [changed, setChanged] = useState(false)
   const [online, setOnline] = useState(navigator.onLine)
-  const [dialog, setDialog] = useState<Edit | 'languages' | 'export' | null>(null)
+  const [dialog, setDialog] = useState<Edit | 'languages' | 'export' | 'categories' | null>(null)
   const [query, setQuery] = useState('')
   const [options, setOptions] = useState<SearchOptions>({ field: 'both' })
   const [sort, setSort] = useState<{ field: 'source' | 'target'; dir: number }>({
@@ -187,11 +191,7 @@ export function Workspace({ userId }: { userId: string }) {
         }
         setScope(updated)
         setData(result)
-        try {
-          localStorage.setItem(prefKey, JSON.stringify(updated))
-        } catch {
-          /* Storage is optional. */
-        }
+        writePreference(prefKey, JSON.stringify(updated))
         if (exporting && (!navigator.onLine || disconnects !== requests.current.disconnects)) return
         const wanted = new Set(checks)
         if (
@@ -272,23 +272,7 @@ export function Workspace({ userId }: { userId: string }) {
       } else soon()
     }
     const shortcut = (e: KeyboardEvent) => {
-      const modifier = apple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
-      if (
-        !modifier ||
-        e.shiftKey ||
-        e.altKey ||
-        e.defaultPrevented ||
-        e.isComposing ||
-        e.keyCode === 229 ||
-        e.key.toLowerCase() !== 'k' ||
-        document.querySelector('dialog[open]')
-      )
-        return
-      if (
-        e.target instanceof HTMLElement &&
-        (e.target.isContentEditable || e.target.closest('input, textarea, select, [role="textbox"]'))
-      )
-        return
+      if (!isSearchChord(e)) return
       if (search.current) {
         e.preventDefault()
         search.current?.focus()
@@ -348,7 +332,7 @@ export function Workspace({ userId }: { userId: string }) {
     const seq = requests.current.sequence
     if (!(await current())) return
     try {
-      await navigator.clipboard.writeText(value)
+      await writeClipboardText(value)
       if (seq !== requests.current.sequence) return
       setCopied(id)
       setTimeout(() => setCopied((old) => (old === id ? '' : old)), 1800)
@@ -412,14 +396,25 @@ export function Workspace({ userId }: { userId: string }) {
             <RefreshCw />
           </button>
           {data && (
-            <button
-              className="icon"
-              disabled={disabled}
-              title="Recycle bin"
-              onClick={() => setManage('trash')}
-            >
-              <Trash2 />
-            </button>
+            <>
+              <button
+                className="icon"
+                disabled={disabled}
+                title="Categories"
+                aria-label="Categories"
+                onClick={() => setDialog('categories')}
+              >
+                <Tag />
+              </button>
+              <button
+                className="icon"
+                disabled={disabled}
+                title="Recycle bin"
+                onClick={() => setManage('trash')}
+              >
+                <Trash2 />
+              </button>
+            </>
           )}
           {account && (
             <>
@@ -747,6 +742,14 @@ export function Workspace({ userId }: { userId: string }) {
               )}
               {dialog === 'languages' && (
                 <LanguageDialog disabled={disabled} scope={scope} change={change} close={close} />
+              )}
+              {dialog === 'categories' && (
+                <CategoriesDialog
+                  categories={data.categories ?? []}
+                  online={!disabled}
+                  close={close}
+                  refresh={() => load(scope)}
+                />
               )}
               {dialog === 'export' && (
                 <ExportDialog

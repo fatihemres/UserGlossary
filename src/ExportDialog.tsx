@@ -3,6 +3,7 @@ import { Check, Copy, Download } from 'lucide-react'
 import { Dialog } from './Editor'
 import { formats, type Format } from './formats/common'
 import { prepare } from './formats'
+import { downloadExportFile } from './platform/files'
 import type { Snapshot } from './domain/model'
 import type { Scope } from './domain/glossary'
 
@@ -40,18 +41,7 @@ export function ExportDialog({ data, scope, ids, copied, copy, current, disabled
     try {
       const content = await file.encode(format)
       if (!active.current || !(await current()) || !active.current) return
-      const url = URL.createObjectURL(
-        new Blob([typeof content === 'string' ? content : new Uint8Array(content)], {
-          type: 'application/octet-stream',
-        }),
-      )
-      const a = document.createElement('a')
-      a.href = url
-      a.download = file.name(format)
-      document.body.append(a)
-      a.click()
-      a.remove()
-      setTimeout(() => URL.revokeObjectURL(url), 30000)
+      downloadExportFile(content, file.name(format))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Export failed.')
     } finally {

@@ -54,6 +54,7 @@ test('logical dump restores records, history, membership, RLS and working functi
       for (const table of [
         'accounts',
         'products',
+        'categories',
         'glossary_entries',
         'entry_history',
         'glossary_state',
@@ -67,8 +68,9 @@ test('logical dump restores records, history, membership, RLS and working functi
         'select m.user_id from provisioned_members m left join auth.users u on u.id=m.user_id where u.id is null',
         'select e.id from glossary_entries e left join accounts a on a.id=e.account_id ' +
           'left join products p on (p.account_id,p.id)=(e.account_id,e.product_id) ' +
-          'where a.id is null or (e.product_id is not null and p.id is null) or ' +
-          '(e.archived_at is null and (a.archived_at is not null or p.archived_at is not null))',
+          'left join categories c on c.id=e.category_id ' +
+          'where a.id is null or c.id is null or (e.product_id is not null and p.id is null) or ' +
+          '(e.archived_at is null and (a.archived_at is not null or p.archived_at is not null or c.archived_at is not null))',
         'select e.id from glossary_entries e left join entry_history h on h.entry_id=e.id and h.revision=e.revision where h.entry_id is null',
       ])
         assert.equal((await restored.query(query)).rowCount, 0)
@@ -78,6 +80,7 @@ test('logical dump restores records, history, membership, RLS and working functi
         'glossary_entries',
         'accounts',
         'products',
+        'categories',
         'entry_history',
         'glossary_state',
       ])

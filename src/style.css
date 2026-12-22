@@ -751,6 +751,22 @@ dialog label select {
 .sync {
   color: var(--muted);
 }
+.category-list {
+  display: grid;
+  gap: 8px;
+  max-height: 45vh;
+  overflow: auto;
+}
+.category-list article {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--subtle);
+}
+.category-list article .bar {
+  justify-content: space-between;
+  gap: 12px;
+}
 select[aria-label='Theme'] {
   font-size: 13px;
   padding: 5px 8px;

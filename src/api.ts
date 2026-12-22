@@ -59,7 +59,11 @@ export function explain(error: unknown) {
   if (code === '23505') return 'This name or term already exists in this scope.'
   if (code === '23514' && (message?.includes('_safe_text') || message === 'Invalid catalog text'))
     return 'Remove unsupported characters and keep each field within 16,000 characters.'
+  if (code === '23514' && message?.includes('valid_examples'))
+    return 'Provide up to 4 complete examples, each within 4,000 characters.'
   if (code === '23514') return 'Check the fields. Product names All and General are reserved.'
+  if (message === 'Default category cannot be changed')
+    return 'The default General category cannot be renamed or archived.'
   if (message === 'Active dependents') return 'Move or archive active terms and products first.'
   if (message === 'Review alternatives')
     return 'Refresh and review overlapping translations. Only one conflicting translation may have blank notes.'
@@ -76,10 +80,13 @@ export async function records(context: object) {
   const { data, error } = await client!.rpc('glossary_records', { context })
   if (error) fail(error)
   return data as (import('./domain/model').Entry & {
-    kind?: 'account' | 'product'
+    kind?: 'account' | 'product' | 'category'
     at: string
     scope: string
+    category?: string
     inactive: boolean
+    inactiveProduct?: boolean
+    inactiveCategory?: boolean
     actor: string
     operation: string
   })[]

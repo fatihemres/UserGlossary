@@ -5,17 +5,14 @@ import { BookOpenText, ArrowRight, LogOut } from 'lucide-react'
 import { client } from './api'
 import { Workspace } from './Workspace'
 import './style.css'
+import { readPreference, writePreference } from './platform/storage'
 import { Updates } from './Updates'
 
 type Theme = 'system' | 'dark' | 'light'
 function ThemePicker() {
   const [theme, setTheme] = useState<Theme>(() => {
-    try {
-      const value = localStorage.getItem('ug-theme')
-      if (value === 'light' || value === 'dark') return value
-    } catch {
-      /* Optional preference. */
-    }
+    const value = readPreference('ug-theme')
+    if (value === 'light' || value === 'dark') return value
     return 'system'
   })
   useEffect(() => {
@@ -39,11 +36,7 @@ function ThemePicker() {
       onChange={(event) => {
         const choice = event.target.value as Theme
         setTheme(choice)
-        try {
-          localStorage.setItem('ug-theme', choice)
-        } catch {
-          /* Session only. */
-        }
+        writePreference('ug-theme', choice)
       }}
     >
       <option value="system">System</option>
