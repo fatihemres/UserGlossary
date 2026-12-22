@@ -81,7 +81,16 @@ export async function login(page, id = member, beforeSignIn) {
   await button(page, 'Sign in').click()
 }
 export async function create(page, kind, values) {
-  for (const [key, value] of Object.entries(values)) await modal(page).getByLabel(key).fill(value)
-  await button(modal(page), 'Add ' + kind).click()
-  await expect(modal(page)).toHaveCount(0)
+  const dlg = modal(page)
+  for (const [key, value] of Object.entries(values)) {
+    const control = dlg.getByLabel(key)
+    const tag = await control.evaluate((el) => el.tagName.toLowerCase())
+    if (tag === 'select') await control.selectOption(value)
+    else await control.fill(value)
+  }
+  if (kind === 'term' && !Object.hasOwn(values, 'Part of Speech')) {
+    await dlg.getByLabel('Part of Speech').selectOption('noun')
+  }
+  await button(dlg, 'Add ' + kind).click()
+  await expect(dlg).toHaveCount(0)
 }

@@ -6,11 +6,12 @@ import { headers, maxBytes, type Grid } from './formats/common'
 import { parseDelimited } from './formats/text'
 import { mapping, preview, review } from './domain/preview'
 import type { Scope } from './domain/glossary'
-import { productName, type Entry, type Snapshot } from './domain/model'
+import { contributorLabel, productLabel, type Entry, type Snapshot } from './domain/model'
 
 export type Mode = 'import' | 'archive' | 'move' | 'trash' | 'history'
 type Props = {
   mode: Mode
+  userId: string
   scope: Scope
   data: Snapshot
   entries: Entry[]
@@ -22,12 +23,12 @@ type RecordRow = Awaited<ReturnType<typeof records>>[number]
 const titles = {
   import: 'Import terms',
   archive: 'Archive terms',
-  move: 'Change scope',
+  move: 'Change product',
   trash: 'Recycle bin',
   history: 'Term history',
 }
 
-export function Management({ mode, scope, data, entries, online, close, refresh }: Props) {
+export function Management({ mode, userId, scope, data, entries, online, close, refresh }: Props) {
   const [grid, setGrid] = useState<Grid>()
   const [map, setMap] = useState<number[]>([])
   const [paste, setPaste] = useState('')
@@ -114,7 +115,7 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
       setBusy(false)
     }
   }
-  const name = (id: string | null) => productName(data.products, id)
+  const name = (id: string | null) => productLabel(data.products, id)
   return (
     <Dialog
       title={history ? 'Term history' : titles[mode]}
@@ -131,7 +132,7 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
         ) : (
           <div className="summary">
             <strong>{account.name}</strong> ·{' '}
-            {scope.productId ? 'General + ' + name(scope.productId) : 'All products'} ·{' '}
+            {scope.productId ? 'All + ' + name(scope.productId) : 'All products'} ·{' '}
             {scope.sourceLocale} → {scope.targetLocale}
           </div>
         )}
@@ -187,7 +188,7 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
                 rows={2}
                 disabled={busy}
                 value={paste}
-                placeholder="Source, target, optional scope and notes (tab-separated)"
+                placeholder="Source, target, optional product and notes (tab-separated)"
                 onChange={(e) => {
                   setPaste(e.target.value)
                   setGrid(undefined)
@@ -250,8 +251,8 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
                   ))}
                 </div>
                 <p>
-                  Blank or unmapped scope uses {name(scope.productId)}. Use General for a shared term.
-                  Only mapped fields will be imported. Existing terms stay unchanged.
+                  Blank or unmapped product uses {name(scope.productId)}. Use General for a shared
+                  term. Only mapped fields will be imported. Existing terms stay unchanged.
                 </p>
                 {badMap && <p role="alert">Map source and target. Use each column once.</p>}
               </>
@@ -260,7 +261,7 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
         )}
         {mode === 'move' && (
           <label>
-            Destination
+            Destination product
             <select
               disabled={busy}
               value={dest}
@@ -269,7 +270,7 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
                 setAccepted(false)
               }}
             >
-              <option value="">General</option>
+              <option value="">All</option>
               {data.products.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -296,14 +297,17 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
                   ) : (
                     <>
                       {' '}
-                      → <bdi>{r.target}</bdi> · {r.scope}
+                      → <bdi>{r.target}</bdi> · {r.scope === 'General' ? 'All' : r.scope}
                     </>
                   )}
                 </strong>
                 <div dir="auto">{r.notes}</div>
                 <small>
-                  {r.operation ?? 'Archived'} · r{r.revision} · {new Date(r.at).toLocaleString()}{' '}
-                  {r.actor && ' · ' + r.actor}
+                  {r.operation ?? 'Archived'} · r{r.revision} · {new Date(r.at).toLocaleString()}
+                  {r.actor &&
+                    ' · ' +
+                      (contributorLabel(r.actor, r.actor === userId, Boolean(r.actor)) ??
+                        'Team member')}
                 </small>
                 {!history && (
                   <footer>
@@ -343,7 +347,7 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
             restore them from the recycle bin.
           </p>
         )}
-        {mode === 'move' && !items.length && <p>All selected terms already have this scope.</p>}
+        {mode === 'move' && !items.length && <p>All selected terms already have this product.</p>}
         {checks.length > 0 && (
           <>
             <h3>
@@ -353,7 +357,7 @@ export function Management({ mode, scope, data, entries, online, close, refresh 
               <div>
                 <strong>Row · Source</strong>
                 <strong>Target</strong>
-                <strong>Scope</strong>
+                <strong>Product</strong>
                 <strong>Notes</strong>
               </div>
               {checks.map(({ term, error, warning }, i) => (

@@ -141,7 +141,7 @@ test('safe preferences, contrast, platform keyboard guards and offline controls'
     await field(page, 'Theme').selectOption('dark')
   })
   await field(page, 'Account').selectOption(id)
-  await expect(page.getByRole('button', { name: 'Edit term for Sync · Eşle · General' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit term for Sync · Eşle · All' })).toBeVisible()
   for (const theme of ['dark', 'light']) {
     await field(page, 'Theme').selectOption(theme)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)

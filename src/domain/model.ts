@@ -68,7 +68,31 @@ export function productName(products: Named[], id: string | null) {
   if (!product) throw new Error('Product no longer available.')
   return product.name
 }
+export function productLabel(products: Named[], id: string | null) {
+  if (!id) return 'All'
+  const product = products.find((p) => p.id === id)
+  if (!product) throw new Error('Product no longer available.')
+  return product.name
+}
 export function categoryName(categories: readonly Category[] | undefined, id?: string | null) {
   if (!id || id === DEFAULT_CATEGORY_ID) return 'General'
   return categories?.find((c) => c.id === id)?.name ?? 'General'
+}
+
+const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * Resolve a safe non-PII display label for a contributor or actor.
+ * Never returns raw UUIDs or private email addresses to general workspace views.
+ */
+export function contributorLabel(
+  displayName?: string | null,
+  isCurrentUser = false,
+  hasActorId = false,
+): string | null {
+  const clean = displayName?.trim()
+  if (clean && !UUID_LIKE.test(clean) && !clean.includes('@')) return clean
+  if (isCurrentUser) return 'You'
+  if (hasActorId) return 'Team member'
+  return null
 }

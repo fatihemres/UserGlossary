@@ -648,21 +648,24 @@ code {
 .grid th:nth-child(2) {
   width: 22%;
 }
+.grid th:nth-child(2) {
+  width: 28%;
+}
 .grid th:nth-child(3) {
-  width: 25%;
+  width: 28%;
 }
 .grid th:nth-child(4) {
-  width: 17%;
+  width: 15%;
+}
+.grid th:nth-child(5) {
+  width: 15%;
 }
 .grid td:nth-child(2) {
   font-weight: 550;
 }
-.grid td:nth-child(4) {
-  color: inherit;
-}
+.grid td:nth-child(4),
 .grid td:nth-child(5) {
-  font-size: 13px;
-  color: var(--muted);
+  color: inherit;
 }
 .grid th:last-child {
   width: 94px;
@@ -766,6 +769,306 @@ dialog label select {
 .category-list article .bar {
   justify-content: space-between;
   gap: 12px;
+}
+
+/* M2.2: 6-row Term form, examples, POS tooltip & inline accordion */
+dialog.wide {
+  width: min(740px, 94vw);
+  padding: 20px 24px;
+}
+dialog.wide .bar {
+  margin-bottom: 12px;
+}
+dialog.wide footer {
+  margin-top: 16px;
+}
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin-top: 10px;
+}
+.form-row > label {
+  margin: 0;
+}
+.form-row + .field-hint {
+  margin-top: 5px;
+}
+input[readonly] {
+  background: var(--subtle);
+  color: var(--muted);
+  cursor: default;
+}
+.field-hint {
+  display: block;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.provenance-row {
+  display: grid;
+  gap: 3px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--subtle);
+}
+dialog label.checkbox-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-weight: 550;
+  cursor: pointer;
+}
+dialog label.checkbox-inline input {
+  margin-top: 0;
+}
+.examples-section {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--subtle);
+}
+.examples-head,
+.example-card-head {
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 0;
+}
+.example-card {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.example-card .form-row {
+  margin-top: 0;
+}
+.example-card label {
+  margin: 0;
+}
+.example-card-head select {
+  width: auto;
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 13px;
+}
+.example-mode-warning {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.example-mode-warning .actions {
+  flex-wrap: wrap;
+}
+.example-mode-warning .danger {
+  margin-right: 0;
+}
+
+.term-row {
+  cursor: pointer;
+}
+.term-row.expanded {
+  background: var(--tint);
+}
+.source-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.icon.chevron {
+  min-height: 28px;
+  min-width: 28px;
+  padding: 4px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.icon.chevron svg {
+  width: 15px;
+  height: 15px;
+  transition: transform 0.14s ease;
+}
+.term-row.expanded .icon.chevron svg {
+  transform: rotate(90deg);
+}
+.pos-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.pos-badge {
+  min-height: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  box-shadow: none;
+}
+.pos-badge:hover,
+.pos-badge:focus,
+.pos-badge:focus-visible {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--tint);
+}
+.pos-tooltip {
+  position: absolute;
+  left: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--surface);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  z-index: 20;
+  box-shadow: 0 4px 12px #0003;
+}
+.pos-wrap:hover .pos-tooltip,
+.pos-wrap:focus-within .pos-tooltip {
+  opacity: 1;
+  visibility: visible;
+}
+.chip.category {
+  background: var(--subtle);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.chip.customer {
+  background: var(--good-bg);
+  color: var(--accent);
+}
+.row-actions {
+  white-space: nowrap;
+}
+.row-actions button {
+  display: inline-flex;
+}
+
+.grid tr.details-row {
+  background: var(--subtle);
+}
+.grid tr.details-row:hover {
+  background: var(--subtle);
+}
+.grid tr.details-row > td {
+  padding: 14px 20px;
+  width: auto;
+  height: auto;
+  font-weight: 400;
+  white-space: normal;
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+}
+.term-details {
+  display: grid;
+  gap: 12px;
+}
+.detail-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.detail-block {
+  display: grid;
+  gap: 4px;
+}
+.detail-label {
+  font-size: 11.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.detail-value {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.detail-contributor {
+  font-size: 13px;
+  color: var(--ink);
+}
+.detail-muted {
+  color: var(--muted);
+  font-size: 13px;
+}
+.detail-examples {
+  margin: 0;
+  padding-inline-start: 20px;
+  display: grid;
+  gap: 6px;
+}
+.ex-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  white-space: pre-wrap;
+}
+.ex-arrow {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.ex-single {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  white-space: pre-wrap;
+}
+.detail-notes {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.detail-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+@media (max-width: 680px) {
+  .form-row,
+  .detail-meta-grid,
+  .ex-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ex-arrow {
+    display: none;
+  }
+  .grid tr.details-row > td {
+    padding: 12px 14px;
+  }
+  .term-details {
+    position: sticky;
+    left: 14px;
+    max-width: calc(94vw - 32px);
+  }
 }
 select[aria-label='Theme'] {
   font-size: 13px;

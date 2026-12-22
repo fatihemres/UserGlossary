@@ -24,6 +24,7 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   await create(page, 'product', { Name: 'Studio' })
   await button(page, 'Add term').click()
   await create(page, 'term', {
+    Product: { label: 'Studio' },
     Source: 'Workspace',
     Target: 'Çalışma alanı',
     Notes: 'Studio navigation',
@@ -34,6 +35,7 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   await button(page, 'Add term').click()
   await modal(page).getByLabel('Source').fill('Search')
   await modal(page).getByLabel('Target').fill('Ara')
+  await modal(page).getByLabel('Part of Speech').selectOption('noun')
   await modal(page).getByRole('textbox', { name: 'Notes' }).fill('Action label')
   await expect(modal(page).getByRole('alert')).toContainText('already exists')
   await modal(page).getByRole('textbox', { name: 'Notes' }).fill('')
@@ -53,9 +55,10 @@ test('create, revise, handle conflicts, export, change scope and archive', async
     await page.evaluate(() => (/Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta+k' : 'Control+k')),
   )
   await expect(field(page, 'Search terms')).toBeFocused()
+  await expect(page.getByLabel('Exact match')).toHaveCount(0)
+  await expect(page.getByLabel('Match case')).toHaveCount(0)
   await field(page, 'Search terms').fill('ara')
-  await field(page, 'Exact match').check()
-  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await expect(page.locator('tbody tr')).toHaveCount(2)
   await page.evaluate(() =>
     Object.defineProperty(navigator, 'clipboard', {
       value: {
@@ -66,7 +69,7 @@ test('create, revise, handle conflicts, export, change scope and archive', async
       configurable: true,
     }),
   )
-  await page.getByRole('button', { name: /^Copy target for / }).click()
+  await page.getByRole('button', { name: 'Copy target for Search · Ara · All' }).click()
   await expect.poll(() => page.evaluate(() => window.copied)).toBe('Ara')
   await button(page, 'Export').click()
   await expect(modal(page)).toContainText('3 terms')
@@ -83,7 +86,7 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   expect(await readFile(await file.path(), 'utf8')).toBe(copied)
   expect(copied).toContain('Çalışma alanı')
   await button(page, 'Close').click()
-  await page.getByRole('button', { name: /^Edit term for / }).click()
+  await page.getByRole('button', { name: 'Edit term for Search · Ara · All' }).click()
   await modal(page).getByLabel('Target').fill('Bul')
   await modal(page)
     .getByRole('checkbox', { name: /reviewed/ })
@@ -160,6 +163,7 @@ test('two sessions share changes and reject a stale form', async ({ page, browse
       productId,
       source,
       target,
+      partOfSpeech: 'noun',
       notes,
       sourceLocale: 'en-US',
       targetLocale: 'tr-TR',
@@ -257,8 +261,8 @@ test('paste preview, move, archive, restore, history and scoped selection', asyn
   await button(page, 'Confirm import (2)').click()
   await expect(page.locator('tbody tr')).toHaveCount(2)
   await page.getByLabel('Select Share', { exact: true }).check()
-  await button(page, 'Change scope').click()
-  await modal(page).getByLabel('Destination').selectOption({ label: 'Mobile' })
+  await button(page, 'Change product').click()
+  await modal(page).getByLabel('Destination product').selectOption({ label: 'Mobile' })
   await button(page, 'Confirm move (1)').click()
   await expect(page.locator('tbody .chip').filter({ hasText: 'Mobile' })).toHaveCount(2)
   await page.getByLabel('Select Share', { exact: true }).check()
@@ -508,6 +512,7 @@ test('reviewed move, edit, base restore and exact XLSX reimport through the work
     targetLocale: 'tr-TR',
     source: 'Call',
     target: 'Arama',
+    partOfSpeech: 'noun',
     notes: '',
   }
   await create('term', term)
@@ -541,8 +546,8 @@ test('reviewed move, edit, base restore and exact XLSX reimport through the work
     await expect(rows.locator('input:checked')).toHaveCount(2)
   }
   await selectBoth()
-  await button(page, 'Change scope').click()
-  await modal(page).getByLabel('Destination').selectOption({ label: 'Mobile' })
+  await button(page, 'Change product').click()
+  await modal(page).getByLabel('Destination product').selectOption({ label: 'Mobile' })
   await expect(modal(page)).toContainText('0 errors')
   await acknowledge()
   await button(page, 'Confirm move (2)').click()
@@ -621,6 +626,7 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
     targetLocale: 'tr-TR',
     source: 'Token',
     target: 'Jeton',
+    partOfSpeech: 'noun',
     notes: '',
   })
   await create('term', {
@@ -630,6 +636,7 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
     targetLocale: 'tr-TR',
     source: 'Widget',
     target: 'Araç',
+    partOfSpeech: 'noun',
     notes: '',
   })
   await create('term', {
@@ -639,6 +646,7 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
     targetLocale: 'tr-TR',
     source: 'Token',
     target: 'Belirteç',
+    partOfSpeech: 'noun',
     notes: 'Beta context',
   })
 
@@ -647,9 +655,12 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   await field(page, 'Product').selectOption(alphaProductId)
   await expect(page.locator('tbody')).toContainText('Jeton')
 
-  // Edit term must NOT render an Account selector (Add term only)
+  // Edit term shows Account as read-only (cannot change account when editing)
   await page.locator('tbody tr').filter({ hasText: 'Jeton' }).getByTitle('Edit term').click()
-  await expect(modal(page).getByLabel('Account')).toHaveCount(0)
+  await expect(modal(page).getByRole('combobox', { name: 'Account', exact: true })).toHaveCount(0)
+  const readonlyAccount = modal(page).getByRole('textbox', { name: 'Account', exact: true })
+  await expect(readonlyAccount).toHaveValue('Alpha Corp')
+  await expect(readonlyAccount).toHaveAttribute('readonly', '')
   await button(modal(page), 'Cancel').click()
   await expect(modal(page)).toHaveCount(0)
 
@@ -657,42 +668,50 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   await button(page, 'Add term').click()
   const dlg = modal(page)
   const accountSelect = dlg.getByRole('combobox', { name: 'Account', exact: true })
-  const scopeSelect = dlg.getByRole('combobox', { name: 'Scope', exact: true })
+  const productSelect = dlg.getByRole('combobox', { name: 'Product', exact: true })
+  const posSelect = dlg.getByRole('combobox', { name: 'Part of Speech', exact: true })
   const sourceField = dlg.getByRole('textbox', { name: /^Source ·/ })
   const targetField = dlg.getByRole('textbox', { name: /^Target ·/ })
   const notesField = dlg.getByRole('textbox', { name: 'Notes', exact: true })
 
-  // Account defaults to currently selected account, supports keyboard focus, and sits visually above Scope
+  // Account defaults to currently selected account, Product defaults to All, and Row 1 sits side-by-side on desktop
   await expect(accountSelect).toHaveValue(alphaId)
-  await expect(scopeSelect).toHaveValue(alphaProductId)
+  await expect(productSelect).toHaveValue('')
   await accountSelect.focus()
   await expect(accountSelect).toBeFocused()
   const accountBox = await accountSelect.boundingBox()
-  const scopeBox = await scopeSelect.boundingBox()
-  expect(accountBox && scopeBox && accountBox.y + accountBox.height <= scopeBox.y + 1).toBe(true)
+  const productBox = await productSelect.boundingBox()
+  expect(
+    accountBox &&
+      productBox &&
+      accountBox.x + accountBox.width <= productBox.x + 1 &&
+      Math.abs(accountBox.y - productBox.y) < 12,
+  ).toBe(true)
 
   // Fill multilingual & RTL draft inputs before switching account
   await sourceField.fill('Token')
   await targetField.fill('Jeton')
+  await posSelect.selectOption('noun')
   await notesField.fill('Cross-account draft note · Türkçe / ملاحظة عربية')
-  await expect(dlg).toContainText('Jeton · General')
+  await expect(dlg).toContainText('Jeton · All')
   await expect(button(dlg, 'Add term')).toBeDisabled()
 
   // Switch destination account to Beta Labs without closing dialog
   await accountSelect.selectOption(betaId)
   await expect(dlg).toBeVisible()
   await expect(accountSelect).toHaveValue(betaId)
-  await expect(scopeSelect).toHaveValue('')
-  await expect(scopeSelect.locator('option')).toHaveText(['General (all products)', 'Beta Suite'])
+  await expect(productSelect).toHaveValue('')
+  await expect(productSelect.locator('option')).toHaveText(['All', 'Beta Suite'])
 
-  // Source, Target, and Notes (including multilingual + RTL text) are preserved verbatim
+  // Source, Target, POS and Notes (including multilingual + RTL text) are preserved verbatim
   await expect(sourceField).toHaveValue('Token')
   await expect(targetField).toHaveValue('Jeton')
+  await expect(posSelect).toHaveValue('noun')
   await expect(notesField).toHaveValue('Cross-account draft note · Türkçe / ملاحظة عربية')
 
   // Validation uses Beta Labs entries & products (not Alpha Corp)
   await expect(dlg).toContainText('Belirteç · Beta Suite — Beta context')
-  await expect(dlg).not.toContainText('Jeton · General')
+  await expect(dlg).not.toContainText('Jeton · All')
   await expect(button(dlg, 'Add term')).toBeDisabled()
 
   // Capture rendered UI evidence across desktop (Light/Dark), tablet, and narrow viewports with zero horizontal overflow
@@ -719,9 +738,11 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   await page.setViewportSize({ width: 390, height: 844 })
   await assertNoOverflow()
   const narrowAccountBox = await accountSelect.boundingBox()
-  const narrowScopeBox = await scopeSelect.boundingBox()
+  const narrowProductBox = await productSelect.boundingBox()
   expect(
-    narrowAccountBox && narrowScopeBox && narrowAccountBox.y + narrowAccountBox.height <= narrowScopeBox.y + 1,
+    narrowAccountBox &&
+      narrowProductBox &&
+      narrowAccountBox.y + narrowAccountBox.height <= narrowProductBox.y + 1,
   ).toBe(true)
   await page.screenshot({ path: info.outputPath('m3c-01-add-term-mobile-light.png'), fullPage: true })
   await page.setViewportSize({ width: 1280, height: 900 })
@@ -741,7 +762,7 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   await button(dlg, 'Add term').click()
   await expect(dlg).toHaveCount(0)
 
-  // Verify database persisted the reviewed term under Beta Labs General (not Alpha Corp)
+  // Verify database persisted the reviewed term under Beta Labs All (product_id = null)
   const reviewedRows = (
     await c.query(
       "select account_id, product_id, source, target, notes from public.glossary_entries where notes=$1 and archived_at is null",
@@ -761,24 +782,25 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   // Reopen Add term from Alpha Corp, verify destination duplicate check, switch back, and save into Beta Suite
   await button(page, 'Add term').click()
   await accountSelect.selectOption(betaId)
-  await expect(scopeSelect).toHaveValue('')
+  await expect(productSelect).toHaveValue('')
   await sourceField.fill('Widget')
   await targetField.fill('Araç')
+  await posSelect.selectOption('noun')
   await notesField.fill('')
   await expect(dlg.getByRole('alert')).toContainText('already exists')
   await expect(button(dlg, 'Add term')).toBeDisabled()
 
   // Switching back to Alpha Corp clears Beta Labs duplicate and resets products
   await accountSelect.selectOption(alphaId)
-  await expect(scopeSelect).toHaveValue('')
-  await expect(scopeSelect.locator('option')).toHaveText(['General (all products)', 'Mobile'])
+  await expect(productSelect).toHaveValue('')
+  await expect(productSelect.locator('option')).toHaveText(['All', 'Mobile'])
   await expect(dlg.getByRole('alert')).toHaveCount(0)
   await expect(button(dlg, 'Add term')).toBeEnabled()
 
   // Switch back to Beta Labs, pick Beta Suite, and save a new product-scoped term
   await accountSelect.selectOption(betaId)
-  await expect(scopeSelect).toHaveValue('')
-  await scopeSelect.selectOption(betaProductId)
+  await expect(productSelect).toHaveValue('')
+  await productSelect.selectOption(betaProductId)
   await sourceField.fill('Release')
   await targetField.fill('Sürüm')
   await notesField.fill('Created from Alpha view')
@@ -806,7 +828,7 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   await c.query("select glossary_write('account','archive',$1)", [{ id: gammaId, revision: gammaRev }])
   await accountSelect.selectOption(gammaId)
   await expect(dlg.getByRole('alert')).toContainText('no longer available')
-  await expect(scopeSelect).toBeDisabled()
+  await expect(productSelect).toBeDisabled()
   await expect(button(dlg, 'Add term')).toBeDisabled()
   await button(dlg, 'Cancel').click()
   await expect(dlg).toHaveCount(0)
@@ -816,5 +838,6 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   await expect(page.locator('tbody')).toContainText('Release')
   await expect(page.locator('tbody')).toContainText('Sürüm')
   await expect(page.locator('tbody')).toContainText('Beta Suite')
+  await page.locator('tbody tr.term-row').filter({ hasText: 'Jeton' }).click()
   await expect(page.locator('tbody')).toContainText('Cross-account draft note')
 })

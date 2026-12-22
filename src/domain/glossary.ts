@@ -37,8 +37,10 @@ export type Term = {
   archivedAt?: string | null
   createdAt?: string
   createdBy?: string | null
+  createdByName?: string | null
   updatedAt?: string
   updatedBy?: string | null
+  updatedByName?: string | null
 }
 export type Scope = {
   accountId: string

@@ -8,9 +8,25 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react'
-import { Archive, X } from 'lucide-react'
-import { assess, validField, type Scope } from './domain/glossary'
-import { productName, type Entry, type Kind, type Named, type Snapshot } from './domain/model'
+import { Archive, Plus, Trash2, X } from 'lucide-react'
+import {
+  assess,
+  validExamples,
+  validField,
+  type PartOfSpeech,
+  type Provenance,
+  type Scope,
+  type TermExample,
+} from './domain/glossary'
+import {
+  DEFAULT_CATEGORY_ID,
+  PART_OF_SPEECH_OPTIONS,
+  productLabel,
+  type Entry,
+  type Kind,
+  type Named,
+  type Snapshot,
+} from './domain/model'
 import { explain, read, write } from './api'
 
 export const SyncNotice = createContext('')
@@ -18,10 +34,12 @@ export const SyncNotice = createContext('')
 export function Dialog({
   title,
   close,
+  wide = false,
   children,
 }: {
   title: string
   close: () => void
+  wide?: boolean
   children: ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -35,6 +53,7 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
+      className={wide ? 'wide' : undefined}
       aria-labelledby={heading}
       onCancel={(e) => {
         e.preventDefault()
@@ -53,6 +72,29 @@ export function Dialog({
   )
 }
 
+type ExampleDraft = {
+  key: number
+  mode: 'bilingual' | 'target_only'
+  source: string
+  target: string
+}
+
+function toExampleDrafts(examples?: TermExample[]): ExampleDraft[] {
+  return (examples ?? []).slice(0, 4).map((ex, i) =>
+    ex.mode === 'bilingual'
+      ? { key: i + 1, mode: 'bilingual', source: ex.source, target: ex.target }
+      : { key: i + 1, mode: 'target_only', source: '', target: ex.target },
+  )
+}
+
+function serializeExamples(drafts: ExampleDraft[]): TermExample[] {
+  return drafts.map((ex) =>
+    ex.mode === 'bilingual'
+      ? { mode: 'bilingual', source: ex.source, target: ex.target }
+      : { mode: 'target_only', target: ex.target },
+  )
+}
+
 export type Edit = { kind: 'term'; row?: Entry } | { kind: 'account' | 'product'; row?: Named }
 type Props = {
   edit: Edit
@@ -65,12 +107,36 @@ type Props = {
 
 export function Editor({ edit, data, scope, close, saved, online }: Props) {
   const { kind, row } = edit
+  const isTerm = kind === 'term'
+  const editTermRow = edit.kind === 'term' ? edit.row : undefined
+
   const [name, setName] = useState(edit.kind !== 'term' ? (edit.row?.name ?? '') : '')
-  const [term, setTerm] = useState(
-    edit.kind === 'term' && edit.row
-      ? edit.row
-      : { ...scope, id: '', source: '', target: '', notes: '' },
+  const [term, setTerm] = useState(() =>
+    editTermRow
+      ? {
+          ...editTermRow,
+          categoryId: editTermRow.categoryId ?? DEFAULT_CATEGORY_ID,
+          partOfSpeech: editTermRow.partOfSpeech ?? null,
+        }
+      : {
+          ...scope,
+          id: '',
+          productId: null as string | null,
+          categoryId: DEFAULT_CATEGORY_ID,
+          source: '',
+          target: '',
+          partOfSpeech: null as PartOfSpeech | null,
+          notes: '',
+        },
   )
+  const [fromCustomerGlossary, setFromCustomerGlossary] = useState(
+    editTermRow?.provenance === 'customer_glossary',
+  )
+  const [provenanceTouched, setProvenanceTouched] = useState(false)
+  const [examples, setExamples] = useState<ExampleDraft[]>(() =>
+    toExampleDrafts(editTermRow?.examples),
+  )
+  const nextExampleKey = useRef((editTermRow?.examples?.length ?? 0) + 1)
   const [notes, setNotes] = useState(row?.notes ?? '')
   const [remoteData, setRemoteData] = useState<Snapshot | null>(null)
   const [loadingAccount, setLoadingAccount] = useState(false)
@@ -80,12 +146,14 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
   const [archive, setArchive] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
   useEffect(() => {
     const req = accountRequest
     return () => {
       req.current++
     }
   }, [])
+
   async function switchAccount(nextAccountId: string) {
     const seq = ++accountRequest.current
     setTerm((prev) => ({ ...prev, accountId: nextAccountId, productId: null }))
@@ -123,38 +191,104 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
       if (seq === accountRequest.current) setLoadingAccount(false)
     }
   }
-  const usingCurrent = kind !== 'term' || !!row || term.accountId === scope.accountId
+
+  function addExample() {
+    if (examples.length >= 4) return
+    const key = nextExampleKey.current++
+    setExamples((prev) => [...prev, { key, mode: 'bilingual', source: '', target: '' }])
+  }
+
+  function updateExample(key: number, patch: Partial<ExampleDraft>) {
+    setExamples((prev) => prev.map((ex) => (ex.key === key ? { ...ex, ...patch } : ex)))
+  }
+
+  function removeExample(key: number) {
+    setExamples((prev) => prev.filter((ex) => ex.key !== key))
+  }
+
+  const usingCurrent = !isTerm || !!row || term.accountId === scope.accountId
   const activeData = usingCurrent ? data : remoteData
   const destinationReady =
     usingCurrent || (!loadingAccount && !loadError && activeData?.accountId === term.accountId)
   const activeProducts = destinationReady && activeData ? activeData.products : []
   const activeEntries = destinationReady && activeData ? activeData.entries : []
+  const activeCategories =
+    activeData?.categories && activeData.categories.length > 0
+      ? activeData.categories
+      : data.categories && data.categories.length > 0
+        ? data.categories
+        : [{ id: DEFAULT_CATEGORY_ID, name: 'General', notes: '', isDefault: true, revision: 1 }]
   const activeRevision = activeData?.revision ?? data.revision
-  const candidate = { ...term, notes }
-  const { duplicates, alternatives, needsNote } =
-    kind === 'term'
-      ? assess(activeEntries, candidate)
-      : { duplicates: [], alternatives: [], needsNote: false }
+  const currentAccountName =
+    data.accounts.find((a) => a.id === term.accountId)?.name ??
+    data.accounts.find((a) => a.id === scope.accountId)?.name ??
+    ''
+
+  const resolvedProvenance: Provenance | null =
+    editTermRow && editTermRow.provenance === null && !provenanceTouched
+      ? null
+      : fromCustomerGlossary
+        ? 'customer_glossary'
+        : 'user_contribution'
+
+  const serializedExamples = serializeExamples(examples)
+  const hiddenSourceExamples = examples.filter(
+    (ex) => ex.mode === 'target_only' && ex.source.trim().length > 0,
+  )
+  const incompleteExample = examples.some((ex) =>
+    ex.mode === 'bilingual' ? !ex.source.trim() || !ex.target.trim() : !ex.target.trim(),
+  )
+  const badExampleText = examples.some(
+    (ex) =>
+      !validField(ex.target, 4000) ||
+      (ex.mode === 'bilingual' && !validField(ex.source, 4000)),
+  )
+  const examplesInvalid =
+    hiddenSourceExamples.length > 0 ||
+    incompleteExample ||
+    badExampleText ||
+    !validExamples(serializedExamples)
+
+  const candidate = {
+    ...term,
+    notes,
+    provenance: resolvedProvenance,
+    examples: serializedExamples,
+  }
+  const { duplicates, alternatives, needsNote } = isTerm
+    ? assess(activeEntries, candidate)
+    : { duplicates: [], alternatives: [], needsNote: false }
   const badText =
     !validField(notes) ||
-    (kind === 'term' ? !validField(term.source) || !validField(term.target) : !validField(name, 100))
+    (isTerm ? !validField(term.source) || !validField(term.target) : !validField(name, 100))
+  const missingPos = isTerm && !term.partOfSpeech
   const invalid =
     !destinationReady ||
     badText ||
     (alternatives.length > 0 && !reviewed) ||
-    (kind === 'term'
-      ? !term.source.trim() || !term.target.trim() || duplicates.length > 0 || needsNote
+    (isTerm
+      ? !term.source.trim() ||
+        !term.target.trim() ||
+        !term.categoryId ||
+        missingPos ||
+        examplesInvalid ||
+        duplicates.length > 0 ||
+        needsNote
       : !name.trim())
+
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (busy || !destinationReady || !online || !navigator.onLine || (!archive && invalid)) return
     setBusy(true)
     setError('')
     const identity = row ? { id: row.id, revision: row.revision } : {}
-    const item =
-      kind === 'term'
-        ? { ...candidate, id: row?.id, reviewedRevision: alternatives.length ? activeRevision : null }
-        : { ...identity, accountId: scope.accountId || null, name, notes }
+    const item = isTerm
+      ? {
+          ...candidate,
+          id: row?.id,
+          reviewedRevision: alternatives.length ? activeRevision : null,
+        }
+      : { ...identity, accountId: scope.accountId || null, name, notes }
     try {
       const id = await write(
         kind,
@@ -167,80 +301,299 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
       setBusy(false)
     }
   }
+
   return (
     <Dialog
+      wide={isTerm && !archive}
       title={(archive ? 'Archive ' : row ? 'Edit ' : 'Add ') + kind}
       close={() => {
         if (!busy) close()
       }}
     >
-      <form
-        onSubmit={submit}
-        onChange={(e) => {
-          if (!(e.target instanceof HTMLInputElement && e.target.type === 'checkbox')) setReviewed(false)
-        }}
-      >
+      <form onSubmit={submit}>
         {archive ? (
           <p>
-            Archive <strong dir="auto">{kind === 'term' ? term.source : name}</strong>? It will disappear
+            Archive <strong dir="auto">{isTerm ? term.source : name}</strong>? It will disappear
             from active views and new exports. You can restore it from the recycle bin.
           </p>
         ) : (
           <>
-            {kind === 'term' ? (
+            {isTerm ? (
               <>
-                <label>
-                  Source · {scope.sourceLocale}
-                  <textarea
-                    required
-                    rows={2}
-                    dir="auto"
-                    value={term.source}
-                    onChange={(e) => setTerm({ ...term, source: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Target · {scope.targetLocale}
-                  <textarea
-                    required
-                    rows={2}
-                    dir="auto"
-                    value={term.target}
-                    onChange={(e) => setTerm({ ...term, target: e.target.value })}
-                  />
-                </label>
-                {!row && (
+                {/* Row 1: Account and Product, side by side */}
+                <div className="form-row">
+                  {row ? (
+                    <label>
+                      Account
+                      <input
+                        type="text"
+                        readOnly
+                        aria-readonly="true"
+                        value={currentAccountName}
+                      />
+                    </label>
+                  ) : (
+                    <label>
+                      Account
+                      <select
+                        required
+                        disabled={busy || !online}
+                        value={term.accountId}
+                        onChange={(e) => void switchAccount(e.target.value)}
+                      >
+                        {data.accounts.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                   <label>
-                    Account
+                    Product
                     <select
-                      disabled={busy || !online}
-                      value={term.accountId}
-                      onChange={(e) => void switchAccount(e.target.value)}
+                      disabled={busy || !destinationReady}
+                      value={term.productId ?? ''}
+                      onChange={(e) => {
+                        setTerm({ ...term, productId: e.target.value || null })
+                        setReviewed(false)
+                      }}
                     >
-                      {data.accounts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
+                      <option value="">All</option>
+                      {activeProducts.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
                         </option>
                       ))}
                     </select>
                   </label>
-                )}
-                <label>
-                  Scope
-                  <select
-                    disabled={busy || !destinationReady}
-                    value={term.productId ?? ''}
-                    onChange={(e) => setTerm({ ...term, productId: e.target.value || null })}
-                  >
-                    <option value="">General (all products)</option>
-                    {activeProducts.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                </div>
                 {loadingAccount && <p role="status">Loading account products…</p>}
+
+                {/* Row 2: Source and Target, side by side */}
+                <div className="form-row">
+                  <label>
+                    Source · {scope.sourceLocale}
+                    <textarea
+                      required
+                      rows={2}
+                      dir="auto"
+                      lang={scope.sourceLocale}
+                      value={term.source}
+                      onChange={(e) => {
+                        setTerm({ ...term, source: e.target.value })
+                        setReviewed(false)
+                      }}
+                    />
+                  </label>
+                  <label>
+                    Target · {scope.targetLocale}
+                    <textarea
+                      required
+                      rows={2}
+                      dir="auto"
+                      lang={scope.targetLocale}
+                      value={term.target}
+                      onChange={(e) => {
+                        setTerm({ ...term, target: e.target.value })
+                        setReviewed(false)
+                      }}
+                    />
+                  </label>
+                </div>
+
+                {/* Row 3: Category and Part of Speech, side by side */}
+                <div className="form-row">
+                  <label>
+                    Category
+                    <select
+                      required
+                      disabled={busy}
+                      value={term.categoryId}
+                      onChange={(e) => setTerm({ ...term, categoryId: e.target.value })}
+                    >
+                      {activeCategories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Part of Speech
+                    <select
+                      required
+                      disabled={busy}
+                      value={term.partOfSpeech ?? ''}
+                      onChange={(e) => {
+                        setTerm({
+                          ...term,
+                          partOfSpeech: (e.target.value || null) as PartOfSpeech | null,
+                        })
+                        setReviewed(false)
+                      }}
+                    >
+                      <option value="" disabled>
+                        Select part of speech…
+                      </option>
+                      {PART_OF_SPEECH_OPTIONS.map((o) => (
+                        <option key={o.code} value={o.code}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                {editTermRow && editTermRow.partOfSpeech === null && !term.partOfSpeech && (
+                  <small className="field-hint">
+                    Legacy V1 entry has no Part of Speech. Select one to save changes.
+                  </small>
+                )}
+
+                {/* Row 4: Customer glossary provenance checkbox */}
+                <div className="provenance-row">
+                  <label className="checkbox-inline">
+                    <input
+                      type="checkbox"
+                      disabled={busy}
+                      checked={fromCustomerGlossary}
+                      onChange={(e) => {
+                        setFromCustomerGlossary(e.target.checked)
+                        setProvenanceTouched(true)
+                      }}
+                    />
+                    From customer&apos;s glossary
+                  </label>
+                  <small className="field-hint">
+                    {editTermRow && editTermRow.provenance === null && !provenanceTouched
+                      ? 'Legacy V1 entry (provenance not recorded). Leave unchanged to preserve legacy status, or toggle to classify.'
+                      : fromCustomerGlossary
+                        ? 'Classified as Customer glossary.'
+                        : 'Classified as User contribution.'}
+                  </small>
+                </div>
+
+                {/* Row 5: Example sentences (maximum four examples) */}
+                <section className="examples-section" aria-label="Example sentences">
+                  <div className="bar examples-head">
+                    <div>
+                      <strong>Example sentences</strong>{' '}
+                      <small className="field-hint">({examples.length}/4 · optional)</small>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy || examples.length >= 4}
+                      onClick={addExample}
+                    >
+                      <Plus aria-hidden="true" />
+                      Add example
+                    </button>
+                  </div>
+                  {examples.map((ex, idx) => (
+                    <div key={ex.key} className="example-card">
+                      <div className="bar example-card-head">
+                        <strong>Example {idx + 1}</strong>
+                        <div className="actions">
+                          <select
+                            aria-label={'Example ' + (idx + 1) + ' mode'}
+                            disabled={busy}
+                            value={ex.mode}
+                            onChange={(e) =>
+                              updateExample(ex.key, {
+                                mode: e.target.value as 'bilingual' | 'target_only',
+                              })
+                            }
+                          >
+                            <option value="bilingual">Source &amp; Target</option>
+                            <option value="target_only">Target only</option>
+                          </select>
+                          <button
+                            type="button"
+                            className="icon"
+                            disabled={busy}
+                            title={'Remove example ' + (idx + 1)}
+                            aria-label={'Remove example ' + (idx + 1)}
+                            onClick={() => removeExample(ex.key)}
+                          >
+                            <Trash2 aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                      {ex.mode === 'bilingual' ? (
+                        <div className="form-row">
+                          <label>
+                            Example {idx + 1} source · {scope.sourceLocale}
+                            <textarea
+                              rows={2}
+                              dir="auto"
+                              lang={scope.sourceLocale}
+                              disabled={busy}
+                              value={ex.source}
+                              onChange={(e) => updateExample(ex.key, { source: e.target.value })}
+                            />
+                          </label>
+                          <label>
+                            Example {idx + 1} target · {scope.targetLocale}
+                            <textarea
+                              rows={2}
+                              dir="auto"
+                              lang={scope.targetLocale}
+                              disabled={busy}
+                              value={ex.target}
+                              onChange={(e) => updateExample(ex.key, { target: e.target.value })}
+                            />
+                          </label>
+                        </div>
+                      ) : (
+                        <>
+                          {ex.source.trim() && (
+                            <aside className="warning example-mode-warning" role="alert">
+                              <div>
+                                Source text entered for Example {idx + 1} cannot be saved in
+                                Target-only mode.
+                              </div>
+                              <div className="actions">
+                                <button
+                                  type="button"
+                                  onClick={() => updateExample(ex.key, { mode: 'bilingual' })}
+                                >
+                                  Keep as Source &amp; Target
+                                </button>
+                                <button
+                                  type="button"
+                                  className="danger plain"
+                                  onClick={() => updateExample(ex.key, { source: '' })}
+                                >
+                                  Discard source text
+                                </button>
+                              </div>
+                            </aside>
+                          )}
+                          <label>
+                            Example {idx + 1} target · {scope.targetLocale}
+                            <textarea
+                              rows={2}
+                              dir="auto"
+                              lang={scope.targetLocale}
+                              disabled={busy}
+                              value={ex.target}
+                              onChange={(e) => updateExample(ex.key, { target: e.target.value })}
+                            />
+                          </label>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                  {incompleteExample && (
+                    <p role="alert">Complete or remove empty example fields before saving.</p>
+                  )}
+                  {badExampleText && (
+                    <p role="alert">
+                      Each example field allows up to 4,000 characters without unsupported
+                      characters.
+                    </p>
+                  )}
+                </section>
               </>
             ) : (
               <label>
@@ -248,31 +601,36 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
                 <input dir="auto" required value={name} onChange={(e) => setName(e.target.value)} />
               </label>
             )}
+
+            {/* Row 6: Notes */}
             <label>
               Notes
               <textarea
                 dir="auto"
-                rows={3}
+                rows={isTerm ? 2 : 3}
                 value={notes}
-                onChange={(e) => setNotes(e.target.value)}
+                onChange={(e) => {
+                  setNotes(e.target.value)
+                  if (isTerm) setReviewed(false)
+                }}
                 placeholder={
-                  kind === 'term' ? 'Context or usage guidance' : 'Optional guidance for exports'
+                  isTerm ? 'Context or usage guidance' : 'Optional guidance for exports'
                 }
               />
             </label>
             {badText && (
               <p role="alert">
-                Remove unsupported characters or shorten the text. Names allow 100 characters and other
-                fields 16,000.
+                Remove unsupported characters or shorten the text. Names allow 100 characters and
+                other fields 16,000.
               </p>
             )}
-            {duplicates.length > 0 && <p role="alert">This term already exists in this scope.</p>}
+            {duplicates.length > 0 && <p role="alert">This term already exists in this product.</p>}
             {alternatives.length > 0 && (
               <aside className="warning">
                 <strong>Review existing translations</strong>
                 {alternatives.map((t) => (
                   <div key={t.id}>
-                    <bdi>{t.target}</bdi> · {productName(activeProducts, t.productId)}{' '}
+                    <bdi>{t.target}</bdi> · {productLabel(activeProducts, t.productId)}{' '}
                     {t.notes && '— ' + t.notes}
                   </div>
                 ))}

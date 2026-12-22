@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowRight,
@@ -7,6 +7,7 @@ import {
   Boxes,
   Building2,
   Check,
+  ChevronRight,
   Copy,
   Download,
   Globe2,
@@ -21,9 +22,12 @@ import { explain, read, revision } from './api'
 import { Dialog, Editor, SyncNotice, type Edit } from './Editor'
 import { filterTerms, searchTerms, type Scope, type SearchOptions } from './domain/glossary'
 import {
+  categoryName,
+  contributorLabel,
   defaults,
   locale,
-  productName,
+  partOfSpeechMeta,
+  productLabel,
   type Entry,
   type Kind,
   type Named,
@@ -149,6 +153,7 @@ export function Workspace({ userId }: { userId: string }) {
   })
   const [copied, setCopied] = useState('')
   const [checks, setChecks] = useState<string[]>([])
+  const [expanded, setExpanded] = useState<string[]>([])
   const [manage, setManage] = useState<Mode>()
   const [entry, setEntry] = useState<Entry>()
   const [manual, setManual] = useState('')
@@ -170,7 +175,10 @@ export function Workspace({ userId }: { userId: string }) {
       setError('')
       setDialog(null)
       setManage(undefined)
-      if (!exporting && !background) setChecks([])
+      if (!exporting && !background) {
+        setChecks([])
+        setExpanded([])
+      }
       if (!background) setCount(100)
       try {
         const result = await read(next)
@@ -188,6 +196,7 @@ export function Workspace({ userId }: { userId: string }) {
         if (background) {
           const visible = new Set(filterTerms(result.entries, updated as Scope).map((t) => t.id))
           setChecks((ids) => ids.filter((id) => visible.has(id)))
+          setExpanded((ids) => ids.filter((id) => visible.has(id)))
         }
         setScope(updated)
         setData(result)
@@ -352,6 +361,14 @@ export function Workspace({ userId }: { userId: string }) {
     ) as Entry[]
   }, [terms, query, options, sort, scope])
   const selectedIds = useMemo(() => new Set(checks), [checks])
+  const expandedIds = useMemo(() => new Set(expanded), [expanded])
+  const toggleExpanded = (id: string) =>
+    setExpanded((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  const showAccountColumn = useMemo(
+    () => new Set(rows.map((r) => r.accountId)).size > 1,
+    [rows],
+  )
+  const colCount = showAccountColumn ? 7 : 6
   const chosen = useMemo(
     () => data?.entries.filter((t) => selectedIds.has(t.id)) ?? [],
     [selectedIds, data],
@@ -516,7 +533,14 @@ export function Workspace({ userId }: { userId: string }) {
                         }}
                       />
                       {query ? (
-                        <button className="icon" title="Clear search" onClick={() => setQuery('')}>
+                        <button
+                          className="icon"
+                          title="Clear search"
+                          onClick={() => {
+                            setQuery('')
+                            setCount(100)
+                          }}
+                        >
                           <X />
                         </button>
                       ) : (
@@ -527,29 +551,13 @@ export function Workspace({ userId }: { userId: string }) {
                       aria-label="Search field"
                       value={options.field}
                       onChange={(e) =>
-                        setOptions({ ...options, field: e.target.value as SearchOptions['field'] })
+                        setOptions({ field: e.target.value as SearchOptions['field'] })
                       }
                     >
                       <option value="both">Source &amp; target</option>
                       <option value="source">Source only</option>
                       <option value="target">Target only</option>
                     </select>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={!!options.exact}
-                        onChange={(e) => setOptions({ ...options, exact: e.target.checked })}
-                      />
-                      Exact match
-                    </label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={!!options.caseSensitive}
-                        onChange={(e) => setOptions({ ...options, caseSensitive: e.target.checked })}
-                      />
-                      Match case
-                    </label>
                   </div>
                   {!!checks.length && (
                     <div className="bulk">
@@ -559,7 +567,7 @@ export function Workspace({ userId }: { userId: string }) {
                       </strong>
                       <button onClick={() => setChecks([])}>Clear selection</button>
                       <button disabled={disabled} onClick={() => setManage('move')}>
-                        Change scope
+                        Change product
                       </button>
                       <button disabled={disabled} onClick={() => setManage('archive')}>
                         Archive selected
@@ -604,104 +612,316 @@ export function Workspace({ userId }: { userId: string }) {
                               </button>
                             </th>
                           ))}
-                          <th>Scope</th>
-                          <th>Notes</th>
+                          <th>Category</th>
+                          <th>Product</th>
+                          {showAccountColumn && <th>Account</th>}
                           <th aria-label="Actions" />
                         </tr>
                       </thead>
                       <tbody>
-                        {rows.slice(0, count).map((t) => (
-                          <tr key={t.id}>
-                            <td className="tick">
-                              <input
-                                aria-label={'Select ' + t.source}
-                                type="checkbox"
-                                checked={selectedIds.has(t.id)}
-                                onChange={(e) =>
-                                  setChecks(
-                                    e.target.checked
-                                      ? [...checks, t.id]
-                                      : checks.filter((id) => id !== t.id),
+                        {rows.slice(0, count).map((t) => {
+                          const isOpen = expandedIds.has(t.id)
+                          const pos = partOfSpeechMeta(t.partOfSpeech)
+                          const prodText = productLabel(data.products, t.productId)
+                          const catText = categoryName(data.categories, t.categoryId)
+                          const creatorName = contributorLabel(
+                            t.createdByName,
+                            t.createdBy === userId,
+                            Boolean(t.createdBy),
+                          )
+                          const editorName = contributorLabel(
+                            t.updatedByName,
+                            t.updatedBy === userId,
+                            Boolean(t.updatedBy),
+                          )
+                          return (
+                            <Fragment key={t.id}>
+                              <tr
+                                className={isOpen ? 'term-row expanded' : 'term-row'}
+                                onClick={(e) => {
+                                  if (
+                                    (e.target as HTMLElement).closest(
+                                      'button, input, a, select, textarea, [data-no-accordion]',
+                                    )
                                   )
-                                }
-                              />
-                            </td>
-                            <td dir="auto" lang={t.sourceLocale}>
-                              {t.source}
-                            </td>
-                            <td>
-                              <div className="target">
-                                <span dir="auto" lang={t.targetLocale}>
-                                  {t.target}
-                                </span>
-                                <button
-                                  title="Copy target"
-                                  disabled={disabled}
-                                  aria-label={
-                                    'Copy target for ' +
-                                    t.source +
-                                    ' · ' +
-                                    t.target +
-                                    ' · ' +
-                                    productName(data.products, t.productId)
-                                  }
-                                  className="icon"
-                                  onClick={() => copy(t.target, t.id)}
-                                >
-                                  {copied === t.id ? (
-                                    <Check aria-hidden="true" />
-                                  ) : (
-                                    <Copy aria-hidden="true" />
-                                  )}
-                                </button>
-                              </div>
-                            </td>
-                            <td>
-                              <span className={t.productId ? 'chip' : 'chip general'}>
-                                {!t.productId && <Globe2 />}
-                                <bdi>{productName(data.products, t.productId)}</bdi>
-                              </span>
-                            </td>
-                            <td dir="auto">{t.notes || '—'}</td>
-                            <td>
-                              <button
-                                title="Term history"
-                                aria-label={
-                                  'Term history for ' +
-                                  t.source +
-                                  ' · ' +
-                                  t.target +
-                                  ' · ' +
-                                  productName(data.products, t.productId)
-                                }
-                                disabled={disabled}
-                                className="icon"
-                                onClick={() => {
-                                  setEntry(t)
-                                  setManage('history')
+                                    return
+                                  if (window.getSelection()?.toString()) return
+                                  toggleExpanded(t.id)
                                 }}
                               >
-                                <History aria-hidden="true" />
-                              </button>
-                              <button
-                                title="Edit term"
-                                aria-label={
-                                  'Edit term for ' +
-                                  t.source +
-                                  ' · ' +
-                                  t.target +
-                                  ' · ' +
-                                  productName(data.products, t.productId)
-                                }
-                                disabled={disabled}
-                                className="icon"
-                                onClick={() => setDialog({ kind: 'term', row: t })}
-                              >
-                                <Pencil aria-hidden="true" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                                <td className="tick">
+                                  <input
+                                    aria-label={'Select ' + t.source}
+                                    type="checkbox"
+                                    checked={selectedIds.has(t.id)}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={(e) =>
+                                      setChecks(
+                                        e.target.checked
+                                          ? [...checks, t.id]
+                                          : checks.filter((id) => id !== t.id),
+                                      )
+                                    }
+                                  />
+                                </td>
+                                <td>
+                                  <div className="source-cell">
+                                    <button
+                                      id={'expand-' + t.id}
+                                      type="button"
+                                      className="icon chevron"
+                                      aria-expanded={isOpen}
+                                      aria-controls={'details-' + t.id}
+                                      aria-label={
+                                        (isOpen ? 'Collapse' : 'Expand') +
+                                        ' details for ' +
+                                        t.source
+                                      }
+                                      title={isOpen ? 'Collapse details' : 'Expand details'}
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        toggleExpanded(t.id)
+                                      }}
+                                    >
+                                      <ChevronRight aria-hidden="true" />
+                                    </button>
+                                    <span dir="auto" lang={t.sourceLocale}>
+                                      {t.source}
+                                    </span>
+                                    {pos && (
+                                      <span className="pos-wrap" data-no-accordion="true">
+                                        <button
+                                          type="button"
+                                          className="pos-badge"
+                                          aria-describedby={'pos-tip-' + t.id}
+                                          aria-label={'Part of speech: ' + pos.label}
+                                          onClick={(e) => e.stopPropagation()}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Escape') e.currentTarget.blur()
+                                          }}
+                                        >
+                                          {pos.abbrev}
+                                        </button>
+                                        <span
+                                          id={'pos-tip-' + t.id}
+                                          role="tooltip"
+                                          className="pos-tooltip"
+                                        >
+                                          {pos.label}
+                                        </span>
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td>
+                                  <div className="target">
+                                    <span dir="auto" lang={t.targetLocale}>
+                                      {t.target}
+                                    </span>
+                                    <button
+                                      title="Copy target"
+                                      disabled={disabled}
+                                      aria-label={
+                                        'Copy target for ' +
+                                        t.source +
+                                        ' · ' +
+                                        t.target +
+                                        ' · ' +
+                                        prodText
+                                      }
+                                      className="icon"
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        void copy(t.target, t.id)
+                                      }}
+                                    >
+                                      {copied === t.id ? (
+                                        <Check aria-hidden="true" />
+                                      ) : (
+                                        <Copy aria-hidden="true" />
+                                      )}
+                                    </button>
+                                  </div>
+                                </td>
+                                <td>
+                                  <span className="chip category">
+                                    <bdi>{catText}</bdi>
+                                  </span>
+                                </td>
+                                <td>
+                                  <span className={t.productId ? 'chip' : 'chip general'}>
+                                    {!t.productId && <Globe2 aria-hidden="true" />}
+                                    <bdi>{prodText}</bdi>
+                                  </span>
+                                </td>
+                                {showAccountColumn && (
+                                  <td dir="auto">
+                                    {data.accounts.find((a) => a.id === t.accountId)?.name ?? ''}
+                                  </td>
+                                )}
+                                <td className="row-actions">
+                                  <button
+                                    title="Term history"
+                                    aria-label={
+                                      'Term history for ' +
+                                      t.source +
+                                      ' · ' +
+                                      t.target +
+                                      ' · ' +
+                                      prodText
+                                    }
+                                    disabled={disabled}
+                                    className="icon"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      setEntry(t)
+                                      setManage('history')
+                                    }}
+                                  >
+                                    <History aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    title="Edit term"
+                                    aria-label={
+                                      'Edit term for ' +
+                                      t.source +
+                                      ' · ' +
+                                      t.target +
+                                      ' · ' +
+                                      prodText
+                                    }
+                                    disabled={disabled}
+                                    className="icon"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      setDialog({ kind: 'term', row: t })
+                                    }}
+                                  >
+                                    <Pencil aria-hidden="true" />
+                                  </button>
+                                </td>
+                              </tr>
+                              {isOpen && (
+                                <tr
+                                  id={'details-' + t.id}
+                                  className="details-row"
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Escape') {
+                                      e.stopPropagation()
+                                      toggleExpanded(t.id)
+                                      document.getElementById('expand-' + t.id)?.focus()
+                                    }
+                                  }}
+                                >
+                                  <td colSpan={colCount}>
+                                    <div
+                                      className="term-details"
+                                      role="region"
+                                      aria-label={'Details for ' + t.source}
+                                    >
+                                      <div className="detail-meta-grid">
+                                        <div>
+                                          <span className="detail-label">Provenance</span>
+                                          <div className="detail-value">
+                                            {t.provenance === 'customer_glossary' ? (
+                                              <span className="chip customer">
+                                                Customer glossary
+                                              </span>
+                                            ) : t.provenance === 'user_contribution' ? (
+                                              <>
+                                                <span className="chip">User contribution</span>
+                                                {creatorName && (
+                                                  <span className="detail-contributor">
+                                                    Added by {creatorName}
+                                                  </span>
+                                                )}
+                                              </>
+                                            ) : (
+                                              <span className="detail-muted">
+                                                Not recorded (legacy V1 entry)
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+                                        <div>
+                                          <span className="detail-label">Part of Speech</span>
+                                          <div className="detail-value">
+                                            {pos ? (
+                                              `${pos.label} (${pos.abbrev})`
+                                            ) : (
+                                              <span className="detail-muted">
+                                                Unclassified (legacy V1 entry)
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      <div className="detail-block">
+                                        <span className="detail-label">Example sentences</span>
+                                        {t.examples && t.examples.length > 0 ? (
+                                          <ol className="detail-examples">
+                                            {t.examples.map((ex, idx) => (
+                                              <li key={idx}>
+                                                {ex.mode === 'bilingual' ? (
+                                                  <div className="ex-pair">
+                                                    <span dir="auto" lang={t.sourceLocale}>
+                                                      {ex.source}
+                                                    </span>
+                                                    <ArrowRight
+                                                      className="ex-arrow"
+                                                      aria-hidden="true"
+                                                    />
+                                                    <span dir="auto" lang={t.targetLocale}>
+                                                      {ex.target}
+                                                    </span>
+                                                  </div>
+                                                ) : (
+                                                  <div className="ex-single">
+                                                    <span className="chip">Target only</span>
+                                                    <span dir="auto" lang={t.targetLocale}>
+                                                      {ex.target}
+                                                    </span>
+                                                  </div>
+                                                )}
+                                              </li>
+                                            ))}
+                                          </ol>
+                                        ) : (
+                                          <div className="detail-muted">No example sentences</div>
+                                        )}
+                                      </div>
+
+                                      <div className="detail-block">
+                                        <span className="detail-label">Notes</span>
+                                        <div dir="auto" className="detail-notes">
+                                          {t.notes || (
+                                            <span className="detail-muted">No notes</span>
+                                          )}
+                                        </div>
+                                      </div>
+
+                                      <div className="detail-footer">
+                                        {t.createdAt && (
+                                          <span>
+                                            Created {new Date(t.createdAt).toLocaleString()}
+                                          </span>
+                                        )}
+                                        {t.updatedAt && (
+                                          <span>
+                                            Updated {new Date(t.updatedAt).toLocaleString()}
+                                            {editorName ? ' by ' + editorName : ''}
+                                          </span>
+                                        )}
+                                        <span>Revision {t.revision}</span>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          )
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -766,6 +986,7 @@ export function Workspace({ userId }: { userId: string }) {
               {manage && (
                 <Management
                   mode={manage}
+                  userId={userId}
                   data={data}
                   scope={selected}
                   entries={manage === 'history' && entry ? [entry] : chosen}
