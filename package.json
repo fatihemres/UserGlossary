@@ -13,7 +13,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/glossary.test.ts && vitest run tests/unit",
-    "test:db": "node --test --test-concurrency=1 tests/db.test.mjs tests/db-v2-m21.test.mjs tests/db-v2-m23.test.mjs",
+    "test:db": "node --test --test-concurrency=1 tests/db.test.mjs tests/db-v2-m21.test.mjs tests/db-v2-m23.test.mjs tests/db-v2-m24-rbac.test.mjs",
     "test:smoke": "playwright test smoke.spec.mjs",
     "test:e2e": "playwright test",
     "test:backup": "node --test tests/backup.test.mjs"

@@ -376,7 +376,7 @@ export type ChunkedImportDeps = {
   isCancelled: () => boolean
   isOnline: () => boolean
   submitBatch: (
-    context: Scope & { destination: null; revision: number; reviewed: boolean },
+    context: Scope & { destination: null; revision: number; reviewed: boolean; batchId?: string },
     items: Term[],
   ) => Promise<void>
   explainError: (err: unknown) => string
@@ -393,7 +393,7 @@ async function runBatchSequence<T>(opts: {
   isCancelled: () => boolean
   isOnline: () => boolean
   submitBatch: (
-    context: Scope & { destination: null; revision: number; reviewed: boolean },
+    context: Scope & { destination: null; revision: number; reviewed: boolean; batchId?: string },
     items: T[],
   ) => Promise<void>
   explainError: (err: unknown) => string
@@ -401,6 +401,10 @@ async function runBatchSequence<T>(opts: {
 }): Promise<ImportBatchProgress> {
   const { batches, totalPending, skippedExisting } = opts
   const totalTerms = totalPending + skippedExisting
+  const batchId =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : undefined
   let committedTerms = 0
   let completedBatches = 0
   let revision = opts.startRevision
@@ -452,6 +456,7 @@ async function runBatchSequence<T>(opts: {
           destination: null,
           revision,
           reviewed: opts.reviewed,
+          ...(batchId ? { batchId } : {}),
         },
         chunk,
       )
@@ -506,7 +511,7 @@ export type ChunkedMergeDeps = {
   isCancelled: () => boolean
   isOnline: () => boolean
   submitBatch: (
-    context: Scope & { destination: null; revision: number; reviewed: boolean },
+    context: Scope & { destination: null; revision: number; reviewed: boolean; batchId?: string },
     items: MergeBatchPayload[],
   ) => Promise<void>
   explainError: (err: unknown) => string

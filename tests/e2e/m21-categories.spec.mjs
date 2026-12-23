@@ -60,11 +60,11 @@ test('M2.1 Categories management UI: create, rename, atomic reassign archive and
 
   // Attach an active term to Legal & Privacy via real DB RPC so we exercise atomic reassignment UX
   const c = await db.connect(member)
-  const snap = (await c.query("select public.glossary_snapshot(null,'en-US','tr-TR') data")).rows[0]
+  const snap = (await c.query("select public.glossary_snapshot_v2(null,'en-US','tr-TR') data")).rows[0]
     .data
   const legal = snap.categories.find((cat) => cat.name === 'Legal & Privacy')
   expect(legal).toBeTruthy()
-  await c.query("select public.glossary_write('term','create',$1)", [
+  await c.query("select public.glossary_write_v2('term','create',$1)", [
     {
       accountId: snap.accountId,
       productId: null,
@@ -87,7 +87,7 @@ test('M2.1 Categories management UI: create, rename, atomic reassign archive and
   await modal(page).getByRole('button', { name: 'Archive category Legal & Privacy' }).click()
   allowedExpected400 = 1
   const blockedResPromise = page.waitForResponse(
-    (r) => r.url().endsWith('/glossary_write') && r.status() === 400,
+    (r) => r.url().endsWith('/glossary_write_v2') && r.status() === 400,
   )
   await button(modal(page), 'Confirm archive').click()
   await blockedResPromise

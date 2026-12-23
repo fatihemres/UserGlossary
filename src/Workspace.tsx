@@ -17,8 +17,9 @@ import {
   Search,
   X,
 } from 'lucide-react'
-import { explain, read, revision, write } from './api'
+import { explain, exportRead, read, revision, write } from './api'
 import { Dialog, Editor, SyncNotice, type Edit } from './Editor'
+import { LocaleCombobox } from './LocaleCombobox'
 import { filterTerms, searchTerms, type Scope, type SearchOptions } from './domain/glossary'
 import { UI_LABELS } from './domain/labels'
 import {
@@ -34,10 +35,24 @@ import {
   type AvailableLanguagePair,
   type Entry,
   type Kind,
+  type MemberProfile,
   type Named,
   type Selection,
   type Snapshot,
 } from './domain/model'
+import {
+  canCreateTermInScope,
+  canEditEntry,
+  canExportInScope,
+  canImportAnythingInScope,
+  canManageAccounts,
+  canManageCategories,
+  canManageLanguagePairs,
+  canManageProducts,
+  canRestoreInScope,
+  canSoftDeleteEntry,
+  writableProductScope,
+} from './domain/permissions'
 import { Management, type Mode } from './Management'
 import { ExportDialog } from './ExportDialog'
 import { History, Tag, Upload, Trash2 } from 'lucide-react'
@@ -46,24 +61,6 @@ import { writeClipboardText } from './platform/clipboard'
 import { isApplePlatform, isSearchChord } from './platform/shortcuts'
 import { readPreference, writePreference } from './platform/storage'
 
-const locales = [
-  'en-US',
-  'en-GB',
-  'tr-TR',
-  'ar-SA',
-  'ar-AE',
-  'el-GR',
-  'de-DE',
-  'es-ES',
-  'fr-FR',
-  'it-IT',
-  'ja-JP',
-  'ko-KR',
-  'pt-BR',
-  'zh-CN',
-  'zh-TW',
-]
-const languages = new Intl.DisplayNames(['en'], { type: 'language' })
 const apple = isApplePlatform
 
 function preferences(key: string): Selection {
@@ -87,6 +84,7 @@ function preferences(key: string): Selection {
 
 function Picker({
   disabled,
+  canManage,
   kind,
   items,
   id,
@@ -94,6 +92,7 @@ function Picker({
   edit,
 }: {
   disabled: boolean
+  canManage: boolean
   kind: 'account' | 'product'
   items: Named[]
   id: string | null
@@ -110,7 +109,7 @@ function Picker({
           aria-label={kind === 'account' ? 'Account' : 'Product'}
           value={id ?? ''}
           onChange={(e) => {
-            if (e.target.value === 'add') edit({ kind })
+            if (e.target.value === 'add' && canManage) edit({ kind })
             else choose(e.target.value || null)
           }}
         >
@@ -124,25 +123,38 @@ function Picker({
               {i.name}
             </option>
           ))}
-          <option value="add">＋ Add {kind}…</option>
+          {canManage && <option value="add">＋ Add {kind}…</option>}
         </select>
       </div>
-      <button
-        className="icon"
-        disabled={disabled}
-        title={active ? 'Edit ' + kind : 'Add ' + kind}
-        onClick={() => edit({ kind, row: active })}
-      >
-        {active ? <Pencil aria-hidden="true" /> : <Plus />}
-      </button>
+      {canManage && (
+        <button
+          className="icon"
+          disabled={disabled}
+          title={active ? 'Edit ' + kind : 'Add ' + kind}
+          onClick={() => edit({ kind, row: active })}
+        >
+          {active ? <Pencil aria-hidden="true" /> : <Plus />}
+        </button>
+      )}
     </div>
   )
 }
 
-export function Workspace({ userId }: { userId: string }) {
+export function Workspace({
+  userId,
+  profile,
+  onRefreshProfile,
+}: {
+  userId: string
+  profile: MemberProfile
+  onRefreshProfile?: () => void
+}) {
   const prefKey = 'ug:' + userId
+  const canAccounts = canManageAccounts(profile)
+  const canCats = canManageCategories(profile)
   const [scope, setScope] = useState(() => preferences(prefKey))
   const [data, setData] = useState<Snapshot>()
+  const [exportData, setExportData] = useState<Snapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [stale, setStale] = useState(false)
@@ -150,7 +162,7 @@ export function Workspace({ userId }: { userId: string }) {
   const [online, setOnline] = useState(navigator.onLine)
   const [dialog, setDialog] = useState<Edit | 'languages' | 'export' | 'categories' | null>(null)
   const [query, setQuery] = useState('')
-  const [options, setOptions] = useState<SearchOptions>({ field: 'both' })
+  const [options, setOptions] = useState<SearchOptions>({ field: 'source' })
   const [sort, setSort] = useState<{ field: 'source' | 'target'; dir: number }>({
     field: 'source',
     dir: 1,
@@ -164,9 +176,21 @@ export function Workspace({ userId }: { userId: string }) {
   const [count, setCount] = useState(100)
   const search = useRef<HTMLInputElement>(null)
   const requests = useRef({ sequence: 0, disconnects: 0 })
+  const profileRef = useRef(profile)
+  const refreshProfileRef = useRef(onRefreshProfile)
+  useEffect(() => {
+    profileRef.current = profile
+    refreshProfileRef.current = onRefreshProfile
+  }, [profile, onRefreshProfile])
 
   const load = useCallback(
-    async (next: Selection, exporting = false, checks: string[] = [], background = false) => {
+    async (
+      next: Selection,
+      exporting = false,
+      checks: string[] = [],
+      background = false,
+      syncProfile = false,
+    ) => {
       if (!navigator.onLine) {
         setDialog(null)
         setManage(undefined)
@@ -185,15 +209,50 @@ export function Workspace({ userId }: { userId: string }) {
       }
       if (!background) setCount(100)
       try {
-        const result = await read(next)
+        if (!exporting && (background || syncProfile)) refreshProfileRef.current?.()
+        let result = exporting ? await exportRead(next) : await read(next)
         if (request !== requests.current.sequence) return
-        const updated = {
+        let updated: Selection = {
           ...next,
           accountId: result.accountId,
           productId:
             result.accountId === next.accountId && result.products.some((p) => p.id === next.productId)
               ? next.productId
               : null,
+        }
+        // For scoped Translators landing on an unassigned default language pair, auto-switch
+        // to their first explicitly granted/available pair so their terms appear immediately.
+        const currentProfile = profileRef.current
+        if (!exporting && currentProfile.role === 'translator' && updated.accountId) {
+          const grantPairs = currentProfile.grants
+            .filter(
+              (g) =>
+                g.accountId === updated.accountId &&
+                g.sourceLocale &&
+                g.targetLocale &&
+                (updated.productId === null || g.productId === null || g.productId === updated.productId),
+            )
+            .map((g) => ({
+              accountId: g.accountId,
+              productId: g.productId,
+              sourceLocale: g.sourceLocale!,
+              targetLocale: g.targetLocale!,
+            }))
+          const avail = availableLanguagePairs(
+            [...(result.languagePairs ?? []), ...grantPairs],
+            updated.accountId,
+            updated.productId,
+          )
+          const curKey = languagePairKey(updated.sourceLocale, updated.targetLocale)
+          if (avail.length > 0 && !avail.some((p) => p.key === curKey)) {
+            updated = {
+              ...updated,
+              sourceLocale: avail[0].sourceLocale,
+              targetLocale: avail[0].targetLocale,
+            }
+            result = await read(updated)
+            if (request !== requests.current.sequence) return
+          }
         }
         setStale(false)
         setChanged(false)
@@ -202,9 +261,17 @@ export function Workspace({ userId }: { userId: string }) {
           setChecks((ids) => ids.filter((id) => visible.has(id)))
           setExpanded((ids) => ids.filter((id) => visible.has(id)))
         }
-        setScope(updated)
-        setData(result)
-        writePreference(prefKey, JSON.stringify(updated))
+        if (exporting) {
+          setExportData(result)
+          setData((prev) =>
+            prev ? (prev.revision === result.revision ? prev : { ...prev, revision: result.revision }) : result,
+          )
+        } else {
+          setScope(updated)
+          setData(result)
+          setExportData(null)
+          writePreference(prefKey, JSON.stringify(updated))
+        }
         if (exporting && (!navigator.onLine || disconnects !== requests.current.disconnects)) return
         const wanted = new Set(checks)
         if (
@@ -214,7 +281,7 @@ export function Workspace({ userId }: { userId: string }) {
             checks.length
         ) {
           setChecks([])
-          setError('Selection changed. Select again before exporting.')
+          setError('Selection changed or includes entries without export permission. Select again before exporting.')
           return
         }
         if (exporting && next.accountId === updated.accountId && next.productId === updated.productId)
@@ -222,6 +289,7 @@ export function Workspace({ userId }: { userId: string }) {
         else if (exporting) setError('Scope changed. Check your selection before exporting.')
       } catch (err) {
         if (request !== requests.current.sequence) return
+        if (exporting) refreshProfileRef.current?.()
         setStale(true)
         setError(explain(err))
       } finally {
@@ -356,8 +424,48 @@ export function Workspace({ userId }: { userId: string }) {
     }
   }
   const selected: Scope = { ...scope, accountId: scope.accountId ?? '' }
+  const canProds = canManageProducts(profile, scope.accountId)
+  const canPairs = canManageLanguagePairs(profile, scope.accountId, scope.productId)
+  const canImportAny = canImportAnythingInScope(
+    profile,
+    scope.accountId,
+    scope.productId,
+    scope.sourceLocale,
+    scope.targetLocale,
+    data?.products,
+  )
+  const canExport = canExportInScope(
+    profile,
+    scope.accountId,
+    scope.productId,
+    scope.sourceLocale,
+    scope.targetLocale,
+    data?.products,
+  )
+  const canRestoreTerms = canRestoreInScope(
+    profile,
+    scope.accountId,
+    scope.productId,
+    scope.sourceLocale,
+    scope.targetLocale,
+    data?.products,
+  )
+  const canTrash = canAccounts || canProds || canCats || canRestoreTerms
+  const mergedLanguagePairs = useMemo(() => {
+    const base = data?.languagePairs ?? []
+    if (profile.role !== 'translator') return base
+    const fromGrants = profile.grants
+      .filter((g) => g.sourceLocale && g.targetLocale)
+      .map((g) => ({
+        accountId: g.accountId,
+        productId: g.productId,
+        sourceLocale: g.sourceLocale!,
+        targetLocale: g.targetLocale!,
+      }))
+    return [...base, ...fromGrants]
+  }, [data?.languagePairs, profile.role, profile.grants])
   function selectProduct(productId: string | null) {
-    const nextPairs = availableLanguagePairs(data?.languagePairs, scope.accountId, productId)
+    const nextPairs = availableLanguagePairs(mergedLanguagePairs, scope.accountId, productId)
     const currentKey = languagePairKey(scope.sourceLocale, scope.targetLocale)
     const keepCurrent = !nextPairs.length || nextPairs.some((p) => p.key === currentKey)
     const targetPair = keepCurrent
@@ -366,8 +474,8 @@ export function Workspace({ userId }: { userId: string }) {
     change({ ...scope, productId, ...targetPair })
   }
   const productPairs = useMemo(
-    () => availableLanguagePairs(data?.languagePairs, scope.accountId, scope.productId),
-    [data?.languagePairs, scope.accountId, scope.productId],
+    () => availableLanguagePairs(mergedLanguagePairs, scope.accountId, scope.productId),
+    [mergedLanguagePairs, scope.accountId, scope.productId],
   )
   const currentPairKey = languagePairKey(scope.sourceLocale, scope.targetLocale)
   const hasCurrentPairInList = productPairs.some((p) => p.key === currentPairKey)
@@ -375,6 +483,21 @@ export function Workspace({ userId }: { userId: string }) {
     if (!scope.productId || !data) return UI_LABELS.allProducts
     return data.products.find((p) => p.id === scope.productId)?.name ?? UI_LABELS.allProducts
   }, [data, scope.productId])
+  const writeScope = useMemo(
+    () => writableProductScope(profile, scope.accountId, scope.sourceLocale, scope.targetLocale),
+    [profile, scope.accountId, scope.sourceLocale, scope.targetLocale],
+  )
+  const canAddTerm =
+    Boolean(scope.accountId) &&
+    (canCreateTermInScope(
+      profile,
+      scope.accountId,
+      scope.productId,
+      scope.sourceLocale,
+      scope.targetLocale,
+    ) ||
+      writeScope.allowAll ||
+      (writeScope.allowedProductIds?.size ?? 0) > 0)
   const terms = useMemo(
     () => (data && scope.accountId ? filterTerms(data.entries, scope as Scope) : []),
     [data, scope],
@@ -398,10 +521,13 @@ export function Workspace({ userId }: { userId: string }) {
     () => data?.entries.filter((t) => selectedIds.has(t.id)) ?? [],
     [selectedIds, data],
   )
+  const canBulkMove = chosen.length > 0 && chosen.every((t) => canEditEntry(profile, t))
+  const canBulkArchive = chosen.length > 0 && chosen.every((t) => canSoftDeleteEntry(profile, t))
   const account = data?.accounts.find((a) => a.id === scope.accountId)
   const close = () => {
     requests.current.sequence++
     setDialog(null)
+    setExportData(null)
     setManage(undefined)
     setCopied('')
     if (changed && navigator.onLine) void load(scope, false, [], true)
@@ -433,49 +559,55 @@ export function Workspace({ userId }: { userId: string }) {
             title="Refresh glossary"
             className="icon"
             disabled={loading || !online}
-            onClick={() => load(scope)}
+            onClick={() => load(scope, false, [], false, true)}
           >
             <RefreshCw />
           </button>
-          {data && (
-            <>
-              <button
-                className="icon"
-                disabled={disabled}
-                title="Categories"
-                aria-label="Categories"
-                onClick={() => setDialog('categories')}
-              >
-                <Tag />
-              </button>
-              <button
-                className="icon"
-                disabled={disabled}
-                title="Recycle bin"
-                onClick={() => setManage('trash')}
-              >
-                <Trash2 />
-              </button>
-            </>
+          {data && canCats && (
+            <button
+              className="icon"
+              disabled={disabled}
+              title="Categories"
+              aria-label="Categories"
+              onClick={() => setDialog('categories')}
+            >
+              <Tag />
+            </button>
+          )}
+          {data && canTrash && (
+            <button
+              className="icon"
+              disabled={disabled}
+              title="Recycle bin"
+              onClick={() => setManage('trash')}
+            >
+              <Trash2 />
+            </button>
           )}
           {account && (
             <>
-              <button disabled={disabled} onClick={() => setManage('import')}>
-                <Upload />
-                Import
-              </button>
-              <button disabled={disabled} onClick={() => load(scope, true, checks)}>
-                <Download />
-                Export
-              </button>
-              <button
-                className="primary"
-                disabled={disabled}
-                onClick={() => setDialog({ kind: 'term' })}
-              >
-                <Plus />
-                Add term
-              </button>
+              {canImportAny && (
+                <button disabled={disabled} onClick={() => setManage('import')}>
+                  <Upload />
+                  Import
+                </button>
+              )}
+              {canExport && (
+                <button disabled={disabled} onClick={() => load(scope, true, checks)}>
+                  <Download />
+                  Export
+                </button>
+              )}
+              {canAddTerm && (
+                <button
+                  className="primary"
+                  disabled={disabled}
+                  onClick={() => setDialog({ kind: 'term' })}
+                >
+                  <Plus />
+                  Add term
+                </button>
+              )}
             </>
           )}
         </div>
@@ -490,16 +622,28 @@ export function Workspace({ userId }: { userId: string }) {
             {!account ? (
               <section className="empty card">
                 <BookOpen />
-                <h2>Create your first account</h2>
-                <p>Group terms by client, then add products as needed.</p>
-                <button
-                  disabled={disabled}
-                  className="primary"
-                  onClick={() => setDialog({ kind: 'account' })}
-                >
-                  <Plus />
-                  Add account
-                </button>
+                {canAccounts ? (
+                  <>
+                    <h2>Create your first account</h2>
+                    <p>Group terms by client, then add products as needed.</p>
+                    <button
+                      disabled={disabled}
+                      className="primary"
+                      onClick={() => setDialog({ kind: 'account' })}
+                    >
+                      <Plus />
+                      Add account
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <h2>No scopes assigned</h2>
+                    <p>
+                      Ask an administrator to assign an account, product, or language pair to your
+                      account.
+                    </p>
+                  </>
+                )}
               </section>
             ) : (
               <>
@@ -508,6 +652,7 @@ export function Workspace({ userId }: { userId: string }) {
                     <span className="caption">Account</span>
                     <Picker
                       disabled={disabled}
+                      canManage={canAccounts}
                       kind="account"
                       id={scope.accountId}
                       items={data.accounts}
@@ -519,6 +664,7 @@ export function Workspace({ userId }: { userId: string }) {
                     <span className="caption">{UI_LABELS.product}</span>
                     <Picker
                       disabled={disabled}
+                      canManage={canProds}
                       kind="product"
                       id={scope.productId}
                       items={data.products}
@@ -536,7 +682,7 @@ export function Workspace({ userId }: { userId: string }) {
                           aria-label={UI_LABELS.languagePair}
                           value={currentPairKey}
                           onChange={(e) => {
-                            if (e.target.value === 'add') {
+                            if (e.target.value === 'add' && canPairs) {
                               setDialog('languages')
                               return
                             }
@@ -558,18 +704,22 @@ export function Workspace({ userId }: { userId: string }) {
                                 : ''}
                             </option>
                           ))}
-                          <option value="add">＋ {UI_LABELS.addLanguagePair}…</option>
+                          {canPairs && (
+                            <option value="add">＋ {UI_LABELS.addLanguagePair}…</option>
+                          )}
                         </select>
                       </div>
-                      <button
-                        className="icon"
-                        disabled={disabled}
-                        title="Change languages"
-                        aria-label={UI_LABELS.addLanguagePair}
-                        onClick={() => setDialog('languages')}
-                      >
-                        <Plus aria-hidden="true" />
-                      </button>
+                      {canPairs && (
+                        <button
+                          className="icon"
+                          disabled={disabled}
+                          title="Change languages"
+                          aria-label={UI_LABELS.addLanguagePair}
+                          onClick={() => setDialog('languages')}
+                        >
+                          <Plus aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </section>
@@ -607,10 +757,9 @@ export function Workspace({ userId }: { userId: string }) {
                       aria-label="Search field"
                       value={options.field}
                       onChange={(e) =>
-                        setOptions({ field: e.target.value as SearchOptions['field'] })
+                        setOptions({ field: e.target.value as 'source' | 'target' })
                       }
                     >
-                      <option value="both">Source &amp; target</option>
                       <option value="source">Source only</option>
                       <option value="target">Target only</option>
                     </select>
@@ -622,12 +771,16 @@ export function Workspace({ userId }: { userId: string }) {
                         match search
                       </strong>
                       <button onClick={() => setChecks([])}>Clear selection</button>
-                      <button disabled={disabled} onClick={() => setManage('move')}>
-                        Change product
-                      </button>
-                      <button disabled={disabled} onClick={() => setManage('archive')}>
-                        Archive selected
-                      </button>
+                      {canBulkMove && (
+                        <button disabled={disabled} onClick={() => setManage('move')}>
+                          Change product
+                        </button>
+                      )}
+                      {canBulkArchive && (
+                        <button disabled={disabled} onClick={() => setManage('archive')}>
+                          Archive selected
+                        </button>
+                      )}
                     </div>
                   )}
                   <div className="scroll">
@@ -836,25 +989,27 @@ export function Workspace({ userId }: { userId: string }) {
                                   >
                                     <History aria-hidden="true" />
                                   </button>
-                                  <button
-                                    title="Edit term"
-                                    aria-label={
-                                      'Edit term for ' +
-                                      t.source +
-                                      ' · ' +
-                                      t.target +
-                                      ' · ' +
-                                      prodText
-                                    }
-                                    disabled={disabled}
-                                    className="icon"
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      setDialog({ kind: 'term', row: t })
-                                    }}
-                                  >
-                                    <Pencil aria-hidden="true" />
-                                  </button>
+                                  {canEditEntry(profile, t) && (
+                                    <button
+                                      title="Edit term"
+                                      aria-label={
+                                        'Edit term for ' +
+                                        t.source +
+                                        ' · ' +
+                                        t.target +
+                                        ' · ' +
+                                        prodText
+                                      }
+                                      disabled={disabled}
+                                      className="icon"
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        setDialog({ kind: 'term', row: t })
+                                      }}
+                                    >
+                                      <Pencil aria-hidden="true" />
+                                    </button>
+                                  )}
                                 </td>
                               </tr>
                               {isOpen && (
@@ -938,15 +1093,19 @@ export function Workspace({ userId }: { userId: string }) {
                                             {t.createdAt && (
                                               <span>
                                                 Created {new Date(t.createdAt).toLocaleString()}
+                                                {creatorName ? ' by ' + creatorName : ''}
                                               </span>
                                             )}
-                                            {t.updatedAt && (
-                                              <span>
-                                                Updated {new Date(t.updatedAt).toLocaleString()}
-                                                {editorName ? ' by ' + editorName : ''}
-                                              </span>
-                                            )}
-                                            <span>Revision {t.revision}</span>
+                                            {t.updatedAt &&
+                                              (!t.createdAt ||
+                                                t.revision > 1 ||
+                                                t.updatedAt !== t.createdAt ||
+                                                t.createdBy !== t.updatedBy) && (
+                                                <span>
+                                                  Updated {new Date(t.updatedAt).toLocaleString()}
+                                                  {editorName ? ' by ' + editorName : ''}
+                                                </span>
+                                              )}
                                           </div>
                                         </section>
                                       </div>
@@ -1050,7 +1209,11 @@ export function Workspace({ userId }: { userId: string }) {
                     {rows.length > count && (
                       <button onClick={() => setCount(count + 100)}>Show more</button>
                     )}
-                    <span>Revision {data.revision}</span>
+                    {data.changedAt && (
+                      <small className="field-hint">
+                        Synced {new Date(data.changedAt).toLocaleTimeString()}
+                      </small>
+                    )}
                   </div>
                 </section>
               </>
@@ -1059,6 +1222,7 @@ export function Workspace({ userId }: { userId: string }) {
               {dialog && typeof dialog === 'object' && (
                 <Editor
                   edit={dialog}
+                  profile={profile}
                   data={data}
                   scope={selected}
                   close={close}
@@ -1066,7 +1230,7 @@ export function Workspace({ userId }: { userId: string }) {
                   online={!disabled}
                 />
               )}
-              {dialog === 'languages' && (
+              {dialog === 'languages' && canPairs && (
                 <LanguageDialog
                   disabled={disabled}
                   scope={scope}
@@ -1077,7 +1241,7 @@ export function Workspace({ userId }: { userId: string }) {
                   close={close}
                 />
               )}
-              {dialog === 'categories' && (
+              {dialog === 'categories' && canCats && (
                 <CategoriesDialog
                   categories={data.categories ?? []}
                   online={!disabled}
@@ -1087,7 +1251,7 @@ export function Workspace({ userId }: { userId: string }) {
               )}
               {dialog === 'export' && (
                 <ExportDialog
-                  data={data}
+                  data={exportData ?? data}
                   scope={selected}
                   ids={checks}
                   copied={copied}
@@ -1101,6 +1265,7 @@ export function Workspace({ userId }: { userId: string }) {
                 <Management
                   mode={manage}
                   userId={userId}
+                  profile={profile}
                   data={data}
                   scope={selected}
                   entries={manage === 'history' && entry ? [entry] : chosen}
@@ -1194,8 +1359,9 @@ function LanguageDialog({
   }
 
   return (
-    <Dialog title={UI_LABELS.languagePair} close={() => !busy && close()}>
+    <Dialog wide title={UI_LABELS.languagePair} close={() => !busy && close()}>
       <form
+        className="language-dialog-form"
         onSubmit={(e) => {
           e.preventDefault()
           void applyPair(sourceVal, targetVal)
@@ -1253,37 +1419,32 @@ function LanguageDialog({
             ))}
           </div>
         </div>
-        <p>Choose a preset or enter full locale codes, including the region.</p>
-        <datalist id="locales">
-          {locales.map((l) => (
-            <option value={l} key={l}>
-              {languages.of(l)}
-            </option>
-          ))}
-        </datalist>
+        <p>Choose a preset or search by language name, region, or BCP-47 locale code.</p>
         <div className="form-row">
-          <label>
-            Source locale
-            <input
-              name="Source"
-              list="locales"
-              required
-              disabled={disabled || busy}
-              value={sourceVal}
-              onChange={(e) => setSourceVal(e.target.value)}
-            />
-          </label>
-          <label>
-            Target locale
-            <input
-              name="Target"
-              list="locales"
-              required
-              disabled={disabled || busy}
-              value={targetVal}
-              onChange={(e) => setTargetVal(e.target.value)}
-            />
-          </label>
+          <LocaleCombobox
+            label="Source locale"
+            name="Source"
+            required
+            disabled={disabled || busy}
+            value={sourceVal}
+            onChange={(val) => {
+              setSourceVal(val)
+              setError('')
+            }}
+            extraLocales={pairs.map((p) => p.sourceLocale)}
+          />
+          <LocaleCombobox
+            label="Target locale"
+            name="Target"
+            required
+            disabled={disabled || busy}
+            value={targetVal}
+            onChange={(val) => {
+              setTargetVal(val)
+              setError('')
+            }}
+            extraLocales={pairs.map((p) => p.targetLocale)}
+          />
         </div>
         {error && <p role="alert">{error}</p>}
         <footer>

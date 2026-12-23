@@ -339,14 +339,14 @@ export function review(candidates: Candidate[], data: Snapshot, creating = true)
       error =
         'Two overlapping translations need context. Add a note to one or choose a different product.'
     const warning = others.length
-      ? 'Review ' +
+      ? 'Contextual alternative (Review required): ' +
         others.length +
-        ' alternative(s), including ' +
+        ' overlapping translation(s) already exist for this source, including ' +
         productLabel(data.products, others[0].productId) +
         ' · ' +
         others[0].target +
-        ' · ' +
-        others[0].notes
+        (others[0].notes ? ' · Note: ' + others[0].notes : ' · (no note)') +
+        '. Confirm review below to keep both.'
       : ''
     if (!error) rows.push({ ...term, archivedAt: null })
     return { ...candidate, error, warning }

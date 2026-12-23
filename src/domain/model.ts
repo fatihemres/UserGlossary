@@ -2,6 +2,143 @@ import type { PartOfSpeech, Scope, Term } from './glossary'
 
 export const DEFAULT_CATEGORY_ID = '00000000-0000-4000-8000-000000000001'
 
+export type MemberRole = 'admin' | 'project_manager' | 'translator'
+
+export type ScopePermissionKey =
+  | 'viewGlossary'
+  | 'createUserEntry'
+  | 'editOwnEntry'
+  | 'editOtherEntry'
+  | 'createCustomerEntry'
+  | 'editCustomerEntry'
+  | 'softDeleteOwnEntry'
+  | 'softDeleteOtherEntry'
+  | 'importUserGlossary'
+  | 'importCustomerGlossary'
+  | 'mergeCustomerGlossary'
+  | 'exportGlossary'
+  | 'restoreArchivedEntry'
+  | 'manageProducts'
+  | 'manageLanguagePairs'
+
+export type GlobalCatalogPermissionKey =
+  | 'manageAccounts'
+  | 'manageProducts'
+  | 'manageCategories'
+  | 'manageLanguagePairs'
+
+export type PermissionKey = ScopePermissionKey | GlobalCatalogPermissionKey
+export type PermissionMap = Partial<Record<PermissionKey, boolean>>
+export type ScopePermissionMap = Partial<Record<ScopePermissionKey, boolean>>
+
+export type MemberGrant = {
+  id?: string
+  accountId: string
+  productId: string | null
+  sourceLocale: string | null
+  targetLocale: string | null
+  permissions?: ScopePermissionMap
+}
+export type MemberProfile = {
+  userId: string
+  displayName: string
+  role: MemberRole
+  mustChangePassword: boolean
+  permissionOverrides?: PermissionMap
+  grants: MemberGrant[]
+}
+export type AdminUserRecord = {
+  userId: string
+  email: string
+  displayName: string
+  role: MemberRole
+  active: boolean
+  mustChangePassword: boolean
+  suspendedAt: string | null
+  createdAt: string
+  updatedAt: string
+  lastSignInAt: string | null
+  permissionOverrides?: PermissionMap
+  grants: MemberGrant[]
+}
+export type AdminAuditRecord = {
+  id: string
+  action: string
+  actorId?: string
+  actorName: string
+  actorRole?: MemberRole | null
+  targetUserId?: string | null
+  targetName: string | null
+  details: Record<string, unknown>
+  createdAt: string
+}
+export type TerminologyAuditAction =
+  | 'create'
+  | 'edit'
+  | 'archive'
+  | 'restore'
+  | 'permanent_delete'
+export type TerminologyOperationSource =
+  | 'single'
+  | 'import'
+  | 'merge_customer'
+  | 'bulk_move'
+  | 'bulk_archive'
+  | 'bulk_restore'
+  | 'category_reassign'
+export type TerminologyAuditRecord = {
+  kind?: 'entry'
+  id: string
+  entryId: string
+  action: TerminologyAuditAction
+  operationSource?: TerminologyOperationSource
+  batchId?: string | null
+  createdAt: string
+  actorId: string
+  actorName: string
+  actorRole: MemberRole | null
+  accountId: string
+  accountName: string
+  productId: string | null
+  productName: string
+  sourceLocale: string
+  targetLocale: string
+  source: string
+  target: string
+  beforeSnapshot: Record<string, unknown> | null
+  afterSnapshot: Record<string, unknown> | null
+  currentState: 'active' | 'archived' | 'deleted'
+  currentRevision: number | null
+}
+export type TerminologyAuditBatchSummary = {
+  kind: 'batch'
+  id: string
+  batchId: string
+  operationSource: TerminologyOperationSource
+  entryCount: number
+  actionCounts: Partial<Record<TerminologyAuditAction, number>>
+  createdAt: string
+  actorId: string
+  actorName: string
+  actorRole: MemberRole | null
+  accountId: string
+  accountName: string
+  productName: string
+  sourceLocale: string
+  targetLocale: string
+  sampleSources: string[]
+}
+export type TerminologyAuditPageItem =
+  | (TerminologyAuditRecord & { kind: 'entry' })
+  | TerminologyAuditBatchSummary
+export type PaginatedResult<T> = {
+  items: T[]
+  totalCount: number
+  page: number
+  pageSize: number
+  hasMore: boolean
+}
+
 export type Named = { id: string; name: string; notes: string; revision: number }
 export type Category = Named & { isDefault: boolean }
 export type ArchivedCategory = { id: string; name: string }
@@ -31,7 +168,7 @@ export const defaults: Selection = {
   targetLocale: 'tr-TR',
 }
 export type Kind = 'account' | 'product' | 'category' | 'language_pair' | 'term'
-export type Action = 'create' | 'edit' | 'archive' | 'restore'
+export type Action = 'create' | 'edit' | 'archive' | 'restore' | 'permanent_delete'
 
 export const RECOMMENDED_LANGUAGE_PAIRS: readonly {
   sourceLocale: string

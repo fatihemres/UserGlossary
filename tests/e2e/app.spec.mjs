@@ -57,7 +57,14 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   await expect(field(page, 'Search terms')).toBeFocused()
   await expect(page.getByLabel('Exact match')).toHaveCount(0)
   await expect(page.getByLabel('Match case')).toHaveCount(0)
+  await expect(field(page, 'Search field')).toHaveValue('source')
+  await expect(field(page, 'Search field').locator('option')).toHaveText([
+    'Source only',
+    'Target only',
+  ])
   await field(page, 'Search terms').fill('ara')
+  await expect(page.locator('tbody tr')).toHaveCount(0)
+  await field(page, 'Search field').selectOption('target')
   await expect(page.locator('tbody tr')).toHaveCount(2)
   await page.evaluate(() =>
     Object.defineProperty(navigator, 'clipboard', {
@@ -143,7 +150,7 @@ test('create, revise, handle conflicts, export, change scope and archive', async
 test('two sessions share changes and reject a stale form', async ({ page, browser, browserName }) => {
   const c = await db.connect(member)
   const add = async (kind, item) =>
-    (await c.query("select glossary_write($1,'create',$2) id", [kind, item])).rows[0].id
+    (await c.query("select glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
   const accountId = await add('account', { name: 'Atlas Goods' })
   const studio = await add('product', { accountId, name: 'Studio' })
   const mobile = await add('product', { accountId, name: 'Mobile' })
@@ -214,7 +221,7 @@ test('disconnect discards the open export and reconnect requires a fresh snapsho
   const c = await db.connect(colleague)
   const {
     rows: [{ id }],
-  } = await c.query("select glossary_write('account','create',$1) id", [{ name: 'Reconnect' }])
+  } = await c.query("select glossary_write_v2('account','create',$1) id", [{ name: 'Reconnect' }])
   await login(page)
   await field(page, 'Account').selectOption(id)
   await button(page, 'Export').click()
@@ -222,13 +229,13 @@ test('disconnect discards the open export and reconnect requires a fresh snapsho
   await page.context().setOffline(true)
   await expect(modal(page)).toHaveCount(0)
   await expect(button(page, 'Export')).toBeDisabled()
-  await c.query("select glossary_write('term','create',$1)", [
+  await c.query("select glossary_write_v2('term','create',$1)", [
     { accountId: id, sourceLocale: 'en-US', targetLocale: 'tr-TR', source: 'New', target: 'Yeni' },
   ])
   await page.context().setOffline(false)
   await expect(button(page, 'Export')).toBeEnabled()
   await expect(modal(page)).toHaveCount(0)
-  const refresh = page.waitForRequest('**/rpc/glossary_snapshot')
+  const refresh = page.waitForRequest('**/rpc/glossary_export_snapshot_v2')
   await button(page, 'Export').click()
   await refresh
   await expect(modal(page)).toContainText('1 term')
@@ -239,7 +246,7 @@ test('disconnect discards the open export and reconnect requires a fresh snapsho
 async function fixture(page, name) {
   const c = await db.connect(colleague)
   const create = async (kind, item) =>
-    (await c.query("select glossary_write($1,'create',$2) id", [kind, item])).rows[0].id
+    (await c.query("select glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
   const accountId = await create('account', { name })
   const productId = await create('product', { accountId, name: 'Mobile', notes: 'ملاحظات المنتج' })
   await login(page)
@@ -438,7 +445,7 @@ test('select all includes undisplayed matches and archived parents can be restor
     target: 'Çay',
     notes: '',
   }))
-  await c.query("select glossary_batch('create',$1,$2)", [{ ...ctx, revision }, JSON.stringify(entries)])
+  await c.query("select glossary_batch_v2('create',$1,$2)", [{ ...ctx, revision }, JSON.stringify(entries)])
   await button(page, 'Refresh glossary').click()
   await expect(page.locator('tbody tr')).toHaveCount(100)
   await field(page, 'Search terms').fill('Term')
@@ -825,7 +832,7 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   // Remote-archived destination account cannot silently fall back to another account
   await button(page, 'Add term').click()
   const gammaRev = (await c.query('select revision from public.accounts where id=$1', [gammaId])).rows[0].revision
-  await c.query("select glossary_write('account','archive',$1)", [{ id: gammaId, revision: gammaRev }])
+  await c.query("select glossary_write_v2('account','archive',$1)", [{ id: gammaId, revision: gammaRev }])
   await accountSelect.selectOption(gammaId)
   await expect(dlg.getByRole('alert')).toContainText('no longer available')
   await expect(productSelect).toBeDisabled()

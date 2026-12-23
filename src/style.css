@@ -1456,3 +1456,551 @@ select[aria-label='Theme'] {
     gap: 7px;
   }
 }
+
+/* M2.4: Role badges, Forced Password Change Gate & In-App User Administration */
+.chip.role-admin {
+  background: var(--good-bg);
+  color: var(--accent);
+}
+.chip.role-project_manager {
+  background: var(--chip);
+  color: var(--chip-text);
+}
+.chip.role-translator {
+  background: var(--subtle);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.password-gate {
+  width: min(100%, 460px);
+}
+.gate-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  color: var(--accent);
+}
+.gate-head h1 {
+  margin: 0;
+  font-size: 24px;
+}
+.gate-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 22px;
+}
+.gate-actions button {
+  margin-top: 0;
+  width: auto;
+}
+.admin-panel {
+  display: grid;
+  gap: 12px;
+}
+.admin-header {
+  margin-bottom: 0;
+}
+.admin-filters {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1fr;
+  gap: 10px;
+}
+.admin-user-list,
+.audit-list {
+  display: grid;
+  gap: 8px;
+  max-height: 50vh;
+  overflow: auto;
+}
+.admin-user-card,
+.audit-row {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--subtle);
+}
+.management article.admin-user-card,
+.management article.audit-row {
+  border: 1px solid var(--line);
+  padding: 10px 12px;
+  white-space: normal;
+}
+.admin-user-identity {
+  min-width: 0;
+}
+.admin-user-email {
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  margin-top: 2px;
+}
+.temp-pw-block {
+  display: grid;
+  gap: 4px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--subtle);
+}
+.temp-pw-block label {
+  margin: 0;
+}
+.temp-pw-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 5px;
+}
+.temp-pw-row input {
+  flex: 1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.grant-builder {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--subtle);
+}
+.grant-controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+.grant-controls label {
+  margin: 0;
+}
+.grant-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.grant-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 13px;
+}
+@media (max-width: 680px) {
+  .admin-filters,
+  .grant-controls,
+  .term-audit-filters,
+  .perm-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* M2.4 Review: Searchable Locale Combobox, Granular Permissions, Terminology Audit & Import Warning Guide */
+.locale-combobox {
+  position: relative;
+  display: grid;
+  align-content: start;
+  align-self: start;
+  gap: 4px;
+  min-width: 0;
+}
+.locale-combobox-label {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--label);
+}
+.locale-combobox-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.locale-combobox-input-wrap input {
+  width: 100%;
+  margin: 0;
+  padding-right: 34px;
+}
+.locale-combobox-toggle {
+  position: absolute;
+  right: 4px;
+  height: 28px;
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.locale-combobox-caption {
+  margin-top: 0;
+  font-size: 12px;
+}
+.locale-combobox-list {
+  margin: 4px 0 0;
+  padding: 4px;
+  list-style: none;
+  max-height: 195px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
+}
+.locale-combobox-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--ink);
+}
+.locale-combobox-option.selected {
+  font-weight: 600;
+}
+.locale-combobox-option.active,
+.locale-combobox-option:hover {
+  background: var(--tint);
+}
+.locale-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.locale-option-native {
+  color: var(--muted);
+  font-weight: 400;
+}
+.locale-option-code {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  color: var(--label);
+}
+.locale-combobox-empty {
+  padding: 8px 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.perm-summary-box {
+  display: grid;
+  gap: 4px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--good-bg);
+}
+.perm-grid {
+  display: grid;
+  gap: 6px;
+}
+.perm-details {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.perm-details summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--label);
+}
+.scope-perms-box {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.preset-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.preset-buttons button {
+  padding: 4px 8px;
+  min-height: 28px;
+  font-size: 12px;
+}
+.perm-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-top: 4px;
+}
+.perm-group-block {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+}
+.grant-row-info {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.grant-perm-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.grant-row.editing {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+
+.term-audit-filters {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1fr;
+  gap: 8px;
+}
+.term-audit-row {
+  display: grid;
+  gap: 6px;
+}
+.audit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+.audit-restore-bar {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.audit-restore-bar button {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+}
+
+.validation-guide {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--subtle);
+  font-size: 13px;
+}
+.validation-group {
+  display: grid;
+  gap: 4px;
+}
+.validation-group ul {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 3px;
+}
+.validation-group p {
+  margin: 0;
+  color: var(--muted);
+}
+.validation-group.blocking > strong {
+  color: var(--danger);
+}
+.validation-group.advisory > strong {
+  color: var(--warn-text, var(--label));
+}
+.perm-delete-confirm {
+  display: grid;
+  gap: 12px;
+}
+
+/* M2.4 Final: Top Admin Navigation, Dedicated Admin Pages, Grouped Audit & Pagination */
+.header-bar {
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.header-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  min-width: 0;
+}
+.brand-link {
+  text-decoration: none;
+  color: inherit;
+}
+.top-nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-decoration: none;
+  color: var(--label);
+  border: 1px solid transparent;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.nav-link svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.nav-link:hover {
+  background: var(--subtle);
+  color: var(--ink);
+}
+.nav-link.active {
+  background: var(--tint);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  font-weight: 600;
+}
+.admin-page {
+  display: grid;
+  gap: 14px;
+}
+.admin-page-card {
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+}
+.admin-user-list.page-list,
+.audit-list.page-list {
+  max-height: none;
+  overflow: visible;
+}
+.audit-headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.audit-date-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.audit-diff-table {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  font-size: 12.5px;
+}
+.audit-diff-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+.audit-diff-row del {
+  color: var(--danger);
+  text-decoration: line-through;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.audit-diff-row ins {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 500;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.audit-snapshot-details {
+  border-top: 1px dashed var(--line);
+  padding-top: 6px;
+  font-size: 12.5px;
+}
+.audit-snapshot-details summary {
+  cursor: pointer;
+  color: var(--label);
+  font-weight: 500;
+}
+.audit-snapshot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin-top: 8px;
+}
+.audit-snapshot-col {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  display: grid;
+  gap: 6px;
+}
+.audit-dl {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+.audit-dl > div {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 8px;
+}
+.audit-dl dt {
+  font-weight: 600;
+  color: var(--muted);
+}
+.audit-dl dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.batch-audit-row {
+  border-left: 3px solid var(--accent);
+}
+.batch-entries-container {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.term-audit-row.nested {
+  background: var(--surface);
+}
+.pagination-bar {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pagination-bar select {
+  width: auto;
+  min-height: 34px;
+  margin: 0;
+}
+.access-denied {
+  margin-top: 24px;
+}
+@media (max-width: 720px) {
+  .term-audit-filters,
+  .audit-date-pair,
+  .audit-dl > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

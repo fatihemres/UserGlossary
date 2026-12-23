@@ -6,7 +6,7 @@ type Props = {
   value: Provenance | null
   onChange: (next: Provenance | null) => void
   disabled?: boolean
-  /** Future M2.4 RBAC hook: Translators must not gain Customer Glossary write access. */
+  canWriteUserGlossary?: boolean
   canWriteCustomerGlossary?: boolean
   showLegacyReset?: boolean
   legend?: string
@@ -17,6 +17,7 @@ export function ProvenanceControl({
   value,
   onChange,
   disabled = false,
+  canWriteUserGlossary = true,
   canWriteCustomerGlossary = true,
   showLegacyReset = false,
   legend = UI_LABELS.glossaryType,
@@ -39,12 +40,20 @@ export function ProvenanceControl({
         )}
       </div>
       <div className="segmented-control" role="radiogroup" aria-label={legend}>
-        <label className={value === 'user_contribution' ? 'segment active' : 'segment'}>
+        <label
+          className={
+            value === 'user_contribution'
+              ? 'segment active'
+              : !canWriteUserGlossary
+                ? 'segment locked'
+                : 'segment'
+          }
+        >
           <input
             type="radio"
             name={name}
             value="user_contribution"
-            disabled={disabled}
+            disabled={disabled || !canWriteUserGlossary}
             checked={value === 'user_contribution'}
             onChange={() => onChange('user_contribution')}
           />

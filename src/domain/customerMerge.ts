@@ -500,7 +500,7 @@ export function planCustomerMerge(
     } else if (alternatives.length > 0) {
       const other = alternatives[0]
       const ownerTag = other.provenance === 'user_contribution' ? ' [User Glossary]' : ''
-      r.warning = `Review ${alternatives.length} overlapping alternative(s), including ${productLabel(snapshot.products, other.productId)}${ownerTag} · ${other.target}${other.notes ? ' · ' + other.notes : ''}`
+      r.warning = `Contextual alternative (Review required): ${alternatives.length} overlapping translation(s) already exist, including ${productLabel(snapshot.products, other.productId)}${ownerTag} · ${other.target}${other.notes ? ' · Note: ' + other.notes : ' · (no note)'}. Confirm review below to keep both.`
     }
   }
 
@@ -527,7 +527,7 @@ export function planCustomerMerge(
       if (alternatives.length > 0) {
         const other = alternatives[0]
         const ownerTag = other.provenance === 'user_contribution' ? ' [User Glossary]' : ''
-        r.warning = `Review ${alternatives.length} overlapping alternative(s), including ${productLabel(snapshot.products, other.productId)}${ownerTag} · ${other.target}${other.notes ? ' · ' + other.notes : ''}`
+        r.warning = `Contextual alternative (Review required): ${alternatives.length} overlapping translation(s) already exist, including ${productLabel(snapshot.products, other.productId)}${ownerTag} · ${other.target}${other.notes ? ' · Note: ' + other.notes : ' · (no note)'}. Confirm review below to keep both.`
       }
       simulated.push({ ...r.term, archivedAt: null })
     }

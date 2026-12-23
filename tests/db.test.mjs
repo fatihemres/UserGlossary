@@ -3,11 +3,22 @@ import assert from 'node:assert/strict'
 import { startDatabase, member, colleague, outsider } from './postgres.mjs'
 
 let db, a, b, accountId, productId
-const write = async (client, kind, action, item) =>
-  (await client.query('select public.glossary_write($1,$2,$3) id', [kind, action, item])).rows[0].id
-const read = async (c, account = accountId, source = 'en-US', target = 'tr-TR') =>
-  (await c.query('select public.glossary_snapshot($1,$2,$3) data', [account, source, target])).rows[0]
-    .data
+const write = async (client, kind, action, item, v2 = true) =>
+  (
+    await client.query(`select public.glossary_write${v2 ? '_v2' : ''}($1,$2,$3) id`, [
+      kind,
+      action,
+      item,
+    ])
+  ).rows[0].id
+const read = async (c, account = accountId, source = 'en-US', target = 'tr-TR', v2 = true) =>
+  (
+    await c.query(`select public.glossary_snapshot${v2 ? '_v2' : ''}($1,$2,$3) data`, [
+      account,
+      source,
+      target,
+    ])
+  ).rows[0].data
 const term = (patch = {}) => ({
   accountId,
   productId: null,
@@ -179,11 +190,17 @@ test('Turkish comparisons, long notes and complete snapshots over 1,000 rows', a
   assert.equal(entries.find((t) => t.source === input.source).notes, input.notes)
 })
 
-const batch = async (client, op, context, items) =>
-  (await client.query('select glossary_batch($1,$2,$3) n', [op, context, JSON.stringify(items)])).rows[0]
-    .n
-const records = async (client, ctx) =>
-  (await client.query('select glossary_records($1) records', [ctx])).rows[0].records
+const batch = async (client, op, context, items, v2 = true) =>
+  (
+    await client.query(`select glossary_batch${v2 ? '_v2' : ''}($1,$2,$3) n`, [
+      op,
+      context,
+      JSON.stringify(items),
+    ])
+  ).rows[0].n
+const records = async (client, ctx, v2 = true) =>
+  (await client.query(`select glossary_records${v2 ? '_v2' : ''}($1) records`, [ctx])).rows[0]
+    .records
 async function context() {
   return {
     accountId,
@@ -286,8 +303,10 @@ for (const reverse of [false, true])
         examples,
         createdAt,
         createdBy,
+        createdByName,
         updatedAt,
         updatedBy,
+        updatedByName,
         ...fields
       } of created) {
         assert.ok(rows.some((t) => t.target === fields.target))
@@ -295,6 +314,8 @@ for (const reverse of [false, true])
           fields,
           rows.find((t) => t.target === fields.target),
         )
+        assert.equal(createdByName, 'Alex Morgan')
+        assert.equal(updatedByName, 'Alex Morgan')
         assert.equal(categoryId, '00000000-0000-4000-8000-000000000001')
         assert.equal(partOfSpeech, null)
         assert.equal(provenance, null)
@@ -330,56 +351,86 @@ test('Rev1 upgrade fails safely on legacy text and conflicts, then preserves cor
   const old = await startDatabase(true)
   try {
     const c = await old.connect(member)
-    const id = await write(c, 'account', 'create', { name: 'Upgrade' })
+    const id = await write(c, 'account', 'create', { name: 'Upgrade' }, false)
     const base = term({ accountId: id, source: 'Upgrade' })
-    const first = await write(c, 'term', 'create', base)
-    const rev = async () => (await read(c, id)).revision
-    const second = await write(c, 'term', 'create', {
-      ...base,
-      target: 'Alternative',
-      notes: 'Context',
-      reviewedRevision: await rev(),
-    })
-    await write(c, 'term', 'archive', { id: first, revision: 1 })
+    const first = await write(c, 'term', 'create', base, false)
+    const rev = async () => (await read(c, id, 'en-US', 'tr-TR', false)).revision
+    const second = await write(
+      c,
+      'term',
+      'create',
+      {
+        ...base,
+        target: 'Alternative',
+        notes: 'Context',
+        reviewedRevision: await rev(),
+      },
+      false,
+    )
+    await write(c, 'term', 'archive', { id: first, revision: 1 }, false)
     await assert.rejects(
-      write(c, 'term', 'restore', { id: first, revision: 2, reviewedRevision: await rev() }),
+      write(c, 'term', 'restore', { id: first, revision: 2, reviewedRevision: await rev() }, false),
       /Review alternatives/,
     )
-    await write(c, 'term', 'archive', { id: second, revision: 1 })
-    await write(c, 'term', 'restore', { id: first, revision: 2 })
-    await write(c, 'term', 'restore', { id: second, revision: 2, reviewedRevision: await rev() })
+    await write(c, 'term', 'archive', { id: second, revision: 1 }, false)
+    await write(c, 'term', 'restore', { id: first, revision: 2 }, false)
+    await write(
+      c,
+      'term',
+      'restore',
+      { id: second, revision: 2, reviewedRevision: await rev() },
+      false,
+    )
     const edit = { ...base, id: second, target: 'Alternative', revision: 3 }
-    await write(c, 'term', 'edit', { ...edit, reviewedRevision: await rev() })
-    const bad = await write(c, 'term', 'create', { ...base, source: 'Legacy', notes: '\u0007' })
+    await write(c, 'term', 'edit', { ...edit, reviewedRevision: await rev() }, false)
+    const bad = await write(c, 'term', 'create', { ...base, source: 'Legacy', notes: '\u0007' }, false)
     async function blocked(pattern) {
-      const before = await read(c, id)
+      const before = await read(c, id, 'en-US', 'tr-TR', false)
       await assert.rejects(old.upgrade(), pattern)
       await old.admin.query('rollback')
-      assert.deepEqual(await read(c, id), before)
+      assert.deepEqual(await read(c, id, 'en-US', 'tr-TR', false), before)
       assert.equal((await c.query("select to_regclass('active_fold_lookup') idx")).rows[0].idx, null)
     }
     await blocked(/term_safe_text/)
-    await write(c, 'term', 'edit', {
-      ...base,
-      source: 'Legacy',
-      id: bad,
-      revision: 1,
-      notes: 'Reviewed',
-    })
+    await write(
+      c,
+      'term',
+      'edit',
+      {
+        ...base,
+        source: 'Legacy',
+        id: bad,
+        revision: 1,
+        notes: 'Reviewed',
+      },
+      false,
+    )
     await blocked(/overlapping blank-note/)
-    await write(c, 'term', 'edit', {
-      ...edit,
-      revision: 4,
-      notes: 'Context',
-      reviewedRevision: await rev(),
-    })
+    await write(
+      c,
+      'term',
+      'edit',
+      {
+        ...edit,
+        revision: 4,
+        notes: 'Context',
+        reviewedRevision: await rev(),
+      },
+      false,
+    )
     const history = async () =>
       (await c.query('select * from entry_history order by entry_id,revision')).rows
     const before = await history()
     await old.upgrade()
     assert.deepEqual(await history(), before)
-    await write(c, 'term', 'archive', { id: first, revision: 3 })
-    await write(c, 'term', 'restore', { id: first, revision: 4, reviewedRevision: await rev() })
+    await write(c, 'term', 'archive', { id: first, revision: 3 }, false)
+    await write(
+      c,
+      'term',
+      'restore',
+      { id: first, revision: 4, reviewedRevision: await rev() },
+      false,
+    )
     assert.equal((await history()).length, before.length + 2)
     await assert.rejects(c.query("select glossary_private.apply_change('term','create','{}','{}')"), {
       code: '42501',
@@ -519,10 +570,10 @@ test('004 upgrade, membership heartbeat and repeated IDs reject without touching
   try {
     await old.upgrade()
     const user = await old.connect(member)
-    const owner = await write(user, 'account', 'create', { name: 'Upgrade' })
-    const id = await write(user, 'term', 'create', term({ accountId: owner }))
-    const dest = await write(user, 'product', 'create', { accountId: owner, name: 'Desktop' })
-    const before = await read(user, owner)
+    const owner = await write(user, 'account', 'create', { name: 'Upgrade' }, false)
+    const id = await write(user, 'term', 'create', term({ accountId: owner }), false)
+    const dest = await write(user, 'product', 'create', { accountId: owner, name: 'Desktop' }, false)
+    const before = await read(user, owner, 'en-US', 'tr-TR', false)
     await old.release()
     const heartbeat = 'select glossary_revision() revision'
     assert.equal(Number((await user.query(heartbeat)).rows[0].revision), before.revision)
@@ -533,7 +584,7 @@ test('004 upgrade, membership heartbeat and repeated IDs reject without touching
       const items = [{ id, revision: 1 }, { id: id.toUpperCase(), revision: 2 }]
       await assert.rejects(user.query('select glossary_batch($1,$2,$3)', [op, ctx, JSON.stringify(items)]), /distinct ID/)
     }
-    assert.deepEqual(await read(user, owner), before)
+    assert.deepEqual(await read(user, owner, 'en-US', 'tr-TR', false), before)
     assert.equal((await user.query('select * from entry_history')).rowCount, 1)
     await old.admin.query('update provisioned_members set active=false')
     await assert.rejects(user.query(heartbeat), { code: '42501' })
@@ -549,13 +600,14 @@ test('006 upgrade qualifies every active UPDATE/DELETE for safeupdate and preser
     await old.release()
     const user = await old.connect(member)
     const peer = await old.connect(colleague)
-    const owner = await write(user, 'account', 'create', { name: 'SafeUpdateAcct', notes: 'Pre-006' })
-    const prod = await write(user, 'product', 'create', { accountId: owner, name: 'App' })
+    const owner = await write(user, 'account', 'create', { name: 'SafeUpdateAcct', notes: 'Pre-006' }, false)
+    const prod = await write(user, 'product', 'create', { accountId: owner, name: 'App' }, false)
     const id = await write(
       user,
       'term',
       'create',
       term({ accountId: owner, productId: prod, source: 'Save', target: 'Kaydet' }),
+      false,
     )
     const applySig = 'glossary_private.apply_change(text,text,jsonb,uuid[])'
     const findUnqualified = (def) => {
@@ -637,21 +689,12 @@ test('006 upgrade qualifies every active UPDATE/DELETE for safeupdate and preser
     }
 
     // Verify single writes, batch writes, stale rejection, rollback and RLS after 006.
-    await write(user, 'account', 'edit', { id: owner, revision: 1, name: 'SafeUpdateAcct2', notes: 'Post-006' })
-    await write(peer, 'term', 'edit', {
-      accountId: owner,
-      productId: prod,
-      id,
-      revision: 1,
-      sourceLocale: 'en-US',
-      targetLocale: 'tr-TR',
-      source: 'Save',
-      target: 'Sakla',
-      notes: 'Edited',
-    })
-    assert.equal(Number((await user.query('select glossary_revision() r')).rows[0].r), revBefore + 2)
-    await assert.rejects(
-      write(user, 'term', 'edit', {
+    await write(user, 'account', 'edit', { id: owner, revision: 1, name: 'SafeUpdateAcct2', notes: 'Post-006' }, false)
+    await write(
+      peer,
+      'term',
+      'edit',
+      {
         accountId: owner,
         productId: prod,
         id,
@@ -659,9 +702,30 @@ test('006 upgrade qualifies every active UPDATE/DELETE for safeupdate and preser
         sourceLocale: 'en-US',
         targetLocale: 'tr-TR',
         source: 'Save',
-        target: 'Stale',
-        notes: '',
-      }),
+        target: 'Sakla',
+        notes: 'Edited',
+      },
+      false,
+    )
+    assert.equal(Number((await user.query('select glossary_revision() r')).rows[0].r), revBefore + 2)
+    await assert.rejects(
+      write(
+        user,
+        'term',
+        'edit',
+        {
+          accountId: owner,
+          productId: prod,
+          id,
+          revision: 1,
+          sourceLocale: 'en-US',
+          targetLocale: 'tr-TR',
+          source: 'Save',
+          target: 'Stale',
+          notes: '',
+        },
+        false,
+      ),
       /Stale revision/,
     )
     assert.equal(Number((await user.query('select glossary_revision() r')).rows[0].r), revBefore + 2)
@@ -674,9 +738,13 @@ test('006 upgrade qualifies every active UPDATE/DELETE for safeupdate and preser
       revision: revBefore + 2,
     }
     assert.equal(
-      await batch(user, 'create', ctx, [
-        term({ accountId: owner, productId: null, source: 'BatchSafe', target: 'Toplu' }),
-      ]),
+      await batch(
+        user,
+        'create',
+        ctx,
+        [term({ accountId: owner, productId: null, source: 'BatchSafe', target: 'Toplu' })],
+        false,
+      ),
       1,
     )
     assert.equal(Number((await user.query('select glossary_revision() r')).rows[0].r), revBefore + 3)

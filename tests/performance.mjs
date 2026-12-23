@@ -6,7 +6,9 @@ const rev1 = process.argv.includes('--rev1')
 const db = await startDatabase(rev1)
 try {
   const a = await db.connect(member)
-  const id = (await a.query(`select glossary_write('account','create','{"name":"PerfAcct"}') id`))
+  const writeFn = rev1 ? 'glossary_write' : 'glossary_write_v2'
+  const batchFn = rev1 ? 'glossary_batch' : 'glossary_batch_v2'
+  const id = (await a.query(`select ${writeFn}('account','create','{"name":"PerfAcct"}') id`))
     .rows[0].id
   const scope = { accountId: id, productId: null, sourceLocale: 'en-US', targetLocale: 'tr-TR' }
   async function measure(prefix) {
@@ -18,7 +20,7 @@ try {
       notes: i % 5 === 0 ? 'Contextual note for terminology entry ' + i : '',
     }))
     const start = performance.now()
-    const res = await a.query("select glossary_batch('create',$1,$2) n", [
+    const res = await a.query(`select ${batchFn}('create',$1,$2) n`, [
       { ...scope, revision },
       JSON.stringify(items),
     ])

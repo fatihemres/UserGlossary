@@ -8,7 +8,7 @@ test('logical dump restores records, history, membership, RLS and working functi
   try {
     const c = await db.connect(member)
     const write = async (kind, action, item) =>
-      (await c.query('select glossary_write($1,$2,$3) id', [kind, action, item])).rows[0].id
+      (await c.query('select glossary_write_v2($1,$2,$3) id', [kind, action, item])).rows[0].id
     const accountId = await write('account', 'create', { name: 'Recovery' })
     const productId = await write('product', 'create', { accountId, name: 'Mobile' })
     const term = {
@@ -60,6 +60,9 @@ test('logical dump restores records, history, membership, RLS and working functi
         'entry_history',
         'glossary_state',
         'provisioned_members',
+        'member_grants',
+        'admin_audit_log',
+        'terminology_audit_log',
         'auth.users',
       ]) {
         const sql = 'select to_jsonb(t) from ' + table + ' t order by to_jsonb(t)'
@@ -76,7 +79,7 @@ test('logical dump restores records, history, membership, RLS and working functi
       ])
         assert.equal((await restored.query(query)).rowCount, 0)
       const guest = await db.connect(outsider, false, database)
-      await assert.rejects(guest.query("select glossary_records('{}')"), { code: '42501' })
+      await assert.rejects(guest.query("select glossary_records_v2('{}')"), { code: '42501' })
       for (const table of [
         'glossary_entries',
         'accounts',
@@ -85,21 +88,30 @@ test('logical dump restores records, history, membership, RLS and working functi
         'language_pairs',
         'entry_history',
         'glossary_state',
+        'admin_audit_log',
+        'terminology_audit_log',
       ])
         assert.equal((await guest.query('select * from ' + table)).rowCount, 0)
       for (const sql of [
         'select glossary_revision()',
-        "select glossary_snapshot(null,'en-US','tr-TR')",
-        "select glossary_write('term','create','{}')",
-        "select glossary_batch('move','{}','[]')",
+        'select glossary_me()',
+        "select glossary_snapshot_v2(null,'en-US','tr-TR')",
+        "select glossary_export_snapshot_v2(null,null,'en-US','tr-TR')",
+        "select glossary_admin_audit_v2('{}')",
+        "select glossary_admin_audit_page_v2('{}')",
+        "select glossary_admin_audit_batch_v2('00000000-0000-4000-8000-000000000000'::uuid,1,25)",
+        "select glossary_admin_access_audit_v2('{}')",
+        "select glossary_write_v2('term','create','{}')",
+        "select glossary_batch_v2('move','{}','[]')",
         'select * from provisioned_members',
+        'select * from member_grants',
       ])
         await assert.rejects(guest.query(sql), { code: '42501' })
       const user = await db.connect(member, false, database)
-      await user.query("select glossary_write('term','restore',$1)", [{ id, revision: 2 }])
+      await user.query("select glossary_write_v2('term','restore',$1)", [{ id, revision: 2 }])
       assert.equal((await user.query('select count(*) from entry_history')).rows[0].count, '4')
       await assert.rejects(
-        user.query("select glossary_write('term','restore',$1)", [{ id, revision: 2 }]),
+        user.query("select glossary_write_v2('term','restore',$1)", [{ id, revision: 2 }]),
         /Stale revision/,
       )
     }

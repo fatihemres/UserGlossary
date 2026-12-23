@@ -1,15 +1,25 @@
 import { test, expect } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
 import { member, colleague } from '../postgres.mjs'
 import { db, registerDatabase, login, button, field, modal, create } from './harness.mjs'
 
 registerDatabase()
+// Add a second active Admin so revoking `member` exercises live revocation without tripping last-admin guard.
+test.beforeAll(async () => {
+  const secondAdmin = randomUUID()
+  await db.admin.query('insert into auth.users(id) values($1)', [secondAdmin])
+  await db.admin.query(
+    "insert into public.provisioned_members(user_id, active, role, display_name) values($1, true, 'admin', 'Backup Admin')",
+    [secondAdmin],
+  )
+})
 const wake = (page) => page.evaluate(() => window.dispatchEvent(new Event('focus')))
 const shot = (page, info, name) =>
   page.screenshot({ path: info.outputPath(name + '.png'), fullPage: true })
 
 async function openPair(page, name) {
   const c = await db.connect(member)
-  const id = (await c.query("select glossary_write('account','create',$1) id", [{ name }])).rows[0].id
+  const id = (await c.query("select glossary_write_v2('account','create',$1) id", [{ name }])).rows[0].id
   await login(page)
   await field(page, 'Account').selectOption(id)
   await expect(field(page, 'Account')).toHaveValue(id)
@@ -116,9 +126,9 @@ test('safe preferences, contrast, platform keyboard guards and offline controls'
   await page.emulateMedia({ colorScheme: 'dark' })
   const c = await db.connect(member)
   const id = (
-    await c.query("select glossary_write('account','create',$1) id", [{ name: 'Preferences' }])
+    await c.query("select glossary_write_v2('account','create',$1) id", [{ name: 'Preferences' }])
   ).rows[0].id
-  await c.query("select glossary_write('term','create',$1)", [
+  await c.query("select glossary_write_v2('term','create',$1)", [
     { accountId: id, sourceLocale: 'en-US', targetLocale: 'tr-TR', source: 'Sync', target: 'Eşle' },
   ])
   await login(page, member, async () => {
@@ -249,7 +259,7 @@ test('safe preferences, contrast, platform keyboard guards and offline controls'
   await context.setOffline(false)
   await expect(button(page, 'Export')).toBeEnabled()
   await button(page, 'Export').click()
-  await c.query("select glossary_write('product','create',$1)", [{ name: 'Changed', accountId: id }])
+  await c.query("select glossary_write_v2('product','create',$1)", [{ name: 'Changed', accountId: id }])
   await button(page, 'Download .md').click()
   await expect(modal(page).getByRole('alert')).toContainText('reopen Export')
   await shot(page, info, 'export-error')
@@ -263,7 +273,7 @@ test('missing storage, invalid JSON and obsolete selections cannot brick startup
   browser,
 }) => {
   const c = await db.connect(member)
-  const id = (await c.query("select glossary_write('account','create',$1) id", [{ name: 'Recovery' }]))
+  const id = (await c.query("select glossary_write_v2('account','create',$1) id", [{ name: 'Recovery' }]))
     .rows[0].id
   for (const stored of [
     null,

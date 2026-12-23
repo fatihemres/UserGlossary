@@ -66,7 +66,7 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
     await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
     await inspect('login')
     await page.route(
-      '**/rpc/glossary_snapshot',
+      '**/rpc/glossary_snapshot_v2',
       async (route) => {
         await gate
         await route.fallback()

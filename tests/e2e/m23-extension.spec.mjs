@@ -36,14 +36,14 @@ test('M2.3 Ext: customer glossary merge, ambiguous review, auto-categories, per-
   const cMember = await db.connect(member)
   const cColleague = await db.connect(colleague)
   const add = async (client, kind, item) =>
-    (await client.query("select glossary_write($1,'create',$2) id", [kind, item])).rows[0].id
+    (await client.query("select glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
 
   const acctId = await add(cMember, 'account', { name: 'Global Localization' })
   const studioId = await add(cMember, 'product', { accountId: acctId, name: 'Studio' })
   const mobileId = await add(cMember, 'product', { accountId: acctId, name: 'Mobile' })
   const catUi = await add(cMember, 'category', { name: 'UI & Navigation', notes: '' })
   const catArch = await add(cMember, 'category', { name: 'Legacy Hardware', notes: '' })
-  await cMember.query("select glossary_write('category','archive',$1)", [
+  await cMember.query("select glossary_write_v2('category','archive',$1)", [
     { id: catArch, revision: 1 },
   ])
 

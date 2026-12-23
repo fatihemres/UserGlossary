@@ -7,6 +7,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 
 export const member = randomUUID(),
   colleague = randomUUID(),
+  translator = randomUUID(),
   outsider = randomUUID()
 
 // Windows hosted runners cannot start the embedded server directly. Use
@@ -150,19 +151,85 @@ export async function startDatabase(rev1 = false) {
           'utf8',
         ),
       )
+    const v2Rbac = async () =>
+      admin.query(
+        await readFile(
+          new URL('../supabase/migrations/202612230009_v2_rbac_and_users.sql', import.meta.url),
+          'utf8',
+        ),
+      )
+    const v2Rpcs = async () =>
+      admin.query(
+        await readFile(
+          new URL('../supabase/migrations/202612230010_v2_rpcs_and_version_gate.sql', import.meta.url),
+          'utf8',
+        ),
+      )
+    const v2PermissionsAndAudit = async () =>
+      admin.query(
+        await readFile(
+          new URL(
+            '../supabase/migrations/202612230011_v2_m24_permissions_and_audit.sql',
+            import.meta.url,
+          ),
+          'utf8',
+        ),
+      )
+    const v2DetailedAudit = async () =>
+      admin.query(
+        await readFile(
+          new URL(
+            '../supabase/migrations/202612230012_v2_m24_detailed_audit.sql',
+            import.meta.url,
+          ),
+          'utf8',
+        ),
+      )
     if (!rev1) {
       await upgrade()
       await release()
       await safeupdate()
       await v2Terminology()
       await v2M23()
+      await v2Rbac()
+      await v2Rpcs()
+      await v2PermissionsAndAudit()
+      await v2DetailedAudit()
     }
-    await admin.query('insert into auth.users values ($1),($2),($3)', [member, colleague, outsider])
-    await admin.query('insert into public.provisioned_members(user_id) values ($1),($2)', [
+    await admin.query('insert into auth.users values ($1),($2),($3),($4)', [
       member,
       colleague,
+      translator,
+      outsider,
     ])
-    return { admin, connect, stop, upgrade, release, safeupdate, v2Terminology, v2M23 }
+    if (rev1) {
+      await admin.query('insert into public.provisioned_members(user_id) values ($1),($2)', [
+        member,
+        colleague,
+      ])
+    } else {
+      await admin.query(
+        `insert into public.provisioned_members(user_id, active, role, display_name)
+         values ($1, true, 'admin', 'Alex Morgan'),
+                ($2, true, 'project_manager', 'Deniz Kaya'),
+                ($3, true, 'translator', 'Elena Papadopoulou')`,
+        [member, colleague, translator],
+      )
+    }
+    return {
+      admin,
+      connect,
+      stop,
+      upgrade,
+      release,
+      safeupdate,
+      v2Terminology,
+      v2M23,
+      v2Rbac,
+      v2Rpcs,
+      v2PermissionsAndAudit,
+      v2DetailedAudit,
+    }
   } catch (error) {
     await stop()
     throw error

@@ -49,9 +49,9 @@ test.beforeAll(async () => {
   test.setTimeout(120000)
   const c = await db.connect(member)
   const accountId = (
-    await c.query("select glossary_write('account','create',$1) id", [{ name: marker, notes: marker }])
+    await c.query("select glossary_write_v2('account','create',$1) id", [{ name: marker, notes: marker }])
   ).rows[0].id
-  await c.query("select glossary_write('term','create',$1)", [
+  await c.query("select glossary_write_v2('term','create',$1)", [
     { accountId, sourceLocale: 'en-US', targetLocale: 'tr-TR', source: marker, target: 'Kahve' },
   ])
   server = createServer(async (req, res) => {
@@ -77,20 +77,40 @@ test.beforeAll(async () => {
         )
       if (req.headers.authorization === 'Bearer synthetic-session') {
         if (path === '/auth/v1/logout') return res.writeHead(204).end()
-        if (path.endsWith('/glossary_write')) {
+        if (path.endsWith('/glossary_me'))
+          return res.end(JSON.stringify((await c.query('select glossary_me() data')).rows[0].data))
+        if (path.endsWith('/glossary_write_v2')) {
           let json = ''
           req.setEncoding('utf8')
           for await (const chunk of req) json += chunk
           const { item } = JSON.parse(json)
-          const result = await c.query("select glossary_write('term','create',$1) id", [item])
+          const result = await c.query("select glossary_write_v2('term','create',$1) id", [item])
           return res.end(JSON.stringify(result.rows[0].id))
         }
-        if (path.endsWith('/glossary_snapshot'))
+        if (path.endsWith('/glossary_snapshot_v2'))
           return res.end(
             JSON.stringify(
-              (await c.query("select glossary_snapshot(null,'en-US','tr-TR') data")).rows[0].data,
+              (await c.query("select glossary_snapshot_v2(null,'en-US','tr-TR') data")).rows[0].data,
             ),
           )
+        if (path.endsWith('/glossary_export_snapshot_v2')) {
+          let json = ''
+          req.setEncoding('utf8')
+          for await (const chunk of req) json += chunk
+          const { p_account, p_product, p_source, p_target } = JSON.parse(json)
+          return res.end(
+            JSON.stringify(
+              (
+                await c.query('select glossary_export_snapshot_v2($1,$2,$3,$4) data', [
+                  p_account,
+                  p_product ?? null,
+                  p_source,
+                  p_target,
+                ])
+              ).rows[0].data,
+            ),
+          )
+        }
         if (path.endsWith('/glossary_revision'))
           return res.end((await c.query('select glossary_revision() v')).rows[0].v)
       }

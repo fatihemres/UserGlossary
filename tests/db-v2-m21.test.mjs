@@ -72,9 +72,9 @@ test('M2.1: shared categories, immutable General, audited atomic reassignment on
     const anon = await db.connect(null)
     const guest = await db.connect(outsider)
     const write = async (c, kind, action, item) =>
-      (await c.query('select public.glossary_write($1,$2,$3) id', [kind, action, item])).rows[0].id
+      (await c.query('select public.glossary_write_v2($1,$2,$3) id', [kind, action, item])).rows[0].id
     const read = async (c, acct) =>
-      (await c.query("select public.glossary_snapshot($1,'en-US','tr-TR') data", [acct])).rows[0].data
+      (await c.query("select public.glossary_snapshot_v2($1,'en-US','tr-TR') data", [acct])).rows[0].data
 
     // RLS & grant checks on public.categories and private helpers
     await assert.rejects(anon.query('select * from categories'), { code: '42501' })
@@ -158,7 +158,7 @@ test('M2.1: shared categories, immutable General, audited atomic reassignment on
 
     // Archived category appears in catalog Recycle Bin and can be restored cleanly
     const catalogTrash = (
-      await a.query('select public.glossary_records($1) rows', [{ accountId: acct, catalog: true }])
+      await a.query('select public.glossary_records_v2($1) rows', [{ accountId: acct, catalog: true }])
     ).rows[0].rows
     assert.equal(
       catalogTrash.some((r) => r.kind === 'category' && r.id === legalId),
@@ -199,9 +199,9 @@ test('M2.1: homographs by POS, creator immutability, example limits, and batch m
     const a = await db.connect(member)
     const b = await db.connect(colleague)
     const write = async (c, kind, action, item) =>
-      (await c.query('select public.glossary_write($1,$2,$3) id', [kind, action, item])).rows[0].id
+      (await c.query('select public.glossary_write_v2($1,$2,$3) id', [kind, action, item])).rows[0].id
     const read = async (c, acct) =>
-      (await c.query("select public.glossary_snapshot($1,'en-US','tr-TR') data", [acct])).rows[0].data
+      (await c.query("select public.glossary_snapshot_v2($1,'en-US','tr-TR') data", [acct])).rows[0].data
 
     const acct = await write(a, 'account', 'create', { name: 'Lingua' })
     const prod = await write(a, 'product', 'create', { accountId: acct, name: 'App' })
@@ -333,7 +333,7 @@ test('M2.1: homographs by POS, creator immutability, example limits, and batch m
 
     // Batch move preserves categoryId, partOfSpeech, provenance, examples and created_by
     const curSnap = await read(a, acct)
-    await a.query('select public.glossary_batch($1,$2,$3)', [
+    await a.query('select public.glossary_batch_v2($1,$2,$3)', [
       'move',
       {
         accountId: acct,

@@ -38,7 +38,7 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   const cMember = await db.connect(member)
   const cColleague = await db.connect(colleague)
   const add = async (client, kind, item) =>
-    (await client.query("select glossary_write($1,'create',$2) id", [kind, item])).rows[0].id
+    (await client.query("select glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
 
   const acctAlpha = await add(cMember, 'account', { name: 'Acme Localization' })
   const acctBeta = await add(cMember, 'account', { name: 'Nordic Cloud' })
@@ -315,7 +315,7 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   const tbodyText = await page.locator('tbody').innerText()
   expect(tbodyText).toContain('Customer Glossary')
   expect(tbodyText).toContain('User Glossary')
-  expect(tbodyText).toContain('Added by Team member')
+  expect(tbodyText).toContain('Added by Deniz Kaya')
   expect(tbodyText).toContain('Not recorded (legacy V1 entry)')
   expect(tbodyText).toContain('Unclassified (legacy V1 entry)')
   expect(tbodyText).toContain('Save your changes before closing.')

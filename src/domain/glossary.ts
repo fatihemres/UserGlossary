@@ -49,7 +49,7 @@ export type Scope = {
   targetLocale: string
 }
 export type SearchOptions = {
-  field?: 'source' | 'target' | 'both'
+  field?: 'source' | 'target'
   exact?: boolean
   caseSensitive?: boolean
 }
@@ -111,17 +111,14 @@ export function filterTerms(terms: readonly Term[], scope: Scope): Term[] {
 }
 export function searchTerms(terms: readonly Term[], query: string, options: SearchOptions = {}): Term[] {
   if (!nfc(query)) return [...terms]
-  const { field = 'both', exact = false, caseSensitive = false } = options
+  const { field = 'source', exact = false, caseSensitive = false } = options
   return terms.filter((t) => {
     const match = (value: string, locale: string) => {
       const a = caseSensitive ? nfc(value) : fold(value, locale)
       const b = caseSensitive ? nfc(query) : fold(query, locale)
       return exact ? a === b : a.includes(b)
     }
-    return (
-      (field !== 'target' && match(t.source, t.sourceLocale)) ||
-      (field !== 'source' && match(t.target, t.targetLocale))
-    )
+    return field === 'target' ? match(t.target, t.targetLocale) : match(t.source, t.sourceLocale)
   })
 }
 /**

@@ -29,7 +29,7 @@ export const UI_LABELS = {
   customerMergeMode: 'Update existing & add new (Merge)',
   customerAddOnlyMode: 'Add new entries only',
   customerPermissionNotice:
-    'Customer Glossary writes require Project Manager or Administrator permission.',
+    'Customer Glossary writes are not enabled for your account in this scope.',
   importCounts: {
     added: 'Added',
     updated: 'Updated',
@@ -42,4 +42,19 @@ export const UI_LABELS = {
   proposedCategoriesHeading: 'New categories to create',
   approveNewCategories: (count: number) =>
     `Create ${count.toLocaleString()} new ${count === 1 ? 'category' : 'categories'} during import`,
+  glossaryNav: 'Glossary',
+  usersAdmin: 'Users',
+  userManagementTitle: 'Users',
+  auditHistoryTab: 'Audit History',
+  terminologyAuditTab: 'Terminology Audit',
+  accessAuditTab: 'Audit History',
+  addUser: 'Add user',
+  permanentDelete: 'Delete permanently',
+  softDelete: 'Archive',
+  accessDeniedHeading: 'Administrator access required',
+  accessDeniedBody: 'You do not have permission to view this administration page.',
+  returnToGlossary: 'Return to Glossary',
+  passwordChangeHeading: 'Change your password',
+  passwordChangePrompt:
+    'Your administrator issued a temporary password. Set a new personal password before accessing the workspace.',
 } as const

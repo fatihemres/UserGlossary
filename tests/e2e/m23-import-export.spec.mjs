@@ -59,7 +59,7 @@ test('M2.3: real-world external Excel & Xbench TXT imports plus V2 multilingual 
   test.setTimeout(120000)
   const c = await db.connect(colleague)
   const add = async (kind, item) =>
-    (await c.query("select glossary_write($1,'create',$2) id", [kind, item])).rows[0].id
+    (await c.query("select glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
   const accountId = await add('account', {
     name: 'Acme Localization',
     notes: 'Follow client terminology first. Türkçe · Ελληνικά · العربية.',
@@ -285,7 +285,7 @@ test('M2.3: large multi-batch import (2,200 rows) validates upfront, cancels cle
   test.setTimeout(120000)
   const c = await db.connect(colleague)
   const add = async (kind, item) =>
-    (await c.query("select glossary_write($1,'create',$2) id", [kind, item])).rows[0].id
+    (await c.query("select glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
   const accountId = await add('account', { name: 'Large Import Co', notes: '' })
   await login(page, colleague)
   await field(page, 'Account').selectOption(accountId)
@@ -330,7 +330,7 @@ test('M2.3: large multi-batch import (2,200 rows) validates upfront, cancels cle
     holdBatch2 = r
   })
 
-  await page.route('**/rest/v1/rpc/glossary_batch', async (route) => {
+  await page.route('**/rest/v1/rpc/glossary_batch_v2', async (route) => {
     batchCalls++
     if (batchCalls === 2) {
       releaseBatch2()
@@ -340,7 +340,7 @@ test('M2.3: large multi-batch import (2,200 rows) validates upfront, cancels cle
     if (batchCalls === 3) {
       // Ambiguous network failure: actually commit Batch 3 in DB, then return 502 to browser!
       const body = route.request().postDataJSON()
-      await c.query("select glossary_batch($1,$2,$3)", [
+      await c.query("select glossary_batch_v2($1,$2,$3)", [
         body.op,
         body.context,
         JSON.stringify(body.items),
@@ -400,7 +400,7 @@ test('M2.3: explicit invalid-row exclusion distinguishes missing source/target, 
   test.setTimeout(90000)
   const c = await db.connect(colleague)
   const add = async (kind, item) =>
-    (await c.query("select glossary_write($1,'create',$2) id", [kind, item])).rows[0].id
+    (await c.query("select glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
   const accountId = await add('account', { name: 'Partial Valid Co', notes: '' })
   await login(page, colleague)
   await field(page, 'Account').selectOption(accountId)

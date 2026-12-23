@@ -24,9 +24,19 @@ import {
   productLabel,
   type Entry,
   type Kind,
+  type MemberProfile,
   type Named,
   type Snapshot,
 } from './domain/model'
+import {
+  canCreateCustomerInScope,
+  canCreateUserInScope,
+  canManageAccounts,
+  canManageProducts,
+  canPromoteEntryToCustomer,
+  canSoftDeleteEntry,
+  writableProductScope,
+} from './domain/permissions'
 import { explain, read, write } from './api'
 import { ProvenanceControl } from './ProvenanceControl'
 import { UI_LABELS } from './domain/labels'
@@ -100,6 +110,7 @@ function serializeExamples(drafts: ExampleDraft[]): TermExample[] {
 export type Edit = { kind: 'term'; row?: Entry } | { kind: 'account' | 'product'; row?: Named }
 type Props = {
   edit: Edit
+  profile: MemberProfile
   data: Snapshot
   scope: Scope
   close: () => void
@@ -107,10 +118,47 @@ type Props = {
   saved: (kind: Kind, id: string, archive: boolean) => void
 }
 
-export function Editor({ edit, data, scope, close, saved, online }: Props) {
+export function Editor({ edit, profile, data, scope, close, saved, online }: Props) {
   const { kind, row } = edit
   const isTerm = kind === 'term'
   const editTermRow = edit.kind === 'term' ? edit.row : undefined
+  const editPermForRow = editTermRow
+    ? editTermRow.provenance === 'customer_glossary'
+      ? 'editCustomerEntry'
+      : editTermRow.createdBy === profile.userId && editTermRow.provenance === 'user_contribution'
+        ? 'editOwnEntry'
+        : 'editOtherEntry'
+    : undefined
+
+  const initialWriteScope = writableProductScope(
+    profile,
+    scope.accountId,
+    scope.sourceLocale,
+    scope.targetLocale,
+    editPermForRow,
+  )
+  const initialProductId = editTermRow
+    ? editTermRow.productId
+    : initialWriteScope.allowAll
+      ? null
+      : scope.productId && initialWriteScope.allowedProductIds?.has(scope.productId)
+        ? scope.productId
+        : (data.products.find((p) => initialWriteScope.allowedProductIds?.has(p.id))?.id ?? null)
+
+  const initialCanUser = canCreateUserInScope(
+    profile,
+    scope.accountId,
+    initialProductId,
+    scope.sourceLocale,
+    scope.targetLocale,
+  )
+  const initialCanCust = canCreateCustomerInScope(
+    profile,
+    scope.accountId,
+    initialProductId,
+    scope.sourceLocale,
+    scope.targetLocale,
+  )
 
   const [name, setName] = useState(edit.kind !== 'term' ? (edit.row?.name ?? '') : '')
   const [term, setTerm] = useState(() =>
@@ -123,7 +171,7 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
       : {
           ...scope,
           id: '',
-          productId: null as string | null,
+          productId: initialProductId,
           categoryId: DEFAULT_CATEGORY_ID,
           source: '',
           target: '',
@@ -132,7 +180,11 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
         },
   )
   const [provenance, setProvenance] = useState<Provenance | null>(() =>
-    editTermRow ? (editTermRow.provenance ?? null) : 'user_contribution',
+    editTermRow
+      ? (editTermRow.provenance ?? null)
+      : !initialCanUser && initialCanCust
+        ? 'customer_glossary'
+        : 'user_contribution',
   )
   const [examples, setExamples] = useState<ExampleDraft[]>(() =>
     toExampleDrafts(editTermRow?.examples),
@@ -157,7 +209,19 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
 
   async function switchAccount(nextAccountId: string) {
     const seq = ++accountRequest.current
-    setTerm((prev) => ({ ...prev, accountId: nextAccountId, productId: null }))
+    const nextWrite = writableProductScope(
+      profile,
+      nextAccountId,
+      scope.sourceLocale,
+      scope.targetLocale,
+    )
+    setTerm((prev) => ({
+      ...prev,
+      accountId: nextAccountId,
+      productId: nextWrite.allowAll
+        ? null
+        : (Array.from(nextWrite.allowedProductIds ?? [])[0] ?? null),
+    }))
     setRemoteData(null)
     setReviewed(false)
     setError('')
@@ -185,6 +249,13 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
         return
       }
       setRemoteData(next)
+      if (!nextWrite.allowAll) {
+        const firstAllowed =
+          next.products.find((p) => nextWrite.allowedProductIds?.has(p.id))?.id ?? null
+        setTerm((prev) =>
+          prev.accountId === nextAccountId ? { ...prev, productId: firstAllowed } : prev,
+        )
+      }
     } catch (err) {
       if (seq !== accountRequest.current) return
       setLoadError(explain(err))
@@ -212,6 +283,73 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
   const destinationReady =
     usingCurrent || (!loadingAccount && !loadError && activeData?.accountId === term.accountId)
   const activeProducts = destinationReady && activeData ? activeData.products : []
+  const destWriteScope = writableProductScope(
+    profile,
+    term.accountId,
+    scope.sourceLocale,
+    scope.targetLocale,
+    editPermForRow,
+  )
+  const selectableAccounts = data.accounts.filter((a) => {
+    const ws = writableProductScope(
+      profile,
+      a.id,
+      scope.sourceLocale,
+      scope.targetLocale,
+      editPermForRow,
+    )
+    return ws.allowAll || (ws.allowedProductIds?.size ?? 0) > 0
+  })
+  const selectableProducts = destWriteScope.allowAll
+    ? activeProducts
+    : activeProducts.filter((p) => destWriteScope.allowedProductIds?.has(p.id))
+  const unauthorizedProduct =
+    isTerm &&
+    !destWriteScope.allowAll &&
+    (!term.productId || !destWriteScope.allowedProductIds?.has(term.productId))
+
+  const canWriteUserInDest = editTermRow
+    ? true
+    : canCreateUserInScope(
+        profile,
+        term.accountId,
+        term.productId,
+        scope.sourceLocale,
+        scope.targetLocale,
+      )
+  const canWriteCustInDest = editTermRow
+    ? editTermRow.provenance === 'customer_glossary' ||
+      canPromoteEntryToCustomer(
+        profile,
+        term.accountId,
+        term.productId,
+        scope.sourceLocale,
+        scope.targetLocale,
+      )
+    : canCreateCustomerInScope(
+        profile,
+        term.accountId,
+        term.productId,
+        scope.sourceLocale,
+        scope.targetLocale,
+      )
+  const canArchiveCurrent = editTermRow
+    ? canSoftDeleteEntry(profile, editTermRow)
+    : kind === 'account'
+      ? canManageAccounts(profile)
+      : kind === 'product'
+        ? canManageProducts(profile, scope.accountId)
+        : false
+
+  // Keep selected provenance valid when destination Account/Product changes inside Add Term
+  useEffect(() => {
+    if (!isTerm || editTermRow) return
+    if (provenance === 'customer_glossary' && !canWriteCustInDest && canWriteUserInDest) {
+      setProvenance('user_contribution')
+    } else if (provenance === 'user_contribution' && !canWriteUserInDest && canWriteCustInDest) {
+      setProvenance('customer_glossary')
+    }
+  }, [isTerm, editTermRow, provenance, canWriteCustInDest, canWriteUserInDest])
   const activeEntries = destinationReady && activeData ? activeData.entries : []
   const activeCategories =
     activeData?.categories && activeData.categories.length > 0
@@ -267,6 +405,9 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
         !term.target.trim() ||
         !term.categoryId ||
         missingPos ||
+        unauthorizedProduct ||
+        (resolvedProvenance === 'customer_glossary' && !canWriteCustInDest) ||
+        (resolvedProvenance === 'user_contribution' && !canWriteUserInDest) ||
         examplesInvalid ||
         duplicates.length > 0 ||
         needsNote
@@ -337,7 +478,7 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
                         value={term.accountId}
                         onChange={(e) => void switchAccount(e.target.value)}
                       >
-                        {data.accounts.map((a) => (
+                        {selectableAccounts.map((a) => (
                           <option key={a.id} value={a.id}>
                             {a.name}
                           </option>
@@ -355,8 +496,8 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
                         setReviewed(false)
                       }}
                     >
-                      <option value="">All</option>
-                      {activeProducts.map((p) => (
+                      {destWriteScope.allowAll && <option value="">All</option>}
+                      {selectableProducts.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
                         </option>
@@ -452,6 +593,8 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
                     value={provenance}
                     onChange={setProvenance}
                     disabled={busy}
+                    canWriteUserGlossary={canWriteUserInDest}
+                    canWriteCustomerGlossary={canWriteCustInDest}
                     showLegacyReset={Boolean(editTermRow && editTermRow.provenance === null)}
                     hint={
                       provenance === null
@@ -642,7 +785,7 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
         )}
         {(loadError || error) && <p role="alert">{loadError || error}</p>}
         <footer>
-          {row && !archive && (
+          {row && !archive && canArchiveCurrent && (
             <button
               type="button"
               className="danger plain"

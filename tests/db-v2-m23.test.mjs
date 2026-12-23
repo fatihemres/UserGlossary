@@ -137,9 +137,9 @@ test('M2.3 DB: merge_customer atomically updates customer terms, preserves metad
     const a = await db.connect(member)
     const b = await db.connect(colleague)
     const write = async (c, kind, action, item) =>
-      (await c.query('select public.glossary_write($1,$2,$3) id', [kind, action, item])).rows[0].id
+      (await c.query('select public.glossary_write_v2($1,$2,$3) id', [kind, action, item])).rows[0].id
     const read = async (c, acct) =>
-      (await c.query("select public.glossary_snapshot($1,'en-US','tr-TR') data", [acct])).rows[0].data
+      (await c.query("select public.glossary_snapshot_v2($1,'en-US','tr-TR') data", [acct])).rows[0].data
 
     const acct = await write(a, 'account', 'create', { name: 'Customer Merge Co' })
     const prod = await write(a, 'product', 'create', { accountId: acct, name: 'Core' })
@@ -188,7 +188,7 @@ test('M2.3 DB: merge_customer atomically updates customer terms, preserves metad
 
     // 1. Direct attempt to overwrite a User Glossary entry via merge_customer MUST fail atomically!
     await assert.rejects(
-      b.query("select public.glossary_batch('merge_customer',$1,$2)", [
+      b.query("select public.glossary_batch_v2('merge_customer',$1,$2)", [
         {
           accountId: acct,
           productId: null,
@@ -226,7 +226,7 @@ test('M2.3 DB: merge_customer atomically updates customer terms, preserves metad
     assert.equal(afterFailed.entries.length, 3)
 
     // 2. Valid merge_customer by colleague: partial update of custId + create new customer term
-    await b.query("select public.glossary_batch('merge_customer',$1,$2)", [
+    await b.query("select public.glossary_batch_v2('merge_customer',$1,$2)", [
       {
         accountId: acct,
         productId: null,

@@ -29,5 +29,15 @@ Use the [release checklist](RELEASE.md) for live Supabase Auth, grants, RLS, API
 ### Mandatory V1 platform release gate
 Pass the PRODUCT_SPEC.md matrix on Windows 10, Windows 11 and macOS in compatible, supported Chrome, Edge and Safari where available. Verify installable PWA and browser operation, platform shortcuts, clipboard, file workflows, private-cache exclusion and both Playwright engines. Document limitations and actual results. One shared codebase, no native clients.
 
-## V2 — deferred
-PM/Translator roles, account/product-level permissions, membership administration. No V2 implementation in V1.
+## V2 — In Progress on `feature/v2-development` (Local Only)
+
+V1.0.0 is live in production on tag `v1.0.0` (`b1a98726`) using Firebase Hosting Spark and Supabase Free. V2 development proceeds locally on `feature/v2-development` without altering production:
+
+- **M2.1 (Approved & checkpointed — `7eaf92cc`):** Shared `categories` with immutable `General` and atomic audited archival reassignment, structured `part_of_speech`, homograph support, `provenance`, bounded bilingual/target-only `examples`, migration `007`, and `src/platform/` seam.
+- **M2.2 (Approved & checkpointed — `fec6e4ff`):** 6-row Add/Edit Term form, `Product`/`All` labels, compact table with accessible POS tooltips, collapsible inline row accordions, and removal of Exact Match / Match Case toggles.
+- **M2.3 (Approved & checkpointed — `9a6e813f`):** All 11 export / 9 import V2 formats (AI-ready Markdown, formatted Excel, PDF, HTML, TXT, TBX-Basic DCA, JSON/XML), real-world Excel & CAT/Xbench TXT compatibility, chunked large-file imports (up to 25,000 rows), explicit invalid-row exclusion & rejected CSV export, Customer Glossary Merge (`merge_customer`), segmented provenance control, approved auto-categories, two-column accordion, and `Account > Product > Language pair` hierarchy (migration `008`).
+- **M2.4 (Implemented locally + final PO feedback applied — awaiting final M2.4 review):** Three separate protected Admin pages (`Users`, `Terminology Audit`, `Audit History`) using PWA/Firebase-compatible hash routing (`#/admin/...`) with route & backend protection, comprehensive 8-field Terminology Audit (Source, Target, Category, Product, POS, Provenance, Notes, Examples) with grouped expandable batch/import summaries and server-side pagination, direct Admin-only Restore and Permanent Deletion from Terminology Audit (in addition to Recycle Bin) preserving independent audit history, configurable granular permissions per user & `Account > Product > Language pair` scope over Admin/PM/Translator role templates, backend-enforced export (`glossary_export_snapshot_v2`), searchable WAI-ARIA language combobox (`LocaleCombobox`), clear import validation/warning guide, readable accordion activity without technical revision numbers, simplified `Source only` (default) / `Target only` search filter, mandatory first-login password change, `admin-users` Edge Function, explicit V1→V2 role mapping (`009`–`012`), last-admin protection, and legacy V1 RPC cutover rejection.
+- **M2.5 (Pending M2.4 approval):** Isolated staging qualification (`user-glossary-test`), live V1→V2 upgrade (`007`–`012`) & role-mapping rehearsal, hosted 5k/1k performance and RLS-filtered snapshot benchmarks, V1→V2 Service Worker cutover rehearsal, and encrypted backup/restore qualification.
+
+## V3 — Future
+Windows and macOS desktop applications using Tauri 2 + React + TypeScript + Rust reusing the `src/platform/` abstraction seam (not implemented during V2).

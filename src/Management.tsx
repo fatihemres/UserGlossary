@@ -42,19 +42,29 @@ import {
   partOfSpeechMeta,
   productLabel,
   type Entry,
+  type MemberProfile,
   type Snapshot,
 } from './domain/model'
+import {
+  canImportCustomerInScope,
+  canImportUserInScope,
+  canManageAccounts,
+  canManageCategories,
+  canManageProducts,
+  canMergeCustomerInScope,
+  canRestoreInScope,
+  isAdmin,
+} from './domain/permissions'
 
 export type Mode = 'import' | 'archive' | 'move' | 'trash' | 'history'
 type Props = {
   mode: Mode
   userId: string
+  profile: MemberProfile
   scope: Scope
   data: Snapshot
   entries: Entry[]
   online: boolean
-  /** Future M2.4 RBAC hook: Translators must not gain Customer Glossary write access. */
-  canWriteCustomerGlossary?: boolean
   setImportActive?: (active: boolean) => void
   close: () => void
   refresh: () => void
@@ -105,21 +115,65 @@ type PreviewFilter =
 export function Management({
   mode,
   userId,
+  profile,
   scope,
   data,
   entries,
   online,
-  canWriteCustomerGlossary = true,
   setImportActive,
   close,
   refresh,
 }: Props) {
+  const canImportUser = canImportUserInScope(
+    profile,
+    scope.accountId || null,
+    scope.productId,
+    scope.sourceLocale,
+    scope.targetLocale,
+    data.products,
+  )
+  const canImportCustomer = canImportCustomerInScope(
+    profile,
+    scope.accountId || null,
+    scope.productId,
+    scope.sourceLocale,
+    scope.targetLocale,
+    data.products,
+  )
+  const canMergeCustomer = canMergeCustomerInScope(
+    profile,
+    scope.accountId || null,
+    scope.productId,
+    scope.sourceLocale,
+    scope.targetLocale,
+    data.products,
+  )
+  const canWriteCustomerGlossary = canImportCustomer || canMergeCustomer
+  const canCreateCats = canManageCategories(profile)
+  const canTrashCatalog =
+    canManageAccounts(profile) ||
+    canManageProducts(profile, scope.accountId || null) ||
+    canCreateCats
+  const canTrashTerms = canRestoreInScope(
+    profile,
+    scope.accountId || null,
+    scope.productId,
+    scope.sourceLocale,
+    scope.targetLocale,
+    data.products,
+  )
+  const canPermanentDelete = isAdmin(profile)
+
   const [grid, setGrid] = useState<Grid>()
   const [map, setMap] = useState<number[]>([])
   const [paste, setPaste] = useState('')
   const [header, setHeader] = useState(false)
-  const [glossaryType, setGlossaryType] = useState<Provenance>('user_contribution')
-  const [customerMode, setCustomerMode] = useState<'merge' | 'add_only'>('merge')
+  const [glossaryType, setGlossaryType] = useState<Provenance>(() =>
+    !canImportUser && canWriteCustomerGlossary ? 'customer_glossary' : 'user_contribution',
+  )
+  const [customerMode, setCustomerMode] = useState<'merge' | 'add_only'>(() =>
+    canMergeCustomer ? 'merge' : 'add_only',
+  )
   const [preserveFileProvenance, setPreserveFileProvenance] = useState(true)
   const [approveNewCategories, setApproveNewCategories] = useState(false)
   const [resolutions, setResolutions] = useState<Record<number, AmbiguousResolution>>({})
@@ -127,9 +181,11 @@ export function Management({
   const [error, setError] = useState('')
   const [dest, setDest] = useState('')
   const [history, setHistory] = useState(mode === 'history' ? entries[0]?.id : undefined)
-  const [catalog, setCatalog] = useState(!scope.accountId)
+  const [catalog, setCatalog] = useState(!scope.accountId || (!canTrashTerms && canTrashCatalog))
   const [list, setList] = useState<RecordRow[]>()
   const [restore, setRestore] = useState<RecordRow>()
+  const [permDelete, setPermDelete] = useState<RecordRow>()
+  const [permDeleteConfirmed, setPermDeleteConfirmed] = useState(false)
   const [accepted, setAccepted] = useState(false)
   const [excludeInvalid, setExcludeInvalid] = useState(false)
   const [excludedCountAtCommit, setExcludedCountAtCommit] = useState(0)
@@ -229,7 +285,7 @@ export function Management({
     Boolean(grid) &&
     glossaryType === 'customer_glossary' &&
     customerMode === 'merge' &&
-    canWriteCustomerGlossary
+    canMergeCustomer
 
   const hasMappedProvenance = Boolean(grid && (map[FIELD_INDEX.provenance] ?? -1) >= 0)
 
@@ -243,10 +299,13 @@ export function Management({
             ? null
             : 'user_contribution'
       return preview(grid, map, activeData, scope, {
-        allowNewCategories: true,
+        allowNewCategories: canCreateCats,
         defaultProvenance: effectiveDefaultProv,
         preserveFileProvenance:
-          !isCustomerMerge && glossaryType === 'user_contribution' && preserveFileProvenance,
+          !isCustomerMerge &&
+          glossaryType === 'user_contribution' &&
+          preserveFileProvenance &&
+          canImportCustomer,
       })
     }
     if (restore && !restore.kind) return [{ term: { ...scope, ...restore }, error: '' }]
@@ -263,6 +322,8 @@ export function Management({
     glossaryType,
     isCustomerMerge,
     preserveFileProvenance,
+    canCreateCats,
+    canImportCustomer,
     restore,
     mode,
     entries,
@@ -367,6 +428,71 @@ export function Management({
     if (previewFilter === 'errors') return mergePlan.rows.filter((r) => r.status === 'invalid')
     return mergePlan.rows
   }, [mergePlan, previewFilter])
+
+  const warningBreakdown = useMemo(() => {
+    if (mode !== 'import' || totalPreviewRows === 0) return null
+    const blocking: { label: string; count: number; explanation: string }[] = []
+    const errList = mergePlan
+      ? mergePlan.rows.filter((r) => r.status === 'invalid').map((r) => r.error)
+      : checks.filter((c) => Boolean(c.error)).map((c) => c.error)
+    const missingCount = errList.filter(
+      (e) =>
+        e === 'Source is required' ||
+        e === 'Target is required' ||
+        e === 'Source and target are required',
+    ).length
+    const dupCount = errList.filter((e) => /duplicate/i.test(e)).length
+    const blankOverlapCount = errList.filter((e) => /Two overlapping translations/i.test(e)).length
+    const userProtectedCount = errList.filter((e) => /User Glossary|legacy entry/i.test(e)).length
+    const otherErrCount =
+      errList.length - missingCount - dupCount - blankOverlapCount - userProtectedCount
+    if (missingCount > 0) {
+      blocking.push({
+        label: 'Missing required fields',
+        count: missingCount,
+        explanation:
+          'Source and Target are mandatory. Fix empty cells in the file or opt in to exclude invalid rows below.',
+      })
+    }
+    if (dupCount > 0) {
+      blocking.push({
+        label: 'Exact duplicates',
+        count: dupCount,
+        explanation:
+          'An identical active term (same source, target, scope, Part of Speech, and note) already exists in this scope or earlier in the file.',
+      })
+    }
+    if (blankOverlapCount > 0) {
+      blocking.push({
+        label: 'Blank-note translation conflict',
+        count: blankOverlapCount,
+        explanation:
+          'Two different translations for the same source in overlapping scopes (e.g., All and a product) cannot both have empty notes. Add a context note or target an unrelated product.',
+      })
+    }
+    if (userProtectedCount > 0) {
+      blocking.push({
+        label: 'Protected User Glossary entries',
+        count: userProtectedCount,
+        explanation:
+          'Customer Glossary imports never silently overwrite User Glossary or legacy entries.',
+      })
+    }
+    if (otherErrCount > 0) {
+      blocking.push({
+        label: 'Metadata or validation errors',
+        count: otherErrCount,
+        explanation:
+          'Check archived/unknown categories, out-of-scope products, invalid Part of Speech, provenance, or length limits.',
+      })
+    }
+    const ambiguousCount = mergePlan ? mergePlan.counts.ambiguous : 0
+    const reviewAlternativesCount = mergePlan
+      ? mergePlan.counts.warnings
+      : checks.filter((c) => Boolean(c.warning)).length
+    if (blocking.length === 0 && ambiguousCount === 0 && reviewAlternativesCount === 0) return null
+    return { blocking, ambiguousCount, reviewAlternativesCount }
+  }, [mode, totalPreviewRows, mergePlan, checks])
 
   const hasPartialCommit =
     progress !== null &&
@@ -489,6 +615,29 @@ export function Management({
     }
     setBusy(false)
     if (result.lastError) setError(result.lastError)
+  }
+
+  async function confirmPermanentDelete() {
+    if (!permDelete || !permDeleteConfirmed || !canPermanentDelete || !online || !navigator.onLine || busy)
+      return
+    setBusy(true)
+    setError('')
+    try {
+      await write('term', 'permanent_delete', {
+        id: permDelete.id,
+        revision: permDelete.revision,
+        confirmPermanentDelete: true,
+      })
+      setPermDelete(undefined)
+      setPermDeleteConfirmed(false)
+      setBusy(false)
+      // Reload Recycle Bin list and refresh workspace revision
+      const fresh = await records({ ...scope, accountId: scope.accountId || null, catalog: false })
+      setList(fresh)
+    } catch (e) {
+      setError(explain(e))
+      setBusy(false)
+    }
   }
 
   async function submit() {
@@ -775,7 +924,55 @@ export function Management({
             Restore {restore.kind} <strong>{restore.source}</strong>?
           </p>
         )}
-        {mode === 'trash' && account && !history && !restore && (
+        {permDelete && canPermanentDelete && (
+          <section className="perm-delete-confirm" aria-label="Permanent deletion confirmation">
+            <aside className="warning">
+              <strong>Permanently delete archived term?</strong>
+              <p>
+                <strong dir="auto">{permDelete.source}</strong> →{' '}
+                <strong dir="auto">{permDelete.target}</strong> (
+                {permDelete.scope === 'General' ? 'All' : permDelete.scope})
+              </p>
+              <p>
+                This action is Admin-only and cannot be undone. The active and archived glossary
+                record will be permanently removed, while an independent permanent-deletion audit
+                record is preserved in Terminology Audit History.
+              </p>
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={permDeleteConfirmed}
+                  onChange={(e) => setPermDeleteConfirmed(e.target.checked)}
+                />
+                I understand this entry will be permanently removed while preserving its audit
+                record.
+              </label>
+            </aside>
+            <footer>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setPermDelete(undefined)
+                  setPermDeleteConfirmed(false)
+                  setError('')
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="destructive"
+                disabled={busy || !online || !permDeleteConfirmed}
+                onClick={() => void confirmPermanentDelete()}
+              >
+                {busy ? 'Deleting…' : 'Confirm permanent deletion'}
+              </button>
+            </footer>
+          </section>
+        )}
+        {mode === 'trash' && account && !history && !restore && !permDelete && canTrashTerms && canTrashCatalog && (
           <button
             disabled={!online}
             onClick={() => {
@@ -830,13 +1027,14 @@ export function Management({
                       resetReviewState()
                     }}
                     disabled={busy}
+                    canWriteUserGlossary={canImportUser}
                     canWriteCustomerGlossary={canWriteCustomerGlossary}
                     hint={
                       glossaryType === 'customer_glossary'
-                        ? customerMode === 'merge'
+                        ? customerMode === 'merge' && canMergeCustomer
                           ? 'Updates unambiguous Customer Glossary matches, adds new terms, leaves unchanged and absent terms untouched, and never overwrites User Glossary entries.'
                           : 'Adds new Customer Glossary terms only without updating existing entries.'
-                        : hasMappedProvenance && preserveFileProvenance
+                        : hasMappedProvenance && preserveFileProvenance && canImportCustomer
                           ? 'Native V2 file provenance is preserved per row.'
                           : 'Imports new terms into User Glossary without modifying existing entries.'
                     }
@@ -847,35 +1045,39 @@ export function Management({
                       role="radiogroup"
                       aria-label="Customer import mode"
                     >
-                      <label className="checkbox-inline">
-                        <input
-                          type="radio"
-                          name="customer-import-mode"
-                          disabled={busy}
-                          checked={customerMode === 'merge'}
-                          onChange={() => {
-                            setCustomerMode('merge')
-                            resetReviewState()
-                          }}
-                        />
-                        {UI_LABELS.customerMergeMode}
-                      </label>
-                      <label className="checkbox-inline">
-                        <input
-                          type="radio"
-                          name="customer-import-mode"
-                          disabled={busy}
-                          checked={customerMode === 'add_only'}
-                          onChange={() => {
-                            setCustomerMode('add_only')
-                            resetReviewState()
-                          }}
-                        />
-                        {UI_LABELS.customerAddOnlyMode}
-                      </label>
+                      {canMergeCustomer && (
+                        <label className="checkbox-inline">
+                          <input
+                            type="radio"
+                            name="customer-import-mode"
+                            disabled={busy}
+                            checked={customerMode === 'merge'}
+                            onChange={() => {
+                              setCustomerMode('merge')
+                              resetReviewState()
+                            }}
+                          />
+                          {UI_LABELS.customerMergeMode}
+                        </label>
+                      )}
+                      {canImportCustomer && (
+                        <label className="checkbox-inline">
+                          <input
+                            type="radio"
+                            name="customer-import-mode"
+                            disabled={busy}
+                            checked={customerMode === 'add_only'}
+                            onChange={() => {
+                              setCustomerMode('add_only')
+                              resetReviewState()
+                            }}
+                          />
+                          {UI_LABELS.customerAddOnlyMode}
+                        </label>
+                      )}
                     </div>
                   )}
-                  {glossaryType === 'user_contribution' && hasMappedProvenance && (
+                  {glossaryType === 'user_contribution' && hasMappedProvenance && canImportCustomer && (
                     <label className="checkbox-inline">
                       <input
                         type="checkbox"
@@ -972,7 +1174,7 @@ export function Management({
             </select>
           </label>
         )}
-        {(history || (mode === 'trash' && !restore)) && (
+        {(history || (mode === 'trash' && !restore && !permDelete)) && (
           <>
             {history && mode === 'trash' && (
               <button disabled={!online} onClick={() => setHistory(undefined)}>
@@ -999,7 +1201,7 @@ export function Management({
                   {r.operation ?? 'Archived'} · r{r.revision} · {new Date(r.at).toLocaleString()}
                   {r.actor &&
                     ' · ' +
-                      (contributorLabel(r.actor, r.actor === userId, Boolean(r.actor)) ??
+                      (contributorLabel(r.actorName, r.actor === userId, Boolean(r.actor)) ??
                         'Team member')}
                 </small>
                 {!history && (
@@ -1026,6 +1228,20 @@ export function Management({
                         }}
                       >
                         Restore
+                      </button>
+                    )}
+                    {!r.kind && canPermanentDelete && (
+                      <button
+                        type="button"
+                        className="danger plain"
+                        disabled={!online}
+                        onClick={() => {
+                          setPermDelete(r)
+                          setPermDeleteConfirmed(false)
+                          setError('')
+                        }}
+                      >
+                        {UI_LABELS.permanentDelete}
                       </button>
                     )}
                   </footer>
@@ -1293,6 +1509,55 @@ export function Management({
                   current Customer Glossary. No changes to import.
                 </p>
               )}
+
+            {warningBreakdown && (
+              <section
+                className="validation-guide"
+                aria-label="Import validation summary"
+              >
+                {warningBreakdown.blocking.length > 0 && (
+                  <div className="validation-group blocking">
+                    <strong>Blocking errors — must be fixed or excluded before import</strong>
+                    <ul>
+                      {warningBreakdown.blocking.map((b) => (
+                        <li key={b.label}>
+                          <strong>
+                            {b.label} ({b.count}):
+                          </strong>{' '}
+                          {b.explanation}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {warningBreakdown.ambiguousCount > 0 && (
+                  <div className="validation-group blocking">
+                    <strong>
+                      Ambiguous matches ({warningBreakdown.ambiguousCount}) — choose a resolution
+                      per row
+                    </strong>
+                    <p>
+                      Multiple Customer Glossary entries match (or Part of Speech / notes differ).
+                      Entries are never matched blindly by source alone; choose whether to update a
+                      specific entry, add an alternative, or skip.
+                    </p>
+                  </div>
+                )}
+                {warningBreakdown.reviewAlternativesCount > 0 && (
+                  <div className="validation-group advisory">
+                    <strong>
+                      Review warnings ({warningBreakdown.reviewAlternativesCount}) — non-blocking
+                      contextual alternatives
+                    </strong>
+                    <p>
+                      Another active translation already exists for the same source in this or an
+                      overlapping scope (All or product), differentiated by context notes. Review
+                      them below and confirm the checkbox to keep both translations.
+                    </p>
+                  </div>
+                )}
+              </section>
+            )}
 
             {mode === 'import' && proposedCategories.length > 0 && (
               <section
