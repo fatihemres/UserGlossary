@@ -64,6 +64,10 @@ export function explain(error: unknown) {
   if (code === '23514') return 'Check the fields. Product names All and General are reserved.'
   if (message === 'Default category cannot be changed')
     return 'The default General category cannot be renamed or archived.'
+  if (message === 'Archived category exists')
+    return 'An archived category with this name already exists. Restore it from the recycle bin first.'
+  if (message === 'Cannot overwrite non-customer glossary entry')
+    return 'Customer glossary updates cannot overwrite user-contributed or legacy entries.'
   if (message === 'Active dependents') return 'Move or archive active terms and products first.'
   if (message === 'Review alternatives')
     return 'Refresh and review overlapping translations. Only one conflicting translation may have blank notes.'

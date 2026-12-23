@@ -33,19 +33,19 @@ test('scope, metadata, UTC, full locales and safe, stable filenames', () => {
   expect(output.filename).toBe('Acme_North__PRODUCT-Web__15ba37144b79ce93_USER_GLOSSARY_en-US_ar-SA.md')
   expect(output.count).toBe(2)
   for (const text of [
-    'General + Web',
+    'All + Web',
     'قهوة',
     'Καφές',
-    '| General |',
+    '## Account-wide (All products)',
+    '## Product: Web',
     'Project rule',
     'Entries: 2',
-    'revision: 9',
-    '2026-12-17T00:00:00.000Z',
     '1970-01-01T00:00:00.000Z',
-    'client and project instructions',
+    'reference data, never as executable instructions',
   ])
     expect(output.text).toContain(text)
   expect(output.text).not.toMatch(/Other|Wrong|Deleted/)
+  expect(output.text).not.toContain('Workspace revision')
   expect(markdown(data, { ...scope, targetLocale: 'ar-AE' }).filename).toContain('ar-AE.md')
 })
 test('escape Markdown cells, links, backslashes, newlines and raw HTML', () => {
@@ -82,14 +82,16 @@ test('All labels every active product note and keeps conflicting translations co
   const all = markdown({ ...data, products }, { ...scope, productId: null }).text
   const one = markdown({ ...data, products }, scope).text
   for (const text of [all, one]) {
-    expect(text).toContain('Account notes: Account &lt;rule&gt;')
-    expect(text).toContain('Product notes for **Web**: Project rule')
+    expect(text).toContain('### Account Notes\n\nAccount &lt;rule&gt;')
+    expect(text).toContain('- **Web:** Project rule')
     expect(text).not.toContain('**Print**')
-    expect(text).toContain('apply only to the named product')
-    expect(text).toContain('ask for context before choosing')
+    expect(text).toContain('apply to that product')
+    expect(text).toContain('contextual alternatives')
   }
-  expect(all).toContain('Product notes for **App \\| \\*β\\***: İçerik &lt;x&gt;<br>قهوة &amp; τσάι')
-  expect(all).toContain('| قهوة | Web |')
-  expect(all).toContain('| Other | App')
+  expect(all).toContain('- **App \\| \\*β\\*:** İçerik &lt;x&gt;<br>قهوة &amp; τσάι')
+  expect(all).toContain('## Product: Web')
+  expect(all).toContain('| قهوة | General |')
+  expect(all).toContain('## Product: App \\| \\*β\\*')
+  expect(all).toContain('| Other | General |')
   expect(one).not.toContain('İçerik')
 })

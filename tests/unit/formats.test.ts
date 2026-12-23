@@ -24,7 +24,26 @@ const data = {
   changedAt: '2026-12-17',
 }
 const doc = prepare(data, scope, [])
-const expected = [row.source, row.target, 'General', row.notes, account.name, 'tr-TR', 'ar-SA']
+const expected = [
+  row.source,
+  row.target,
+  'All',
+  'General',
+  '',
+  '',
+  '',
+  '',
+  '',
+  '',
+  '',
+  '',
+  '',
+  '',
+  row.notes,
+  account.name,
+  'tr-TR',
+  'ar-SA',
+]
 for (const ext of ['csv', 'tsv', 'txt', 'json', 'md'] as const)
   test('text round trip ' + ext, async () => {
     const text = String(await doc.encode(ext)).replace(/^\uFEFF/, '')
@@ -51,10 +70,10 @@ for (const ext of ['xls', 'xlsx'] as const)
     expect(parseWorkbook(buf, ext === 'xls').rows.find(r => r[0] === row.source)).toEqual(expected)
     const long = 'Ω'.repeat(400)
     const output = await prepare({ ...data, entries: [{ ...row, notes: long }] }, scope, []).encode(ext)
-    expect(parseWorkbook(output as Uint8Array, ext === 'xls').rows[0][3]).toBe(long)
+    expect(parseWorkbook(output as Uint8Array, ext === 'xls').rows[0][14]).toBe(long)
   })
 test('reject malformed records, formulas, spoofed spreadsheets and excessive rows', () => {
-  for (const raw of ['A,B\n"open,x', 'A,B\na,b,c', 'a,b\n"x"q,z', 'a,b\n' + 'x,y\n'.repeat(1001)])
+  for (const raw of ['A,B\n"open,x', 'A,B\na,b,c', 'a,b\n"x"q,z', 'a,b\n' + 'x,y\n'.repeat(25001)])
     expect(() => parseDelimited(raw, ',')).toThrow()
   expect(() => parseJSON('{"format":"User Glossary 1","rows":[[{},1]]}')).toThrow()
   expect(() => parseMarkdown('Ordinary document')).toThrow()
@@ -88,8 +107,8 @@ test('mapping and review flag duplicate, alternative, foreign scope/account and 
     expected,
     ['=1+1', 'بديل', ...expected.slice(2)],
     ['x', 'y', 'Unknown', ...expected.slice(3)],
-    [...expected.slice(0, 4), 'other', 'tr-TR', 'ar-SA'],
-    [...expected.slice(0, 6), 'ar-AE'],
+    [...expected.slice(0, 15), 'other', 'tr-TR', 'ar-SA'],
+    [...expected.slice(0, 17), 'ar-AE'],
   ])
   const checks = review(preview(input, mapping(input), data, scope), data)
   expect(checks.map((c) => !!c.error)).toEqual([true, false, true, true, true])

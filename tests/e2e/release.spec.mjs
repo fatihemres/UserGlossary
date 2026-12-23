@@ -291,10 +291,10 @@ test('missing storage, invalid JSON and obsolete selections cannot brick startup
       )
       await login(page)
       await expect(page.locator('table')).toBeVisible()
-      await expect(page.getByTitle('Change languages')).toContainText('en-US')
+      await expect(field(page, 'Language pair').locator('option:checked')).toContainText('en-US')
       if (stored?.length > 1) {
         await expect(field(page, 'Account')).toHaveValue(id)
-        await expect(page.getByTitle('Change languages')).toContainText('el-GR')
+        await expect(field(page, 'Language pair').locator('option:checked')).toContainText('el-GR')
         await expect(field(page, 'Product')).toHaveValue('')
       }
       await button(page, 'Refresh glossary').click()

@@ -90,17 +90,26 @@ export function ExportDialog({ data, scope, ids, copied, copy, current, disabled
         >
           {formats.map((f) => (
             <option key={f} value={f}>
-              {f === 'md' ? 'Markdown' : f.toUpperCase()}
+              {f === 'md' ? 'Markdown (AI & translator ready)' : f.toUpperCase()}
             </option>
           ))}
         </select>
       </label>
-      {format === 'pdf' && <p>Image-based pages. Text cannot be selected or searched.</p>}
+      {format === 'tbx' && (
+        <p>
+          TBX-Basic 1.2.1 DCA is partially lossy: grammatical types beyond Noun, Verb, Adjective,
+          Adverb and Proper Noun export as &ldquo;other&rdquo;, provenance is omitted, and mixed
+          example ordering flattens. Use JSON, XML or XLSX for lossless V2 round trips.
+        </p>
+      )}
+      {format === 'pdf' && (
+        <p>Export-only image pages (max 250 pages). Text cannot be selected or searched. Use HTML for selectable text.</p>
+      )}
       {format === 'xls' && (
-        <p>Legacy Excel supports up to 65,535 entries and 3,500 characters per cell here.</p>
+        <p>Legacy Excel supports up to 65,535 entries and 3,500 characters per cell. Prefer XLSX for formatting, wrapping and long fields.</p>
       )}
       {['csv', 'tsv', 'txt'].includes(format) && (
-        <p>Formula-like values and leading apostrophes receive a protective apostrophe.</p>
+        <p>Formula-like values and leading apostrophes receive a reversible protective apostrophe (apostrophe-v2).</p>
       )}
       <code>{file.name(format)}</code>
       {!disabled && error && <p role="alert">{error}</p>}

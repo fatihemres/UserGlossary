@@ -1,16 +1,37 @@
 import { Inflate, zipSync } from 'fflate'
 import { SaxesParser } from 'saxes'
-import { maxBytes, requireValid } from './common'
+import { FormatError, maxBytes, requireValid } from './common'
 
-const budget = 16 * 1024 * 1024
+const budget = 48 * 1024 * 1024
 const invalid = 'Invalid, damaged or unsupported workbook archive.'
-const tooLarge = 'Workbook exceeds 16 MiB expanded or 200 members.'
-const unsafe = 'Remove formulas, macros, embedded objects, links or unsafe XML before import.'
+const tooLarge = 'Workbook exceeds 48 MiB expanded or 200 archive members.'
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
   for (let i = 0; i < 8; i++) n = (n >>> 1) ^ (n & 1 ? 0xedb88320 : 0)
   return n
 })
+
+const HYPERLINK_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink'
+const DANGEROUS_FORMULA_EXPR =
+  /\[|\b(?:WEBSERVICE|HYPERLINK|CALL|EXEC|REGISTER|RTD|SQL\.REQUEST|IMPORTDATA|IMPORTXML|IMPORTHTML|IMPORTFEED|IMPORTRANGE)\s*\(/i
+
+// Harmless non-XML visual/print/comment parts commonly written by Excel, LibreOffice,
+// Google Sheets and Apple Numbers. Validated for ZIP bounds/CRC during unpack, then
+// stripped so untrusted media/printer/VML binaries never reach SheetJS.
+const BENIGN_NON_XML_PART =
+  /^(?:xl\/printerSettings\/[\w.-]+\.bin|docProps\/thumbnail\.[a-z0-9]+|xl\/media\/[^/]+|xl\/drawings\/[^/]+\.vml)$/i
+
+const MACRO_PATH = /(?:^|\/)(?:vbaProject\.bin|vbaData\.xml|macrosheets\/|dialogsheets\/)/i
+const EMBEDDED_PATH = /(?:^|\/)(?:embeddings\/|activeX\/|ctrlProps\/)/i
+const EXTERNAL_PATH = /(?:^|\/)(?:externalLinks\/|connections\.xml|queryTables\/)/i
+
+function hasControlChar(s: string) {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
 
 // Classic single-disk ZIP. Check both directories, then inflate only bounded
 // slices. No output buffer is allocated from a member's declared size.
@@ -19,34 +40,51 @@ function unpack(bytes: Uint8Array) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const u16 = (i: number) => view.getUint16(i, true)
   const u32 = (i: number) => view.getUint32(i, true)
-  const end = bytes.length - 22
-  requireValid(u32(end) === 0x06054b50 && !u32(end + 4) && !u16(end + 20), invalid)
+
+  // Locate End-of-Central-Directory (supporting optional valid ZIP comment, zero trailing garbage).
+  const minEnd = Math.max(0, bytes.length - 22 - 65535)
+  let end = -1
+  for (let pos = bytes.length - 22; pos >= minEnd; pos--) {
+    if (u32(pos) === 0x06054b50 && pos + 22 + u16(pos + 20) === bytes.length) {
+      end = pos
+      break
+    }
+  }
+  requireValid(end >= 0 && !u32(end + 4), invalid)
   const count = u16(end + 10)
   requireValid(count <= 200, tooLarge)
   const directory = u32(end + 16)
   requireValid(count && count === u16(end + 8) && directory + u32(end + 12) === end, invalid)
+
   const files: Record<string, Uint8Array> = Object.create(null)
   const names = new Set<string>()
-  let pos = directory,
-    total = 0
+  let pos = directory
+  let total = 0
   const spans: [number, number][] = []
+
   for (let i = 0; i < count; i++) {
     requireValid(pos + 46 <= end && u32(pos) === 0x02014b50 && !u16(pos + 34), invalid)
-    const flags = u16(pos + 8),
-      method = u16(pos + 10),
-      crc = u32(pos + 16)
-    const compressed = u32(pos + 20),
-      size = u32(pos + 24),
-      local = u32(pos + 42)
+    const flags = u16(pos + 8)
+    const method = u16(pos + 10)
+    const crc = u32(pos + 16)
+    const compressed = u32(pos + 20)
+    const size = u32(pos + 24)
+    const local = u32(pos + 42)
     requireValid(size <= budget - total, tooLarge)
+    requireValid(
+      !(flags & 1),
+      'Password-protected or encrypted workbooks are not supported. Save an unencrypted copy and retry.',
+    )
     requireValid(!(flags & ~0x80e) && (method === 0 || method === 8), invalid)
     const name = utf8.decode(bytes.subarray(pos + 46, pos + 46 + u16(pos + 28)))
     pos += 46 + u16(pos + 28) + u16(pos + 30) + u16(pos + 32)
     const key = name.toLowerCase()
     requireValid(
       pos <= end &&
+        name.length > 0 &&
         !names.has(key) &&
-        /^[\w.[\] /-]+$/.test(name) &&
+        !hasControlChar(name) &&
+        !name.includes('\\') &&
         !name.startsWith('/') &&
         !name.includes('//') &&
         !name.includes('..') &&
@@ -79,8 +117,9 @@ function unpack(bytes: Uint8Array) {
     )
     requireValid(!spans.some(([a, b]) => local < b && stop > a), invalid)
     spans.push([local, stop])
-    let length = 0,
-      checksum = -1
+
+    let length = 0
+    let checksum = -1
     const chunks: Uint8Array[] = []
     function consume(block: Uint8Array) {
       total += block.length
@@ -111,7 +150,7 @@ function unpack(bytes: Uint8Array) {
   return files
 }
 
-function inspect(value: Uint8Array) {
+function inspectXml(name: string, value: Uint8Array) {
   const encoding =
     value[0] === 255 && value[1] === 254
       ? 'utf-16le'
@@ -119,71 +158,254 @@ function inspect(value: Uint8Array) {
         ? 'utf-16be'
         : 'utf-8'
   const text = new TextDecoder(encoding, { fatal: true }).decode(value)
+  const isWorksheet = /^xl\/worksheets\/[^/]+\.xml$/i.test(name)
+  const isWorksheetRels = /^xl\/worksheets\/_rels\/[^/]+\.rels$/i.test(name)
+  const isRels = /\.rels$/i.test(name)
+  const isContentTypes = name.toLowerCase() === '[content_types].xml'
+
   const parser = new SaxesParser({ xmlns: true })
+  const stack: string[] = []
+  let currentCellRef = ''
+  let captureKind: '' | 'definedName' | 'ruleFormula' = ''
+  let captured = ''
+
   parser.on('xmldecl', ({ encoding: declared, version }) => {
     const enc = declared?.toLowerCase()
     requireValid(
-      version === '1.0' && (!enc || enc === encoding || (enc === 'utf-16' && encoding !== 'utf-8')),
-      unsafe,
+      version === '1.0' &&
+        (!enc ||
+          enc === encoding ||
+          (enc === 'us-ascii' && encoding === 'utf-8') ||
+          (enc === 'utf-16' && encoding !== 'utf-8')),
+      `Unsafe XML declaration or mismatched encoding in ${name}.`,
     )
   })
-  parser.on('doctype', () => requireValid(false, unsafe))
-  parser.on('processinginstruction', () => requireValid(false, unsafe))
-  parser.on('opentag', ({ local, attributes }) => {
+  parser.on('doctype', () =>
     requireValid(
-      !/^(f|formula[12]?|definedName|hyperlink|externalReference|oleObject|control|drawing|script|object|embeddedObject|ddeLink|oleLink)$/i.test(
+      false,
+      `Workbook contains unsafe XML (DOCTYPE/entity declaration) in ${name}. Save a fresh values-only copy and retry.`,
+    ),
+  )
+  parser.on('processinginstruction', () =>
+    requireValid(
+      false,
+      `Workbook contains unsafe XML (processing instruction) in ${name}. Save a fresh values-only copy and retry.`,
+    ),
+  )
+  parser.on('opentag', ({ local, attributes }) => {
+    const lower = local.toLowerCase()
+    if (isWorksheet && lower === 'c') {
+      currentCellRef = attributes.r?.value?.trim() ?? ''
+    }
+
+    // Always block embedded objects, ActiveX controls, scripts, DDE/OLE links, external workbook refs & table formulas.
+    if (
+      /^(?:externalReference|oleObject|control|script|object|embeddedObject|ddeLink|oleLink|webPr|connection|calculatedColumnFormula|totalsRowFormula)$/i.test(
         local,
-      ),
-      unsafe,
-    )
-    for (const attr of Object.values(attributes)) {
-      const field = attr.local.toLowerCase(),
-        v = attr.value.trim()
-      if (field === 'targetmode') requireValid(v.toLowerCase() === 'internal', unsafe)
-      // SheetJS declares an unused default for .bin even in plain XLSX.
-      // No .bin member can pass the XML-only package check below.
-      if (
-        local === 'Default' &&
-        attributes.Extension?.value === 'bin' &&
-        field === 'contenttype' &&
-        v === 'application/vnd.ms-excel.sheet.binary.macroEnabled.main'
       )
-        continue
-      if (field === 'contenttype' || field === 'type')
+    ) {
+      requireValid(
+        false,
+        `Workbook contains unsafe or active content (<${local}> in ${name}). Remove formulas, embedded objects, or links and save a values-only copy.`,
+      )
+    }
+
+    // Worksheet cell formulas (<f> inside <sheetData>) are strictly rejected.
+    if (isWorksheet && lower === 'f' && stack.includes('sheetdata')) {
+      const where = currentCellRef ? ` at cell ${currentCellRef}` : ''
+      requireValid(
+        false,
+        `Remove formulas before import: formula found in ${name}${where}. Copy and paste values only in Excel, then retry.`,
+      )
+    }
+
+    // <formula>, <formula1>, <formula2> are allowed ONLY inside benign <dataValidation> or <cfRule>
+    // (Excel dropdown lists & conditional formatting), and still checked for external links/functions.
+    if (/^formula[12]?$/i.test(local)) {
+      const inBenignUiRule =
+        isWorksheet && (stack.includes('datavalidation') || stack.includes('cfrule'))
+      requireValid(
+        inBenignUiRule,
+        `Remove formulas before import: <${local}> found in ${name}. Save a values-only copy and retry.`,
+      )
+      captureKind = 'ruleFormula'
+      captured = ''
+    }
+
+    // <definedName>: allow benign AutoFilter / Print Area / plain A1 range names; block XLM macros & formula functions.
+    if (lower === 'definedname') {
+      for (const flag of ['function', 'vbProcedure', 'xlm', 'publishToServer']) {
+        const val = attributes[flag]?.value?.trim().toLowerCase()
         requireValid(
-          !/macroenabled|macrosheet|vbaproject|activex|oleobject|externalLink|hyperlink|\/package$|connections|attachedTemplate/i.test(
+          !val || val === '0' || val === 'false',
+          `Workbook contains active macro definition (<definedName> in ${name}). Remove macros and retry.`,
+        )
+      }
+      captureKind = 'definedName'
+      captured = ''
+    }
+
+    // Relationships & Content Types validation
+    if (isRels && lower === 'relationship') {
+      const relType = (attributes.Type?.value ?? '').trim()
+      const relTarget = (attributes.Target?.value ?? '').trim()
+      const targetMode = (attributes.TargetMode?.value ?? 'Internal').trim().toLowerCase()
+
+      requireValid(
+        !/macroenabled|macrosheet|vbaproject|activex|oleobject|externalLink|\/package$|connections|attachedTemplate|control/i.test(
+          relType,
+        ),
+        `Workbook contains unsafe active or external relationship (${relType}) in ${name}. Remove macros, embedded objects, or external links and retry.`,
+      )
+
+      if (targetMode !== 'internal') {
+        // Allow ONLY benign http(s)/mailto cell hyperlinks inside worksheet rels (stripped on import; never executed).
+        const benignCellHyperlink =
+          isWorksheetRels &&
+          relType === HYPERLINK_REL &&
+          /^(?:https?:\/\/|mailto:)/i.test(relTarget) &&
+          !hasControlChar(relTarget)
+        requireValid(
+          benignCellHyperlink,
+          `Workbook contains an unsafe external link or relationship in ${name}. Remove external links and save a values-only copy.`,
+        )
+      } else {
+        requireValid(
+          !/^(?:[a-z][a-z0-9+.-]*:|\/\/)|\\/i.test(relTarget.replace(/\s/g, '')),
+          `Workbook contains an unsafe relationship target in ${name}. Remove links and retry.`,
+        )
+      }
+    } else if (isContentTypes) {
+      for (const attr of Object.values(attributes)) {
+        const field = attr.local.toLowerCase()
+        const v = attr.value.trim()
+        if (field !== 'contenttype') continue
+        // SheetJS writes an unused default for .bin even in plain XLSX; printerSettings is harmless and stripped.
+        if (
+          local === 'Default' &&
+          attributes.Extension?.value === 'bin' &&
+          v === 'application/vnd.ms-excel.sheet.binary.macroEnabled.main'
+        )
+          continue
+        if (v === 'application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings') continue
+        requireValid(
+          !/macroenabled|macrosheet|vbaproject|activex|oleobject|externalLink|\/package$|connections|attachedTemplate/i.test(
             v,
           ),
-          unsafe,
+          `Workbook declares unsafe active macros, embedded objects, or external connections (${v}) in [Content_Types].xml. Save a standard macro-free .xlsx copy and retry.`,
         )
-      if (field === 'target')
-        requireValid(!/^(?:[a-z][a-z0-9+.-]*:|\/\/)|[\\%]/i.test(v.replace(/\s/g, '')), unsafe)
+      }
+    } else {
+      for (const attr of Object.values(attributes)) {
+        const field = attr.local.toLowerCase()
+        const v = attr.value.trim()
+        if (field === 'targetmode') {
+          requireValid(
+            v.toLowerCase() === 'internal',
+            `Workbook contains an unsafe external target in ${name}. Remove external links and retry.`,
+          )
+        }
+        if (field === 'contenttype' || field === 'type') {
+          requireValid(
+            !/macroenabled|macrosheet|vbaproject|activex|oleobject|externalLink|\/package$|connections|attachedTemplate/i.test(
+              v,
+            ),
+            `Workbook contains unsafe active content (${v}) in ${name}. Remove formulas, macros, or embedded objects and retry.`,
+          )
+        }
+      }
     }
+
+    stack.push(lower)
   })
+
+  parser.on('text', (chunk) => {
+    if (captureKind) captured += chunk
+  })
+
+  parser.on('closetag', (tag) => {
+    const lower = tag.local.toLowerCase()
+    if (captureKind === 'definedName' && lower === 'definedname') {
+      const expr = captured.trim()
+      if (expr) {
+        requireValid(
+          !DANGEROUS_FORMULA_EXPR.test(expr) && !/[|()]/.test(expr),
+          `Workbook contains a formula or external link in a defined name (${name}). Save a values-only copy and retry.`,
+        )
+      }
+      captureKind = ''
+      captured = ''
+    } else if (captureKind === 'ruleFormula' && /^formula[12]?$/i.test(tag.local)) {
+      const expr = captured.trim()
+      if (expr) {
+        requireValid(
+          !DANGEROUS_FORMULA_EXPR.test(expr),
+          `Workbook contains an external or unsafe formula inside a sheet rule (${name}). Save a values-only copy and retry.`,
+        )
+      }
+      captureKind = ''
+      captured = ''
+    }
+    if (isWorksheet && lower === 'c') currentCellRef = ''
+    stack.pop()
+  })
+
   try {
     parser.write(text).close()
-  } catch {
-    requireValid(false, unsafe)
+  } catch (err) {
+    if (err instanceof FormatError) throw err
+    requireValid(
+      false,
+      `Unsafe or malformed XML found in ${name}. Save a fresh values-only copy from Excel and retry.`,
+    )
   }
+
   if (encoding === 'utf-8') return value
   return new TextEncoder().encode(text.replace(/^<\?xml\s.*?\?>/s, ''))
 }
 
 export function checkedZip(bytes: Uint8Array) {
   const files = unpack(bytes)
-  requireValid(files['xl/workbook.xml'] && files['[Content_Types].xml'] && files['_rels/.rels'], invalid)
+  requireValid(
+    files['xl/workbook.xml'] && files['[Content_Types].xml'] && files['_rels/.rels'],
+    'Workbook is missing required Excel XML structure. Save a fresh .xlsx file and retry.',
+  )
+
+  const safeFiles: Record<string, Uint8Array> = Object.create(null)
   let total = 0
+
   for (const [name, value] of Object.entries(files)) {
     if (name.endsWith('/') && !value.length) continue
     requireValid(
-      /\.(xml|rels)$/i.test(name) && !/vba|externalLinks|embeddings|macrosheets|activeX/i.test(name),
-      unsafe,
+      !MACRO_PATH.test(name),
+      `Workbook contains macros or VBA code (${name}). Save a macro-free .xlsx file and retry.`,
     )
-    files[name] = inspect(value)
-    total += files[name].length
-    requireValid(total <= budget, tooLarge)
+    requireValid(
+      !EMBEDDED_PATH.test(name),
+      `Workbook contains unsafe embedded objects or ActiveX controls (${name}). Remove embedded objects and retry.`,
+    )
+    requireValid(
+      !EXTERNAL_PATH.test(name),
+      `Workbook contains unsafe external links or data connections (${name}). Break external links and save a values-only copy.`,
+    )
+
+    const isXml = /\.(xml|rels)$/i.test(name)
+    if (isXml) {
+      const normalized = inspectXml(name, value)
+      safeFiles[name] = normalized
+      total += normalized.length
+      requireValid(total <= budget, tooLarge)
+    } else if (BENIGN_NON_XML_PART.test(name)) {
+      // Verified for ZIP bounds & CRC during unpack; stripped so binary media/printer settings never reach SheetJS.
+      continue
+    } else {
+      requireValid(
+        false,
+        `Workbook contains an unsafe or unsupported file (${name}). Remove formulas, macros, embedded objects, or links and retry.`,
+      )
+    }
   }
-  return zipSync(files, { level: 0 })
+  return zipSync(safeFiles, { level: 0 })
 }
 
 // SheetJS normalizes decoded CRLF to LF. Read the original text runs when
@@ -191,8 +413,8 @@ export function checkedZip(bytes: Uint8Array) {
 export function exactString(cell: { r?: string; v?: unknown }) {
   if (!cell.r || !/_x000d_|&#(?:13|x0*d);/i.test(cell.r)) return cell.v
   const parser = new SaxesParser({ fragment: true })
-  let text = '',
-    inText = false
+  let text = ''
+  let inText = false
   parser.on('opentag', (tag) => {
     inText = /(^|:)t$/.test(tag.name)
   })

@@ -106,7 +106,9 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   const targetInput = dlg.getByRole('textbox', { name: /^Target ·/ })
   const categorySelect = dlg.getByRole('combobox', { name: 'Category', exact: true })
   const posSelect = dlg.getByRole('combobox', { name: 'Part of Speech', exact: true })
-  const provenanceBox = dlg.getByRole('checkbox', { name: "From customer's glossary" })
+  const provenanceGroup = dlg.getByRole('radiogroup', { name: 'Glossary type' })
+  const userGlossaryRadio = dlg.getByRole('radio', { name: 'User Glossary', exact: true })
+  const customerGlossaryRadio = dlg.getByRole('radio', { name: 'Customer Glossary', exact: true })
   const examplesSection = dlg.getByRole('region', { name: 'Example sentences' })
   const notesInput = dlg.getByRole('textbox', { name: 'Notes', exact: true })
 
@@ -116,7 +118,8 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   await expect(productSelect.locator('option')).toHaveText(['All', 'Studio'])
   await expect(categorySelect.locator('option:checked')).toHaveText('General')
   await expect(posSelect).toHaveValue('')
-  await expect(provenanceBox).not.toBeChecked()
+  await expect(userGlossaryRadio).toBeChecked()
+  await expect(customerGlossaryRadio).not.toBeChecked()
   await expect(button(dlg, 'Add term')).toBeDisabled()
 
   // Verify exact 6-row vertical & horizontal geometry on desktop
@@ -128,7 +131,7 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
       targetInput,
       categorySelect,
       posSelect,
-      provenanceBox,
+      provenanceGroup,
       examplesSection,
       notesInput,
     ].map((loc) => loc.boundingBox()),
@@ -153,8 +156,8 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   await categorySelect.selectOption(catUi)
   await expect(button(dlg, 'Add term')).toBeDisabled()
   await posSelect.selectOption('verb')
-  await provenanceBox.check()
-  await expect(dlg).toContainText('Classified as Customer glossary.')
+  await customerGlossaryRadio.check({ force: true })
+  await expect(dlg).toContainText('Classified as Customer Glossary.')
 
   // Add examples (bilingual + target-only), verify zero-silent-discard protection, and 4-example cap
   await button(dlg, 'Add example').click()
@@ -201,7 +204,7 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   await expect(targetInput).toHaveValue('Kaydet')
   await expect(categorySelect).toHaveValue(catUi)
   await expect(posSelect).toHaveValue('verb')
-  await expect(provenanceBox).toBeChecked()
+  await expect(customerGlossaryRadio).toBeChecked()
   await expect(ex1Source).toHaveValue('Save your changes before closing.')
   await expect(notesInput).toHaveValue('Authoritative customer UI label. Do not substitute with "Sakla".')
   await accountSelect.selectOption(acctAlpha)
@@ -310,8 +313,8 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
 
   // Verify expanded accordion content & privacy (zero UUIDs, zero emails)
   const tbodyText = await page.locator('tbody').innerText()
-  expect(tbodyText).toContain('Customer glossary')
-  expect(tbodyText).toContain('User contribution')
+  expect(tbodyText).toContain('Customer Glossary')
+  expect(tbodyText).toContain('User Glossary')
   expect(tbodyText).toContain('Added by Team member')
   expect(tbodyText).toContain('Not recorded (legacy V1 entry)')
   expect(tbodyText).toContain('Unclassified (legacy V1 entry)')
@@ -358,7 +361,9 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   )
   await expect(posSelect).toHaveValue('')
   await expect(dlg).toContainText('Legacy V1 entry has no Part of Speech.')
-  await expect(dlg).toContainText('Legacy V1 entry (provenance not recorded).')
+  await expect(dlg).toContainText('Not recorded (legacy V1 entry).')
+  await expect(userGlossaryRadio).not.toBeChecked()
+  await expect(customerGlossaryRadio).not.toBeChecked()
   await expect(button(dlg, 'Save changes')).toBeDisabled()
   await snap(page, browserName, '08-edit-term-legacy-light')
 
@@ -385,7 +390,7 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   await expect(dlg.getByRole('textbox', { name: 'Account', exact: true })).toHaveValue(
     'Acme Localization',
   )
-  await expect(provenanceBox).toBeChecked()
+  await expect(customerGlossaryRadio).toBeChecked()
   await expect(dlg.getByLabel('Example 1 source · en-US')).toHaveValue(
     'Save your changes before closing.',
   )

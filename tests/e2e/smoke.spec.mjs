@@ -31,7 +31,7 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
     expect(overflow, name + ' horizontal overflow').toBe(false)
     if (['desktop', 'tablet', 'mobile'].includes(name)) {
       const pickers = page.locator('.selectbox')
-      await expect(pickers).toHaveCount(2)
+      await expect(pickers).toHaveCount(3)
       const aligned = await pickers.evaluateAll((boxes) =>
         boxes.every((box) => {
           const icon = box.querySelector('svg').getBoundingClientRect()

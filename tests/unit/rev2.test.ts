@@ -4,7 +4,8 @@ import { documentData, grid } from '../../src/formats/common'
 import { parseWorkbook, workbook } from '../../src/formats/excel'
 import { xml } from '../../src/formats/xml'
 import { validField, assess } from '../../src/domain/glossary'
-import { mapping, preview, review } from '../../src/domain/preview'
+import { FIELD_INDEX, mapping, preview, review } from '../../src/domain/preview'
+import { DEFAULT_CATEGORY_ID } from '../../src/domain/model'
 import { forged, unsafeWorkbooks } from '../workbook-fixtures'
 
 const scope = { accountId: 'a', productId: null, sourceLocale: 'en-US', targetLocale: 'tr-TR' }
@@ -40,12 +41,12 @@ test('actual expansion, declared expansion, archive structure, CRC, duplicates a
   expect(() => parseWorkbook(forged(bytes), false)).toThrow(/exceeds declared/)
   const files = unzipSync(bytes)
   const extra = (name: string) => zipSync({ ...files, [name]: strToU8('x') })
-  const huge = zipSync({ ...files, 'xl/pad.xml': new Uint8Array(16 * 1024 * 1024) })
+  const huge = zipSync({ ...files, 'xl/pad.xml': new Uint8Array(48 * 1024 * 1024) })
   const many = zipSync({
     ...files,
     ...Object.fromEntries(Array.from({ length: 201 }, (_, i) => [i + '.xml', strToU8('<x/>')])),
   })
-  for (const file of [huge, many]) expect(() => parseWorkbook(file, false)).toThrow(/16 MiB/)
+  for (const file of [huge, many]) expect(() => parseWorkbook(file, false)).toThrow(/48 MiB/)
   for (const file of [
     bytes.slice(0, -2),
     extra('../bad.xml'),
@@ -72,8 +73,18 @@ test('only mapped values are validated and stored using Unicode code points', ()
     const map = mapping(input)
     const [ok] = preview(input, map, data, scope)
     expect(ok.error).toEqual('')
-    expect(ok.term).toEqual({ ...scope, id: 'new-0', source: 'Source', target: good, notes: '' })
-    map[3] = 2
+    expect(ok.term).toEqual({
+      ...scope,
+      id: 'new-0',
+      source: 'Source',
+      target: good,
+      categoryId: DEFAULT_CATEGORY_ID,
+      partOfSpeech: null,
+      provenance: null,
+      examples: [],
+      notes: '',
+    })
+    map[FIELD_INDEX.notes] = 2
     expect(preview(input, map, data, scope)[0].error).toMatch(/Unsupported/)
   }
 })

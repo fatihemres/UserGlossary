@@ -1,0 +1,315 @@
+import { describe, expect, it } from 'vitest'
+import {
+  planCustomerMerge,
+  type AmbiguousResolution,
+} from '../../src/domain/customerMerge'
+import {
+  planMergeBatches,
+  reconcileRemainingMergeItems,
+  resolveMergeItemCategories,
+} from '../../src/domain/importBatch'
+import {
+  availableLanguagePairs,
+  DEFAULT_CATEGORY_ID,
+  RECOMMENDED_LANGUAGE_PAIRS,
+  type Entry,
+  type Snapshot,
+} from '../../src/domain/model'
+import { mapping, preview } from '../../src/domain/preview'
+import { parseDelimited } from '../../src/formats/text'
+import type { Scope } from '../../src/domain/glossary'
+
+const acctId = '11111111-1111-4111-8111-111111111111'
+const studioId = '22222222-2222-4222-8222-222222222222'
+const mobileId = '22222222-2222-4222-8222-222222222223'
+const catUiId = '33333333-3333-4333-8333-333333333333'
+const catArchivedId = '33333333-3333-4333-8333-333333333339'
+
+const scope: Scope = {
+  accountId: acctId,
+  productId: null,
+  sourceLocale: 'en-US',
+  targetLocale: 'tr-TR',
+}
+
+const existingEntries: Entry[] = [
+  {
+    ...scope,
+    id: 'e-cust-save-v',
+    revision: 2,
+    productId: studioId,
+    categoryId: catUiId,
+    source: 'Save',
+    target: 'Kaydet',
+    partOfSpeech: 'verb',
+    provenance: 'customer_glossary',
+    examples: [{ mode: 'bilingual', source: 'Save file.', target: 'Dosyayı kaydet.' }],
+    notes: 'Primary CTA verb',
+    createdBy: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    createdAt: '2026-12-20T10:00:00Z',
+  },
+  {
+    ...scope,
+    id: 'e-cust-save-n',
+    revision: 1,
+    productId: studioId,
+    categoryId: DEFAULT_CATEGORY_ID,
+    source: 'Save',
+    target: 'Kayıt',
+    partOfSpeech: 'noun',
+    provenance: 'customer_glossary',
+    examples: [],
+    notes: 'Noun homograph',
+  },
+  {
+    ...scope,
+    id: 'e-cust-single',
+    revision: 3,
+    productId: null,
+    categoryId: catUiId,
+    source: 'Billing cycle',
+    target: 'Fatura dönemi',
+    partOfSpeech: 'noun',
+    provenance: 'customer_glossary',
+    examples: [{ mode: 'target_only', target: 'Mevcut fatura dönemi sonunda.' }],
+    notes: 'Existing guidance to preserve',
+  },
+  {
+    ...scope,
+    id: 'e-cust-unchanged',
+    revision: 1,
+    productId: null,
+    categoryId: DEFAULT_CATEGORY_ID,
+    source: 'API',
+    target: 'API',
+    partOfSpeech: 'abbreviation',
+    provenance: 'customer_glossary',
+    examples: [],
+    notes: 'Do not translate',
+  },
+  {
+    ...scope,
+    id: 'e-user-deploy',
+    revision: 1,
+    productId: studioId,
+    categoryId: catUiId,
+    source: 'Deploy',
+    target: 'Dağıt',
+    partOfSpeech: 'verb',
+    provenance: 'user_contribution',
+    examples: [],
+    notes: 'User glossary term',
+  },
+  {
+    ...scope,
+    id: 'e-cust-ctx-1',
+    revision: 1,
+    productId: null,
+    categoryId: DEFAULT_CATEGORY_ID,
+    source: 'Call',
+    target: 'Arama',
+    partOfSpeech: 'noun',
+    provenance: 'customer_glossary',
+    examples: [],
+    notes: '',
+  },
+  {
+    ...scope,
+    id: 'e-cust-ctx-2',
+    revision: 1,
+    productId: null,
+    categoryId: DEFAULT_CATEGORY_ID,
+    source: 'Call',
+    target: 'Çağrı',
+    partOfSpeech: 'noun',
+    provenance: 'customer_glossary',
+    examples: [],
+    notes: 'Support center',
+  },
+]
+
+const snapshot: Snapshot = {
+  accountId: acctId,
+  accounts: [{ id: acctId, name: 'Acme', notes: '', revision: 1 }],
+  products: [
+    { id: studioId, name: 'Studio', notes: '', revision: 1 },
+    { id: mobileId, name: 'Mobile', notes: '', revision: 1 },
+  ],
+  categories: [
+    { id: DEFAULT_CATEGORY_ID, name: 'General', notes: '', isDefault: true, revision: 1 },
+    { id: catUiId, name: 'UI & Navigation', notes: '', isDefault: false, revision: 1 },
+  ],
+  archivedCategories: [{ id: catArchivedId, name: 'Legacy Hardware' }],
+  languagePairs: [
+    { accountId: acctId, productId: null, sourceLocale: 'en-US', targetLocale: 'tr-TR' },
+    { accountId: acctId, productId: studioId, sourceLocale: 'en-US', targetLocale: 'de-DE' },
+    { accountId: acctId, productId: studioId, sourceLocale: 'en-US', targetLocale: 'el-GR' },
+    { accountId: acctId, productId: mobileId, sourceLocale: 'en-US', targetLocale: 'ar-SA' },
+  ],
+  entries: existingEntries,
+  revision: 20,
+  changedAt: '2026-12-23T09:00:00Z',
+}
+
+describe('M2.3 Customer Glossary Merge, Automatic Categories & Language Pair Hierarchy', () => {
+  it('updates unambiguous customer entries while preserving omitted metadata, leaves unchanged untouched, and blocks User Glossary overwrites', () => {
+    const raw =
+      'Source\tTarget\tProduct\tCategory\tPart of Speech\tNotes\n' +
+      // 1. Partial metadata update: omits Category/POS/Notes/Examples -> preserves existing UI & Navigation, noun, example, notes!
+      'Billing cycle\tFaturalama dönemi\tAll\t\t\t\n' +
+      // 2. Identical existing customer entry -> Unchanged (zero write)
+      'API\tAPI\tAll\tGeneral\tAbbreviation\tDo not translate\n' +
+      // 3. New customer entry with new category (normalized duplicate at row 4)
+      'Zero trust\tSıfır güven\tStudio\tCloud Security\tNoun\tNew term\n' +
+      'Audit trail\tDenetim izi\tStudio\t  cloud security \tNoun\tShares new category\n' +
+      // 4. Existing normalized active category reused (not proposed as new)
+      'Sidebar\tKenar çubuğu\tStudio\t  ui & navigation \tNoun\tReuses active category\n' +
+      // 5. Archived category -> Invalid (never silently reactivated)
+      'Modem\tModem\tAll\tlegacy hardware\tNoun\tArchived cat\n' +
+      // 6. Invalid missing target with bogus category -> Invalid AND category NOT proposed
+      'BrokenTerm\t\tAll\tGhostCategory\tNoun\tMissing target\n' +
+      // 7. Exact match against User Glossary entry -> Invalid (never overwrites User Glossary!)
+      'Deploy\tDağıt\tStudio\tUI & Navigation\tVerb\tUser glossary term\n' +
+      // 8. Homograph Save without POS -> Ambiguous (Conflict, never blind match by source alone!)
+      'Save\tKaydetmek\tStudio\t\t\t\n' +
+      // 9. Multiple contextual alternatives Call without matching note -> Ambiguous
+      'Call\tTelefon görüşmesi\tAll\t\tNoun\t'
+
+    const grid = parseDelimited(raw, '\t', true, 'txt')
+    const map = mapping(grid, scope)
+    const cands = preview(grid, map, snapshot, scope, {
+      allowNewCategories: true,
+      defaultProvenance: 'customer_glossary',
+      preserveFileProvenance: false,
+    })
+    const plan = planCustomerMerge(cands, snapshot)
+
+    expect(plan.counts).toMatchObject({
+      added: 3, // Zero trust, Audit trail, Sidebar
+      updated: 1, // Billing cycle
+      unchanged: 1, // API
+      ambiguous: 2, // Save (no POS), Call (multi-context)
+      invalid: 3, // Archived cat, Missing target, User Glossary Deploy
+    })
+    expect(plan.hasUnresolvedAmbiguous).toBe(true)
+
+    // Billing cycle preserves existing categoryId, partOfSpeech, examples, and notes!
+    const billingRow = plan.rows[0]
+    expect(billingRow.status).toBe('updated')
+    expect(billingRow.term.categoryId).toBe(catUiId)
+    expect(billingRow.term.partOfSpeech).toBe('noun')
+    expect(billingRow.term.examples).toEqual(existingEntries[2].examples)
+    expect(billingRow.term.notes).toBe('Existing guidance to preserve')
+    expect(billingRow.changes).toEqual([
+      { field: 'Target', before: 'Fatura dönemi', after: 'Faturalama dönemi' },
+    ])
+
+    // Unchanged API produces zero diff and is excluded from commitItems
+    expect(plan.rows[1].status).toBe('unchanged')
+    expect(plan.commitItems.some((i) => i.term.source === 'API')).toBe(false)
+
+    // Proposed categories: ONLY "Cloud Security" (count 2); NOT "UI & Navigation", NOT "Legacy Hardware", NOT "GhostCategory"!
+    expect(plan.proposedCategories).toEqual([
+      { key: 'cloud security', name: 'Cloud Security', count: 2 },
+    ])
+
+    // Archived category row explicitly rejected
+    expect(plan.rows[5].status).toBe('invalid')
+    expect(plan.rows[5].error).toContain('archived')
+    // User Glossary protection
+    expect(plan.rows[7].status).toBe('invalid')
+    expect(plan.rows[7].error).toContain('User Glossary')
+    // Ambiguous matches expose ONLY Customer Glossary candidates
+    expect(plan.rows[8].status).toBe('ambiguous')
+    expect(plan.rows[8].ambiguousCandidates?.map((e) => e.id)).toEqual([
+      'e-cust-save-v',
+      'e-cust-save-n',
+    ])
+
+    // Explicit resolution: resolve Save -> update Verb, Call -> skip
+    const resolutions: Record<number, AmbiguousResolution> = {
+      8: { action: 'update', entryId: 'e-cust-save-v' },
+      9: { action: 'skip' },
+    }
+    const resolved = planCustomerMerge(cands, snapshot, resolutions)
+    expect(resolved.hasUnresolvedAmbiguous).toBe(false)
+    expect(resolved.counts.updated).toBe(2)
+    expect(resolved.counts.skipped).toBe(1)
+    expect(resolved.rows[8].status).toBe('updated')
+    expect(resolved.rows[8].term.partOfSpeech).toBe('verb')
+    expect(resolved.rows[8].term.examples).toEqual(existingEntries[0].examples)
+    expect(resolved.rows[8].changes).toEqual([
+      { field: 'Target', before: 'Kaydet', after: 'Kaydetmek' },
+    ])
+
+    // Batch ordering places updates before creates & resolves pending category UUIDs cleanly
+    const resolvedItems = resolveMergeItemCategories(
+      resolved.commitItems,
+      new Map([['cloud security', '44444444-4444-4444-8444-444444444444']]),
+    )
+    const batches = planMergeBatches(resolvedItems)
+    expect(batches).toHaveLength(1)
+    expect(batches[0].slice(0, 2).every((x) => x.mergeAction === 'update')).toBe(true)
+    expect(batches[0].slice(2).every((x) => x.mergeAction === 'create')).toBe(true)
+    // Partial update payload omits unprovided metadata keys so server preserves them defensively too
+    expect(batches[0][0]).not.toHaveProperty('notes')
+    expect(batches[0][0]).not.toHaveProperty('examples')
+    expect(batches[0][0]).not.toHaveProperty('categoryId')
+  })
+
+  it('reconciles interrupted customer merge without duplicate terms or repeated updates', () => {
+    const raw =
+      'Source\tTarget\tProduct\tPart of Speech\tNotes\n' +
+      'Billing cycle\tFaturalama dönemi\tAll\tNoun\tExisting guidance to preserve\n' +
+      'NewTerm\tYeni terim\tAll\tNoun\tFresh'
+    const grid = parseDelimited(raw, '\t', true, 'txt')
+    const cands = preview(grid, mapping(grid, scope), snapshot, scope, {
+      allowNewCategories: true,
+      defaultProvenance: 'customer_glossary',
+      preserveFileProvenance: false,
+    })
+    const plan = planCustomerMerge(cands, snapshot)
+    expect(plan.commitItems).toHaveLength(2)
+
+    // Simulate that the update already succeeded on server before network dropped, while create is still pending
+    const postUpdateSnapshot: Snapshot = {
+      ...snapshot,
+      revision: 21,
+      entries: snapshot.entries.map((e) =>
+        e.id === 'e-cust-single' ? { ...e, target: 'Faturalama dönemi', revision: 4 } : e,
+      ),
+    }
+    const reconciled = reconcileRemainingMergeItems(plan.commitItems, postUpdateSnapshot)
+    expect(reconciled.alreadySaved).toHaveLength(1)
+    expect(reconciled.remaining).toHaveLength(1)
+    expect(reconciled.remaining[0].mergeAction).toBe('create')
+    expect(reconciled.invalidCount).toBe(0)
+  })
+
+  it('computes Account > Product > Language pair hierarchy independently with All inheritance', () => {
+    expect(RECOMMENDED_LANGUAGE_PAIRS.map((p) => `${p.sourceLocale}->${p.targetLocale}`)).toEqual(
+      expect.arrayContaining(['en-US->tr-TR', 'en-US->ar-SA', 'en-US->el-GR', 'en-US->de-DE']),
+    )
+
+    // All products view shows every pair registered anywhere in the account
+    const allPairs = availableLanguagePairs(snapshot.languagePairs, acctId, null)
+    expect(allPairs.map((p) => p.key)).toEqual([
+      'en-US->ar-SA',
+      'en-US->de-DE',
+      'en-US->el-GR',
+      'en-US->tr-TR',
+    ])
+
+    // Studio product shows Studio's own pairs (de-DE, el-GR) + inherited All pair (tr-TR), NOT Mobile's ar-SA!
+    const studioPairs = availableLanguagePairs(snapshot.languagePairs, acctId, studioId)
+    expect(studioPairs.map((p) => [p.key, p.hasProductSpecific, p.hasAccountWide])).toEqual([
+      ['en-US->de-DE', true, false],
+      ['en-US->el-GR', true, false],
+      ['en-US->tr-TR', false, true],
+    ])
+
+    // Mobile product shows Mobile's own pair (ar-SA) + inherited All pair (tr-TR), NOT Studio's pairs!
+    const mobilePairs = availableLanguagePairs(snapshot.languagePairs, acctId, mobileId)
+    expect(mobilePairs.map((p) => p.key)).toEqual(['en-US->ar-SA', 'en-US->tr-TR'])
+  })
+})

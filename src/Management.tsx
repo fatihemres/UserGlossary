@@ -1,12 +1,49 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { Dialog } from './Editor'
-import { batch, records, explain, write } from './api'
+import { ProvenanceControl } from './ProvenanceControl'
+import { batch, read, records, explain, write } from './api'
 import { parseFile } from './formats'
-import { headers, maxBytes, type Grid } from './formats/common'
+import { headers, maxBatchRows, maxBytes, maxRows, type Grid } from './formats/common'
 import { parseDelimited } from './formats/text'
-import { mapping, preview, review } from './domain/preview'
-import type { Scope } from './domain/glossary'
-import { contributorLabel, productLabel, type Entry, type Snapshot } from './domain/model'
+import {
+  collectProposedCategories,
+  FIELD_INDEX,
+  foldCategory,
+  mapping,
+  PENDING_CATEGORY_PREFIX,
+  preview,
+  review,
+  type ProposedCategory,
+} from './domain/preview'
+import {
+  planCustomerMerge,
+  type AmbiguousResolution,
+  type CustomerMergeItem,
+} from './domain/customerMerge'
+import {
+  buildRejectedRowsCsv,
+  planImportBatches,
+  planMergeBatches,
+  reconcileRemainingMergeItems,
+  reconcileRemainingTerms,
+  resolveMergeItemCategories,
+  resolveTermCategories,
+  revalidateValidEntries,
+  runChunkedImport,
+  runChunkedMerge,
+  type ImportBatchProgress,
+} from './domain/importBatch'
+import { UI_LABELS } from './domain/labels'
+import { downloadExportFile } from './platform/files'
+import type { Provenance, Scope, Term } from './domain/glossary'
+import {
+  categoryName,
+  contributorLabel,
+  partOfSpeechMeta,
+  productLabel,
+  type Entry,
+  type Snapshot,
+} from './domain/model'
 
 export type Mode = 'import' | 'archive' | 'move' | 'trash' | 'history'
 type Props = {
@@ -16,6 +53,9 @@ type Props = {
   data: Snapshot
   entries: Entry[]
   online: boolean
+  /** Future M2.4 RBAC hook: Translators must not gain Customer Glossary write access. */
+  canWriteCustomerGlossary?: boolean
+  setImportActive?: (active: boolean) => void
   close: () => void
   refresh: () => void
 }
@@ -28,11 +68,61 @@ const titles = {
   history: 'Term history',
 }
 
-export function Management({ mode, userId, scope, data, entries, online, close, refresh }: Props) {
+const PRIMARY_MAPPING_INDICES = [
+  FIELD_INDEX.source,
+  FIELD_INDEX.target,
+  FIELD_INDEX.product,
+  FIELD_INDEX.category,
+  FIELD_INDEX.partOfSpeech,
+  FIELD_INDEX.provenance,
+  FIELD_INDEX.notes,
+]
+const SECONDARY_MAPPING_INDICES = [
+  FIELD_INDEX.ex1Source,
+  FIELD_INDEX.ex1Target,
+  FIELD_INDEX.ex2Source,
+  FIELD_INDEX.ex2Target,
+  FIELD_INDEX.ex3Source,
+  FIELD_INDEX.ex3Target,
+  FIELD_INDEX.ex4Source,
+  FIELD_INDEX.ex4Target,
+  FIELD_INDEX.account,
+  FIELD_INDEX.sourceLocale,
+  FIELD_INDEX.targetLocale,
+]
+const PREVIEW_PAGE_SIZE = 100
+
+type PreviewFilter =
+  | 'all'
+  | 'valid'
+  | 'errors'
+  | 'warnings'
+  | 'added'
+  | 'updated'
+  | 'unchanged'
+  | 'conflicts'
+
+export function Management({
+  mode,
+  userId,
+  scope,
+  data,
+  entries,
+  online,
+  canWriteCustomerGlossary = true,
+  setImportActive,
+  close,
+  refresh,
+}: Props) {
   const [grid, setGrid] = useState<Grid>()
   const [map, setMap] = useState<number[]>([])
   const [paste, setPaste] = useState('')
   const [header, setHeader] = useState(false)
+  const [glossaryType, setGlossaryType] = useState<Provenance>('user_contribution')
+  const [customerMode, setCustomerMode] = useState<'merge' | 'add_only'>('merge')
+  const [preserveFileProvenance, setPreserveFileProvenance] = useState(true)
+  const [approveNewCategories, setApproveNewCategories] = useState(false)
+  const [resolutions, setResolutions] = useState<Record<number, AmbiguousResolution>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [dest, setDest] = useState('')
@@ -41,8 +131,30 @@ export function Management({ mode, userId, scope, data, entries, online, close, 
   const [list, setList] = useState<RecordRow[]>()
   const [restore, setRestore] = useState<RecordRow>()
   const [accepted, setAccepted] = useState(false)
+  const [excludeInvalid, setExcludeInvalid] = useState(false)
+  const [excludedCountAtCommit, setExcludedCountAtCommit] = useState(0)
+  const [previewFilter, setPreviewFilter] = useState<PreviewFilter>('all')
+  const [previewLimit, setPreviewLimit] = useState(PREVIEW_PAGE_SIZE)
+  const [progress, setProgress] = useState<ImportBatchProgress | null>(null)
+  const [cancelling, setCancelling] = useState(false)
+  const [partialSnapshot, setPartialSnapshot] = useState<Snapshot | null>(null)
+  const [resumeNote, setResumeNote] = useState('')
+  const [resumeNeedsReview, setResumeNeedsReview] = useState(false)
+  const cancelRequested = useRef(false)
+  const pendingImportTerms = useRef<Term[]>([])
+  const pendingMergeItems = useRef<CustomerMergeItem[]>([])
+  const activeImportKind = useRef<'create' | 'merge_customer'>('create')
   const generation = useRef(0)
-  const account = data.accounts.find((a) => a.id === scope.accountId)!
+  const activeData = partialSnapshot ?? data
+  const account = activeData.accounts.find((a) => a.id === scope.accountId)!
+
+  useEffect(() => {
+    return () => {
+      cancelRequested.current = true
+      setImportActive?.(false)
+    }
+  }, [setImportActive])
+
   useEffect(() => {
     if (!online || (mode !== 'trash' && !history)) return
     let active = true
@@ -58,19 +170,36 @@ export function Management({ mode, userId, scope, data, entries, online, close, 
       active = false
     }
   }, [mode, scope, history, catalog, online])
+
+  function resetReviewState() {
+    setAccepted(false)
+    setExcludeInvalid(false)
+    setApproveNewCategories(false)
+    setResolutions({})
+    setError('')
+    setPreviewFilter('all')
+    setPreviewLimit(PREVIEW_PAGE_SIZE)
+  }
+
   async function parse(file?: File) {
     const current = ++generation.current
     setGrid(undefined)
-    setAccepted(false)
-    setError('')
+    resetReviewState()
+    setExcludedCountAtCommit(0)
+    setProgress(null)
+    setPartialSnapshot(null)
+    setResumeNote('')
+    setResumeNeedsReview(false)
     setBusy(true)
     try {
       if (!file && new TextEncoder().encode(paste).length > maxBytes)
-        throw new Error('Paste up to 4 MiB.')
-      const result = file ? await parseFile(file) : parseDelimited(paste, '\t', header)
+        throw new Error('Paste up to 16 MiB.')
+      const result = file ? await parseFile(file) : parseDelimited(paste, '\t', header, 'tsv')
       if (generation.current === current) {
         setGrid(result)
-        setMap(mapping(result))
+        const nextMap = mapping(result, scope)
+        setMap(nextMap)
+        setPreserveFileProvenance(nextMap[FIELD_INDEX.provenance] >= 0)
       }
     } catch (e) {
       if (generation.current === current)
@@ -79,25 +208,361 @@ export function Management({ mode, userId, scope, data, entries, online, close, 
       if (generation.current === current) setBusy(false)
     }
   }
+
+  function toggleFileHeader(nextHasHeader: boolean) {
+    if (!grid?.rawDelimited) return
+    try {
+      const { text, sep, kind } = grid.rawDelimited
+      const next = parseDelimited(text, sep, nextHasHeader, kind)
+      setGrid(next)
+      const nextMap = mapping(next, scope)
+      setMap(nextMap)
+      setPreserveFileProvenance(nextMap[FIELD_INDEX.provenance] >= 0)
+      resetReviewState()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not update heading setting.')
+    }
+  }
+
+  const isCustomerMerge =
+    mode === 'import' &&
+    Boolean(grid) &&
+    glossaryType === 'customer_glossary' &&
+    customerMode === 'merge' &&
+    canWriteCustomerGlossary
+
+  const hasMappedProvenance = Boolean(grid && (map[FIELD_INDEX.provenance] ?? -1) >= 0)
+
   const candidates = useMemo(() => {
-    if (grid) return preview(grid, map, data, scope)
+    if (grid) {
+      const isLegacyFixedV1 = Boolean(grid.fixed && (map[FIELD_INDEX.provenance] ?? -1) < 0)
+      const effectiveDefaultProv: Provenance | null =
+        glossaryType === 'customer_glossary'
+          ? 'customer_glossary'
+          : isLegacyFixedV1
+            ? null
+            : 'user_contribution'
+      return preview(grid, map, activeData, scope, {
+        allowNewCategories: true,
+        defaultProvenance: effectiveDefaultProv,
+        preserveFileProvenance:
+          !isCustomerMerge && glossaryType === 'user_contribution' && preserveFileProvenance,
+      })
+    }
     if (restore && !restore.kind) return [{ term: { ...scope, ...restore }, error: '' }]
     if (mode === 'move')
       return entries
         .filter((t) => t.productId !== (dest || null))
         .map((t) => ({ term: { ...t, productId: dest || null }, error: '' }))
     return []
-  }, [grid, map, data, scope, restore, mode, entries, dest])
-  const checks = useMemo(() => review(candidates, data, mode === 'import'), [candidates, data, mode])
-  const invalid = checks.filter((c) => c.error).length
-  const conflict = checks.some((c) => c.warning)
+  }, [
+    grid,
+    map,
+    activeData,
+    scope,
+    glossaryType,
+    isCustomerMerge,
+    preserveFileProvenance,
+    restore,
+    mode,
+    entries,
+    dest,
+  ])
+
+  const checks = useMemo(
+    () => (isCustomerMerge ? [] : review(candidates, activeData, mode === 'import')),
+    [isCustomerMerge, candidates, activeData, mode],
+  )
+  const mergePlan = useMemo(
+    () => (isCustomerMerge ? planCustomerMerge(candidates, activeData, resolutions) : null),
+    [isCustomerMerge, candidates, activeData, resolutions],
+  )
+
+  const invalid = useMemo(
+    () => (mergePlan ? mergePlan.counts.invalid : checks.filter((c) => c.error).length),
+    [mergePlan, checks],
+  )
+  const validCount = mergePlan ? mergePlan.counts.committable : checks.length - invalid
+  const warningCount = useMemo(
+    () => (mergePlan ? mergePlan.counts.conflicts : checks.filter((c) => c.warning).length),
+    [mergePlan, checks],
+  )
+
+  const revalidation = useMemo(
+    () => (mode === 'import' && !isCustomerMerge ? revalidateValidEntries(checks, activeData) : null),
+    [mode, isCustomerMerge, checks, activeData],
+  )
+  const excludingInvalid = mode === 'import' && excludeInvalid && invalid > 0 && validCount > 0
+  const effectiveInvalid = mergePlan
+    ? excludingInvalid
+      ? 0
+      : mergePlan.counts.invalid
+    : excludingInvalid
+      ? (revalidation?.remainingInvalid ?? 0)
+      : invalid
+  const effectiveConflict = mergePlan
+    ? mergePlan.hasConflicts
+    : excludingInvalid
+      ? (revalidation?.hasConflicts ?? false)
+      : warningCount > 0
+  const unresolvedAmbiguous = mergePlan ? mergePlan.hasUnresolvedAmbiguous : false
+
+  const proposedCategories: ProposedCategory[] = useMemo(() => {
+    if (mode !== 'import') return []
+    if (mergePlan) return mergePlan.proposedCategories
+    if (excludingInvalid && revalidation) return revalidation.proposedCategories
+    return collectProposedCategories(
+      checks.map((c) => ({
+        committable: !c.error,
+        categoryId: c.term.categoryId,
+        pendingCategory: c.pendingCategory,
+      })),
+    )
+  }, [mode, mergePlan, excludingInvalid, revalidation, checks])
+
   const mapped = map.filter((i) => i >= 0)
-  const badMap = grid && (map[0] < 0 || map[1] < 0 || new Set(mapped).size !== mapped.length)
-  const items = restore?.kind ? [restore] : mode === 'archive' ? entries : checks.map((c) => c.term)
+  const badMap =
+    grid &&
+    (map[FIELD_INDEX.source] < 0 ||
+      map[FIELD_INDEX.target] < 0 ||
+      new Set(mapped).size !== mapped.length)
+
+  const items = useMemo(() => {
+    if (restore?.kind) return [restore]
+    if (mode === 'archive') return entries
+    if (mergePlan) return mergePlan.commitItems
+    if (excludingInvalid && revalidation) return revalidation.validTerms
+    return checks.map((c) => c.term)
+  }, [restore, mode, entries, mergePlan, excludingInvalid, revalidation, checks])
   const op = restore ? 'restore' : mode === 'import' ? 'create' : mode
-  const tooBig = items.length > 1000 || new TextEncoder().encode(JSON.stringify(items)).length > 7000000
+
+  const plannedBatchesCount = useMemo(() => {
+    if (mode !== 'import' || effectiveInvalid || unresolvedAmbiguous || badMap || items.length === 0)
+      return 0
+    if (mergePlan) return planMergeBatches(mergePlan.commitItems).length
+    return planImportBatches(items as Term[]).length
+  }, [mode, effectiveInvalid, unresolvedAmbiguous, badMap, items, mergePlan])
+
+  const totalPreviewRows = mergePlan ? mergePlan.rows.length : checks.length
+  const tooBig =
+    mode === 'import'
+      ? totalPreviewRows > maxRows
+      : items.length > 1000 || new TextEncoder().encode(JSON.stringify(items)).length > 7000000
+
+  const filteredChecks = useMemo(() => {
+    const indexed = checks.map((entry, idx) => ({ ...entry, rowNumber: idx + 1 }))
+    if (previewFilter === 'valid') return indexed.filter((c) => !c.error)
+    if (previewFilter === 'errors') return indexed.filter((c) => Boolean(c.error))
+    if (previewFilter === 'warnings') return indexed.filter((c) => Boolean(c.warning))
+    return indexed
+  }, [checks, previewFilter])
+
+  const filteredMergeRows = useMemo(() => {
+    if (!mergePlan) return []
+    if (previewFilter === 'added') return mergePlan.rows.filter((r) => r.status === 'added')
+    if (previewFilter === 'updated') return mergePlan.rows.filter((r) => r.status === 'updated')
+    if (previewFilter === 'unchanged') return mergePlan.rows.filter((r) => r.status === 'unchanged')
+    if (previewFilter === 'conflicts')
+      return mergePlan.rows.filter((r) => r.status === 'ambiguous' || Boolean(r.warning))
+    if (previewFilter === 'errors') return mergePlan.rows.filter((r) => r.status === 'invalid')
+    return mergePlan.rows
+  }, [mergePlan, previewFilter])
+
+  const hasPartialCommit =
+    progress !== null &&
+    (progress.status === 'cancelled' || progress.status === 'failed') &&
+    (progress.committedTerms > 0 || progress.skippedExisting > 0)
+
+  function downloadRejectedRows() {
+    if (!grid) return
+    const rejected = mergePlan
+      ? mergePlan.rows
+          .filter((r) => r.status === 'invalid')
+          .map((r) => ({ rawRowIndex: r.rawRowIndex, rowNumber: r.rowNumber, reason: r.error }))
+      : (revalidation?.rejected ?? [])
+    if (rejected.length === 0) return
+    const csv = buildRejectedRowsCsv(grid, rejected)
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    downloadExportFile(csv, `rejected_glossary_rows_${stamp}.csv`)
+  }
+
+  async function ensureCategories(
+    proposed: ProposedCategory[],
+    currentSnapshot: Snapshot,
+  ): Promise<{ categoryMap: Map<string, string>; nextRevision: number }> {
+    const categoryMap = new Map<string, string>()
+    for (const c of currentSnapshot.categories ?? []) {
+      categoryMap.set(foldCategory(c.name), c.id)
+    }
+    let nextRevision = currentSnapshot.revision
+    for (const item of proposed) {
+      if (categoryMap.has(item.key)) continue
+      try {
+        const id = await write('category', 'create', { name: item.name, notes: '' })
+        categoryMap.set(item.key, id)
+        nextRevision += 1
+      } catch (err) {
+        const code = (err as { code?: string })?.code
+        if (code === '23505') {
+          const fresh = await read(scope)
+          nextRevision = fresh.revision
+          for (const c of fresh.categories ?? []) {
+            categoryMap.set(foldCategory(c.name), c.id)
+          }
+          if (categoryMap.has(item.key)) continue
+        }
+        throw err
+      }
+    }
+    return { categoryMap, nextRevision }
+  }
+
+  async function executeCreateImport(
+    termsToCommit: Term[],
+    startRevision: number,
+    skippedExisting: number,
+    reviewedFlag: boolean,
+  ) {
+    activeImportKind.current = 'create'
+    setBusy(true)
+    setError('')
+    setResumeNote('')
+    setCancelling(false)
+    cancelRequested.current = false
+    setImportActive?.(true)
+
+    const result = await runChunkedImport({
+      scope,
+      startRevision,
+      reviewed: reviewedFlag,
+      terms: termsToCommit,
+      skippedExisting,
+      isCancelled: () => cancelRequested.current,
+      isOnline: () => navigator.onLine,
+      submitBatch: (ctx, chunk) => batch('create', ctx, chunk),
+      explainError: explain,
+      onProgress: (p) => setProgress(p),
+    })
+
+    setImportActive?.(false)
+    setCancelling(false)
+    if (result.status === 'completed') {
+      refresh()
+      return
+    }
+    setBusy(false)
+    if (result.lastError) setError(result.lastError)
+  }
+
+  async function executeMergeImport(
+    mergeItems: CustomerMergeItem[],
+    startRevision: number,
+    skippedExisting: number,
+    reviewedFlag: boolean,
+  ) {
+    activeImportKind.current = 'merge_customer'
+    setBusy(true)
+    setError('')
+    setResumeNote('')
+    setCancelling(false)
+    cancelRequested.current = false
+    setImportActive?.(true)
+
+    const result = await runChunkedMerge({
+      scope,
+      startRevision,
+      reviewed: reviewedFlag,
+      items: mergeItems,
+      skippedExisting,
+      isCancelled: () => cancelRequested.current,
+      isOnline: () => navigator.onLine,
+      submitBatch: (ctx, chunk) => batch('merge_customer', ctx, chunk),
+      explainError: explain,
+      onProgress: (p) => setProgress(p),
+    })
+
+    setImportActive?.(false)
+    setCancelling(false)
+    if (result.status === 'completed') {
+      refresh()
+      return
+    }
+    setBusy(false)
+    if (result.lastError) setError(result.lastError)
+  }
+
   async function submit() {
     if (!online || !navigator.onLine || busy) return
+    if (mode === 'import') {
+      if (isCustomerMerge) {
+        if (!canWriteCustomerGlossary) {
+          setError(UI_LABELS.customerPermissionNotice)
+          return
+        }
+        const finalPlan = planCustomerMerge(candidates, activeData, resolutions)
+        if (finalPlan.hasUnresolvedAmbiguous) {
+          setError('Resolve or skip all ambiguous matches before importing.')
+          return
+        }
+        if (!excludeInvalid && finalPlan.counts.invalid > 0) return
+        if (finalPlan.commitItems.length === 0) return
+        if (finalPlan.hasConflicts && !accepted) {
+          setError('Confirm review of contextual alternatives before importing.')
+          return
+        }
+        if (finalPlan.proposedCategories.length > 0 && !approveNewCategories) {
+          setError('Approve creating the proposed new categories before importing.')
+          return
+        }
+        setBusy(true)
+        setError('')
+        try {
+          const { categoryMap, nextRevision } = await ensureCategories(
+            finalPlan.proposedCategories,
+            activeData,
+          )
+          const resolvedItems = resolveMergeItemCategories(finalPlan.commitItems, categoryMap)
+          setExcludedCountAtCommit(excludeInvalid ? finalPlan.counts.invalid : 0)
+          pendingMergeItems.current = resolvedItems
+          await executeMergeImport(resolvedItems, nextRevision, 0, accepted)
+        } catch (err) {
+          setError(explain(err))
+          setBusy(false)
+        }
+        return
+      }
+
+      const finalCheck = revalidateValidEntries(checks, activeData)
+      if (!excludeInvalid && finalCheck.rejected.length > 0) return
+      if (finalCheck.remainingInvalid > 0 || finalCheck.validTerms.length === 0) {
+        setError('Remaining valid entries still contain validation errors. Review before importing.')
+        return
+      }
+      if (finalCheck.hasConflicts && !accepted) {
+        setError('Confirm review of contextual alternatives before importing.')
+        return
+      }
+      if (finalCheck.proposedCategories.length > 0 && !approveNewCategories) {
+        setError('Approve creating the proposed new categories before importing.')
+        return
+      }
+      setBusy(true)
+      setError('')
+      try {
+        const { categoryMap, nextRevision } = await ensureCategories(
+          finalCheck.proposedCategories,
+          activeData,
+        )
+        const resolvedTerms = resolveTermCategories(finalCheck.validTerms, categoryMap)
+        setExcludedCountAtCommit(excludeInvalid ? finalCheck.rejected.length : 0)
+        pendingImportTerms.current = resolvedTerms
+        await executeCreateImport(resolvedTerms, nextRevision, 0, accepted)
+      } catch (err) {
+        setError(explain(err))
+        setBusy(false)
+      }
+      return
+    }
     setBusy(true)
     setError('')
     try {
@@ -106,8 +571,8 @@ export function Management({ mode, userId, scope, data, entries, online, close, 
       else
         await batch(
           op,
-          { ...scope, destination: dest || null, revision: data.revision, reviewed: accepted },
-          op === 'create' ? items : items.map((t) => ({ id: t.id, revision: (t as Entry).revision })),
+          { ...scope, destination: dest || null, revision: activeData.revision, reviewed: accepted },
+          items.map((t) => ({ id: (t as Entry).id, revision: (t as Entry).revision })),
         )
       refresh()
     } catch (e) {
@@ -115,14 +580,183 @@ export function Management({ mode, userId, scope, data, entries, online, close, 
       setBusy(false)
     }
   }
-  const name = (id: string | null) => productLabel(data.products, id)
+
+  async function resumeImport() {
+    if (!navigator.onLine || busy) return
+    const isMergeResume = activeImportKind.current === 'merge_customer'
+    if (isMergeResume && !pendingMergeItems.current.length) return
+    if (!isMergeResume && !pendingImportTerms.current.length) return
+    setBusy(true)
+    setError('')
+    setResumeNote('')
+    try {
+      const fresh = await read(scope)
+      if (fresh.accountId !== scope.accountId) {
+        setError('Destination account is no longer available. Close and refresh the workspace.')
+        setBusy(false)
+        return
+      }
+      setPartialSnapshot(fresh)
+      if (isMergeResume) {
+        const reconciled = reconcileRemainingMergeItems(pendingMergeItems.current, fresh)
+        if (reconciled.remaining.length === 0) {
+          setResumeNote(
+            `All ${reconciled.alreadySaved.length.toLocaleString()} Customer Glossary changes are already saved. No duplicate terms or repeated updates created.`,
+          )
+          refresh()
+          return
+        }
+        if (reconciled.invalidCount > 0) {
+          setError(
+            `Found ${reconciled.invalidCount.toLocaleString()} conflict or stale record(s) after refreshing. Close to inspect the updated glossary.`,
+          )
+          setBusy(false)
+          return
+        }
+        if (reconciled.hasConflicts && !accepted) {
+          setResumeNeedsReview(true)
+          setError(
+            'New contextual alternatives appeared while paused. Confirm review below and click Resume remaining.',
+          )
+          setBusy(false)
+          return
+        }
+        setResumeNeedsReview(false)
+        if (reconciled.alreadySaved.length > 0) {
+          setResumeNote(
+            `Verified against latest glossary: ${reconciled.alreadySaved.length.toLocaleString()} already-applied change(s) skipped safely; applying ${reconciled.remaining.length.toLocaleString()} remaining.`,
+          )
+        }
+        await executeMergeImport(
+          reconciled.remaining,
+          fresh.revision,
+          reconciled.alreadySaved.length,
+          accepted || reconciled.hasConflicts,
+        )
+        return
+      }
+
+      const reconciled = reconcileRemainingTerms(pendingImportTerms.current, fresh)
+      if (reconciled.remaining.length === 0) {
+        setResumeNote(
+          `All ${reconciled.alreadySaved.length.toLocaleString()} valid terms are already saved in the glossary. No duplicates created.`,
+        )
+        refresh()
+        return
+      }
+      if (reconciled.invalidCount > 0) {
+        setError(
+          `Found ${reconciled.invalidCount.toLocaleString()} validation or conflict error(s) in the ${reconciled.remaining.length.toLocaleString()} remaining term(s) after refreshing. Close to inspect the updated glossary.`,
+        )
+        setBusy(false)
+        return
+      }
+      if (reconciled.hasConflicts && !accepted) {
+        setResumeNeedsReview(true)
+        setError(
+          'New contextual alternatives appeared in the glossary while paused. Confirm review below and click Resume remaining.',
+        )
+        setBusy(false)
+        return
+      }
+      setResumeNeedsReview(false)
+      if (reconciled.alreadySaved.length > 0) {
+        setResumeNote(
+          `Verified against latest glossary: ${reconciled.alreadySaved.length.toLocaleString()} already-saved term(s) skipped safely; importing ${reconciled.remaining.length.toLocaleString()} remaining.`,
+        )
+      }
+      await executeCreateImport(
+        reconciled.remaining,
+        fresh.revision,
+        reconciled.alreadySaved.length,
+        accepted || reconciled.hasConflicts,
+      )
+    } catch (e) {
+      setError(`Could not reconcile with latest glossary: ${explain(e)}`)
+      setBusy(false)
+    }
+  }
+
+  const name = (id: string | null) => productLabel(activeData.products, id)
+  const displayCat = (catId?: string, pendingName?: string | null) => {
+    if (catId && catId.startsWith(PENDING_CATEGORY_PREFIX) && pendingName)
+      return `${pendingName} (new)`
+    return categoryName(activeData.categories, catId)
+  }
+  const autoMap = useMemo(() => (grid ? mapping(grid, scope) : []), [grid, scope])
+  const hasSecondaryMapped = SECONDARY_MAPPING_INDICES.some((i) => (map[i] ?? -1) >= 0)
+  const isImporting = mode === 'import' && progress?.status === 'running'
+  const isPausedPartial =
+    mode === 'import' && (progress?.status === 'cancelled' || progress?.status === 'failed')
+
+  function handleClose() {
+    if (busy) return
+    if (hasPartialCommit) refresh()
+    else close()
+  }
+
+  function renderMappingField(i: number) {
+    const h = headers[i]
+    const locked =
+      grid!.fixed ||
+      busy ||
+      isPausedPartial ||
+      ((i === FIELD_INDEX.product || i >= FIELD_INDEX.account) &&
+        autoMap[i] >= 0 &&
+        grid!.columns[0] !== 'Column 1')
+    const defaultLabel =
+      i < 2
+        ? 'Required'
+        : i === FIELD_INDEX.product
+          ? name(scope.productId)
+          : i === FIELD_INDEX.category
+            ? 'General'
+            : i === FIELD_INDEX.partOfSpeech
+              ? 'Unclassified'
+              : i === FIELD_INDEX.provenance
+                ? glossaryType === 'customer_glossary'
+                  ? UI_LABELS.customerGlossary
+                  : 'Default'
+                : i >= FIELD_INDEX.account
+                  ? 'Current selection'
+                  : 'Empty'
+    return (
+      <label key={h}>
+        {h}
+        <select
+          disabled={locked}
+          value={map[i] ?? -1}
+          onChange={(e) => {
+            const nextMap = map.map((v, j) => (i === j ? Number(e.target.value) : v))
+            setMap(nextMap)
+            if (i === FIELD_INDEX.provenance) {
+              setPreserveFileProvenance(nextMap[FIELD_INDEX.provenance] >= 0)
+            }
+            resetReviewState()
+          }}
+        >
+          <option value={-1}>{defaultLabel}</option>
+          {grid!.columns.map((v, j) => (
+            <option key={j} value={j}>
+              {j + 1}. {v}
+            </option>
+          ))}
+        </select>
+      </label>
+    )
+  }
+
+  const savedTotal = progress ? progress.committedTerms + progress.skippedExisting : 0
+  const pct =
+    progress && progress.totalTerms > 0
+      ? Math.min(100, Math.round((savedTotal / progress.totalTerms) * 100))
+      : 0
+  const skippedPreviewCount =
+    (mergePlan ? mergePlan.counts.skipped : 0) + (excludingInvalid ? invalid : 0)
+  const needsCategoryApproval = proposedCategories.length > 0 && !approveNewCategories
+
   return (
-    <Dialog
-      title={history ? 'Term history' : titles[mode]}
-      close={() => {
-        if (!busy) close()
-      }}
-    >
+    <Dialog title={history ? 'Term history' : titles[mode]} close={handleClose}>
       <div className="management">
         {catalog ? (
           <p>
@@ -131,8 +765,8 @@ export function Management({ mode, userId, scope, data, entries, online, close, 
           </p>
         ) : (
           <div className="summary">
-            <strong>{account.name}</strong> ·{' '}
-            {scope.productId ? 'All + ' + name(scope.productId) : 'All products'} ·{' '}
+            <strong>{account.name}</strong> ›{' '}
+            {scope.productId ? 'All + ' + name(scope.productId) : UI_LABELS.allProducts} ›{' '}
             {scope.sourceLocale} → {scope.targetLocale}
           </div>
         )}
@@ -160,7 +794,7 @@ export function Management({ mode, userId, scope, data, entries, online, close, 
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault()
-                if (busy) return
+                if (busy || isPausedPartial) return
                 if (e.dataTransfer.files.length === 1) void parse(e.dataTransfer.files[0])
                 else {
                   setGrid(undefined)
@@ -172,7 +806,7 @@ export function Management({ mode, userId, scope, data, entries, online, close, 
                 Drop one glossary here or choose a file
                 <input
                   type="file"
-                  disabled={busy}
+                  disabled={busy || isPausedPartial}
                   accept=".md,.csv,.tsv,.txt,.json,.xlsx,.xls,.xml,.tbx"
                   onChange={(e) => {
                     if (e.target.files?.[0]) void parse(e.target.files[0])
@@ -180,79 +814,138 @@ export function Management({ mode, userId, scope, data, entries, online, close, 
                   }}
                 />
               </label>
-              <small>MD, XLSX, XLS, CSV, TSV, TXT, JSON, XML or TBX · 4 MiB · 1,000 rows</small>
+              <small>
+                MD, XLSX, XLS, CSV, TSV, TXT, JSON, XML or TBX · up to 16 MiB · up to{' '}
+                {maxRows.toLocaleString()} rows (auto-batched in chunks of up to {maxBatchRows})
+              </small>
             </div>
-            <label>
-              Paste spreadsheet rows
-              <textarea
-                rows={2}
-                disabled={busy}
-                value={paste}
-                placeholder="Source, target, optional product and notes (tab-separated)"
-                onChange={(e) => {
-                  setPaste(e.target.value)
-                  setGrid(undefined)
-                }}
-              />
-            </label>
-            <div className="bar">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={header}
-                  onChange={(e) => {
-                    setHeader(e.target.checked)
-                    setGrid(undefined)
-                  }}
-                />{' '}
-                First row has headings
-              </label>
-              <button disabled={busy || !paste} onClick={() => parse()}>
-                Preview paste
-              </button>
-            </div>
-            {grid && (
+            {!isImporting && !isPausedPartial && (
               <>
-                <h3>Column mapping</h3>
-                <div className="mapping">
-                  {headers.map((h, i) => (
-                    <label key={h}>
-                      {h}
-                      <select
-                        disabled={
-                          grid.fixed ||
-                          busy ||
-                          ((i === 2 || i >= 4) &&
-                            mapping(grid)[i] >= 0 &&
-                            grid.columns[0] !== 'Column 1')
-                        }
-                        value={map[i]}
+                <div className="import-provenance">
+                  <ProvenanceControl
+                    value={glossaryType}
+                    onChange={(next) => {
+                      if (!next) return
+                      setGlossaryType(next)
+                      resetReviewState()
+                    }}
+                    disabled={busy}
+                    canWriteCustomerGlossary={canWriteCustomerGlossary}
+                    hint={
+                      glossaryType === 'customer_glossary'
+                        ? customerMode === 'merge'
+                          ? 'Updates unambiguous Customer Glossary matches, adds new terms, leaves unchanged and absent terms untouched, and never overwrites User Glossary entries.'
+                          : 'Adds new Customer Glossary terms only without updating existing entries.'
+                        : hasMappedProvenance && preserveFileProvenance
+                          ? 'Native V2 file provenance is preserved per row.'
+                          : 'Imports new terms into User Glossary without modifying existing entries.'
+                    }
+                  />
+                  {glossaryType === 'customer_glossary' && canWriteCustomerGlossary && (
+                    <div
+                      className="customer-mode-row"
+                      role="radiogroup"
+                      aria-label="Customer import mode"
+                    >
+                      <label className="checkbox-inline">
+                        <input
+                          type="radio"
+                          name="customer-import-mode"
+                          disabled={busy}
+                          checked={customerMode === 'merge'}
+                          onChange={() => {
+                            setCustomerMode('merge')
+                            resetReviewState()
+                          }}
+                        />
+                        {UI_LABELS.customerMergeMode}
+                      </label>
+                      <label className="checkbox-inline">
+                        <input
+                          type="radio"
+                          name="customer-import-mode"
+                          disabled={busy}
+                          checked={customerMode === 'add_only'}
+                          onChange={() => {
+                            setCustomerMode('add_only')
+                            resetReviewState()
+                          }}
+                        />
+                        {UI_LABELS.customerAddOnlyMode}
+                      </label>
+                    </div>
+                  )}
+                  {glossaryType === 'user_contribution' && hasMappedProvenance && (
+                    <label className="checkbox-inline">
+                      <input
+                        type="checkbox"
+                        disabled={busy}
+                        checked={preserveFileProvenance}
                         onChange={(e) => {
-                          setMap(map.map((v, j) => (i === j ? Number(e.target.value) : v)))
-                          setAccepted(false)
+                          setPreserveFileProvenance(e.target.checked)
+                          resetReviewState()
                         }}
-                      >
-                        <option value={-1}>
-                          {i < 2
-                            ? 'Required'
-                            : i === 2
-                              ? name(scope.productId)
-                              : i === 3
-                                ? 'Empty'
-                                : 'Current selection'}
-                        </option>
-                        {grid.columns.map((v, j) => (
-                          <option key={j} value={j}>
-                            {j + 1}. {v}
-                          </option>
-                        ))}
-                      </select>
+                      />
+                      {UI_LABELS.preserveFileProvenance}
                     </label>
-                  ))}
+                  )}
                 </div>
+                <label>
+                  Paste spreadsheet rows
+                  <textarea
+                    rows={2}
+                    disabled={busy}
+                    value={paste}
+                    placeholder="Source, target, optional product and notes (tab-separated)"
+                    onChange={(e) => {
+                      setPaste(e.target.value)
+                      setGrid(undefined)
+                    }}
+                  />
+                </label>
+                <div className="bar">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={header}
+                      onChange={(e) => {
+                        setHeader(e.target.checked)
+                        setGrid(undefined)
+                      }}
+                    />{' '}
+                    First row has headings
+                  </label>
+                  <button disabled={busy || !paste} onClick={() => parse()}>
+                    Preview paste
+                  </button>
+                </div>
+              </>
+            )}
+            {grid && !isImporting && !isPausedPartial && (
+              <>
+                {grid.note && <p className="field-hint">{grid.note}</p>}
+                {grid.rawDelimited && !paste && (
+                  <label className="checkbox-inline">
+                    <input
+                      type="checkbox"
+                      disabled={busy}
+                      checked={grid.rawDelimited.hasHeader}
+                      onChange={(e) => toggleFileHeader(e.target.checked)}
+                    />
+                    Uploaded file: first row has headings
+                  </label>
+                )}
+                <h3>Column mapping</h3>
+                <div className="mapping">{PRIMARY_MAPPING_INDICES.map(renderMappingField)}</div>
+                <details className="mapping-extra" open={hasSecondaryMapped || undefined}>
+                  <summary>Examples &amp; metadata columns (Examples 1–4, Account, Locales)</summary>
+                  <div className="mapping">{SECONDARY_MAPPING_INDICES.map(renderMappingField)}</div>
+                </details>
                 <p>
-                  Blank or unmapped product uses {name(scope.productId)}. Use General for a shared
-                  term. Only mapped fields will be imported. Existing terms stay unchanged.
+                  Blank or unmapped product uses {name(scope.productId)}. Use All or General for an
+                  account-wide term. Missing Category defaults to General; new non-archived
+                  categories are proposed for approval below. Unmapped Part of Speech stays
+                  Unclassified. Extra unmapped columns are ignored.
                 </p>
                 {badMap && <p role="alert">Map source and target. Use each column once.</p>}
               </>
@@ -271,7 +964,7 @@ export function Management({ mode, userId, scope, data, entries, online, close, 
               }}
             >
               <option value="">All</option>
-              {data.products.map((p) => (
+              {activeData.products.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
@@ -348,32 +1041,548 @@ export function Management({ mode, userId, scope, data, entries, online, close, 
           </p>
         )}
         {mode === 'move' && !items.length && <p>All selected terms already have this product.</p>}
-        {checks.length > 0 && (
+
+        {/* Live chunked import progress & partial-import report */}
+        {progress && (
+          <section className="import-progress" aria-live="polite">
+            <div className="bar">
+              <strong>
+                {progress.status === 'running'
+                  ? `Importing batch ${progress.currentBatch} of ${progress.totalBatches}`
+                  : progress.status === 'cancelled'
+                    ? 'Import stopped'
+                    : progress.status === 'failed'
+                      ? 'Import interrupted'
+                      : 'Import complete'}
+              </strong>
+              <span>{pct}%</span>
+            </div>
+            <progress max={Math.max(1, progress.totalTerms)} value={savedTotal} />
+            <div className="progress-stats">
+              <span>
+                Saved: <strong>{savedTotal.toLocaleString()}</strong> of{' '}
+                {progress.totalTerms.toLocaleString()}
+              </span>
+              {excludedCountAtCommit > 0 && (
+                <span>Excluded invalid: {excludedCountAtCommit.toLocaleString()}</span>
+              )}
+              {progress.skippedExisting > 0 && (
+                <span>Already saved (skipped): {progress.skippedExisting.toLocaleString()}</span>
+              )}
+              <span>Remaining: {progress.remainingTerms.toLocaleString()}</span>
+              <span>
+                Batches completed: {progress.completedBatches} of {progress.totalBatches}
+              </span>
+            </div>
+            {cancelling && <p role="status">Stopping safely after the current batch finishes…</p>}
+            {progress.status === 'cancelled' && (
+              <p className="field-hint">
+                Stopped cleanly after batch {progress.completedBatches} of {progress.totalBatches}.{' '}
+                {savedTotal.toLocaleString()} change(s) were saved;{' '}
+                {progress.remainingTerms.toLocaleString()} remain unimported. You can safely resume
+                remaining items without creating duplicates.
+              </p>
+            )}
+            {resumeNeedsReview && (
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={accepted}
+                  onChange={(e) => setAccepted(e.target.checked)}
+                />
+                I reviewed the new contextual alternatives.
+              </label>
+            )}
+          </section>
+        )}
+
+        {resumeNote && <p role="status">{resumeNote}</p>}
+
+        {totalPreviewRows > 0 && !isImporting && !isPausedPartial && (
           <>
-            <h3>
-              Preview · {items.length} rows · {invalid} errors
-            </h3>
+            <div className="bar preview-head">
+              <h3>
+                Preview · {totalPreviewRows} rows · {invalid} errors
+                {warningCount > 0
+                  ? ` · ${warningCount} ${mergePlan ? 'conflicts' : 'warnings'}`
+                  : ''}
+              </h3>
+              {mergePlan ? (
+                <div className="preview-filters" role="group" aria-label="Filter preview rows">
+                  <button
+                    type="button"
+                    className={previewFilter === 'all' ? 'active' : undefined}
+                    onClick={() => {
+                      setPreviewFilter('all')
+                      setPreviewLimit(PREVIEW_PAGE_SIZE)
+                    }}
+                  >
+                    All ({mergePlan.rows.length})
+                  </button>
+                  {mergePlan.counts.added > 0 && (
+                    <button
+                      type="button"
+                      className={previewFilter === 'added' ? 'active' : undefined}
+                      onClick={() => {
+                        setPreviewFilter('added')
+                        setPreviewLimit(PREVIEW_PAGE_SIZE)
+                      }}
+                    >
+                      Added ({mergePlan.counts.added})
+                    </button>
+                  )}
+                  {mergePlan.counts.updated > 0 && (
+                    <button
+                      type="button"
+                      className={previewFilter === 'updated' ? 'active' : undefined}
+                      onClick={() => {
+                        setPreviewFilter('updated')
+                        setPreviewLimit(PREVIEW_PAGE_SIZE)
+                      }}
+                    >
+                      Updated ({mergePlan.counts.updated})
+                    </button>
+                  )}
+                  {mergePlan.counts.unchanged > 0 && (
+                    <button
+                      type="button"
+                      className={previewFilter === 'unchanged' ? 'active' : undefined}
+                      onClick={() => {
+                        setPreviewFilter('unchanged')
+                        setPreviewLimit(PREVIEW_PAGE_SIZE)
+                      }}
+                    >
+                      Unchanged ({mergePlan.counts.unchanged})
+                    </button>
+                  )}
+                  {mergePlan.counts.conflicts > 0 && (
+                    <button
+                      type="button"
+                      className={previewFilter === 'conflicts' ? 'active' : undefined}
+                      onClick={() => {
+                        setPreviewFilter('conflicts')
+                        setPreviewLimit(PREVIEW_PAGE_SIZE)
+                      }}
+                    >
+                      Conflicts ({mergePlan.counts.conflicts})
+                    </button>
+                  )}
+                  {mergePlan.counts.invalid > 0 && (
+                    <button
+                      type="button"
+                      className={previewFilter === 'errors' ? 'active' : undefined}
+                      onClick={() => {
+                        setPreviewFilter('errors')
+                        setPreviewLimit(PREVIEW_PAGE_SIZE)
+                      }}
+                    >
+                      Invalid ({mergePlan.counts.invalid})
+                    </button>
+                  )}
+                </div>
+              ) : (
+                (invalid > 0 || warningCount > 0) && (
+                  <div className="preview-filters" role="group" aria-label="Filter preview rows">
+                    <button
+                      type="button"
+                      className={previewFilter === 'all' ? 'active' : undefined}
+                      onClick={() => {
+                        setPreviewFilter('all')
+                        setPreviewLimit(PREVIEW_PAGE_SIZE)
+                      }}
+                    >
+                      All ({checks.length})
+                    </button>
+                    {invalid > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          className={previewFilter === 'valid' ? 'active' : undefined}
+                          onClick={() => {
+                            setPreviewFilter('valid')
+                            setPreviewLimit(PREVIEW_PAGE_SIZE)
+                          }}
+                        >
+                          Valid ({validCount})
+                        </button>
+                        <button
+                          type="button"
+                          className={previewFilter === 'errors' ? 'active' : undefined}
+                          onClick={() => {
+                            setPreviewFilter('errors')
+                            setPreviewLimit(PREVIEW_PAGE_SIZE)
+                          }}
+                        >
+                          Errors ({invalid})
+                        </button>
+                      </>
+                    )}
+                    {warningCount > 0 && (
+                      <button
+                        type="button"
+                        className={previewFilter === 'warnings' ? 'active' : undefined}
+                        onClick={() => {
+                          setPreviewFilter('warnings')
+                          setPreviewLimit(PREVIEW_PAGE_SIZE)
+                        }}
+                      >
+                        Warnings ({warningCount})
+                      </button>
+                    )}
+                  </div>
+                )
+              )}
+            </div>
+
+            {mode === 'import' && (
+              <div className="import-counts" aria-live="polite">
+                {mergePlan ? (
+                  <>
+                    <span>
+                      {UI_LABELS.importCounts.added}:{' '}
+                      <strong>{mergePlan.counts.added.toLocaleString()}</strong>
+                    </span>
+                    <span>
+                      {UI_LABELS.importCounts.updated}:{' '}
+                      <strong>{mergePlan.counts.updated.toLocaleString()}</strong>
+                    </span>
+                    <span>
+                      {UI_LABELS.importCounts.unchanged}:{' '}
+                      <strong>{mergePlan.counts.unchanged.toLocaleString()}</strong>
+                    </span>
+                    <span>
+                      {UI_LABELS.importCounts.conflicts}:{' '}
+                      <strong>{mergePlan.counts.conflicts.toLocaleString()}</strong>
+                    </span>
+                    <span>
+                      {UI_LABELS.importCounts.invalid}:{' '}
+                      <strong>{mergePlan.counts.invalid.toLocaleString()}</strong>
+                    </span>
+                    {skippedPreviewCount > 0 && (
+                      <span>
+                        {UI_LABELS.importCounts.skipped}:{' '}
+                        <strong>{skippedPreviewCount.toLocaleString()}</strong>
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      {UI_LABELS.importCounts.valid}: <strong>{validCount.toLocaleString()}</strong>
+                    </span>
+                    <span>
+                      {UI_LABELS.importCounts.invalid}: <strong>{invalid.toLocaleString()}</strong>
+                    </span>
+                    <span>
+                      {UI_LABELS.importCounts.skipped}:{' '}
+                      <strong>{skippedPreviewCount.toLocaleString()}</strong>
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+
+            {mode === 'import' &&
+              mergePlan &&
+              mergePlan.counts.committable === 0 &&
+              mergePlan.counts.unchanged > 0 &&
+              mergePlan.counts.invalid === 0 &&
+              mergePlan.counts.ambiguous === 0 && (
+                <p role="status">
+                  All {mergePlan.counts.unchanged.toLocaleString()} entries already match the
+                  current Customer Glossary. No changes to import.
+                </p>
+              )}
+
+            {mode === 'import' && proposedCategories.length > 0 && (
+              <section
+                className="new-categories-panel"
+                aria-label={UI_LABELS.proposedCategoriesHeading}
+              >
+                <strong>
+                  {UI_LABELS.proposedCategoriesHeading} ({proposedCategories.length})
+                </strong>
+                <div className="category-chips">
+                  {proposedCategories.map((c) => (
+                    <span key={c.key} className="chip category">
+                      <bdi>{c.name}</bdi> ({c.count})
+                    </span>
+                  ))}
+                </div>
+                <label className="checkbox-inline">
+                  <input
+                    type="checkbox"
+                    checked={approveNewCategories}
+                    onChange={(e) => setApproveNewCategories(e.target.checked)}
+                  />
+                  {UI_LABELS.approveNewCategories(proposedCategories.length)}
+                </label>
+                <small className="field-hint">
+                  Categories are created only for valid imported entries. Normalized equivalents
+                  reuse existing active categories; archived categories are never silently
+                  reactivated.
+                </small>
+              </section>
+            )}
+
+            {mode === 'import' && invalid > 0 && grid && (
+              <section className="rejected-panel" aria-label="Invalid rows handling">
+                <div className="bar">
+                  <strong>
+                    {invalid.toLocaleString()} invalid {invalid === 1 ? 'row' : 'rows'} detected
+                  </strong>
+                  <button type="button" onClick={downloadRejectedRows}>
+                    Download rejected rows (.csv)
+                  </button>
+                </div>
+                {validCount > 0 ? (
+                  <>
+                    <label className="checkbox-inline">
+                      <input
+                        type="checkbox"
+                        checked={excludeInvalid}
+                        onChange={(e) => {
+                          setExcludeInvalid(e.target.checked)
+                          setAccepted(false)
+                          setError('')
+                        }}
+                      />
+                      Exclude {invalid.toLocaleString()} invalid {invalid === 1 ? 'row' : 'rows'}{' '}
+                      and import {validCount.toLocaleString()} valid{' '}
+                      {validCount === 1 ? 'entry' : 'entries'}
+                    </label>
+                    <small className="field-hint">
+                      {excludingInvalid
+                        ? mergePlan
+                          ? `Validated ${mergePlan.counts.committable.toLocaleString()} committable entries (${mergePlan.counts.added} added, ${mergePlan.counts.updated} updated; ${invalid.toLocaleString()} invalid rows will be skipped).`
+                          : `Revalidated ${revalidation?.validTerms.length.toLocaleString() ?? 0} remaining valid entries against the live glossary (${revalidation?.remainingInvalid ?? 0} errors; ${invalid.toLocaleString()} invalid rows will be skipped).`
+                        : 'Invalid rows are never silently skipped. Fix the file, download rejected rows, or explicitly exclude invalid rows above.'}
+                    </small>
+                  </>
+                ) : (
+                  <small className="field-hint">
+                    No valid entries remain to import. Download rejected rows to inspect and fix the
+                    errors.
+                  </small>
+                )}
+              </section>
+            )}
+
+            {mode === 'import' && plannedBatchesCount > 1 && (
+              <p className="field-hint">
+                Large import: all {items.length.toLocaleString()} valid entries have been validated.
+                They will be committed sequentially in {plannedBatchesCount} bounded batches (up to{' '}
+                {maxBatchRows} terms per batch).
+              </p>
+            )}
+
             <div className="preview">
               <div>
                 <strong>Row · Source</strong>
                 <strong>Target</strong>
-                <strong>Product</strong>
+                <strong>Product · Category</strong>
                 <strong>Notes</strong>
               </div>
-              {checks.map(({ term, error, warning }, i) => (
-                <div key={i}>
-                  <span>
-                    {i + 1}. <bdi>{term.source}</bdi>
-                  </span>
-                  <bdi>{term.target}</bdi>
-                  <span>{name(term.productId)}</span>
-                  <bdi>{term.notes}</bdi>
-                  {error && <strong role="alert">{error}</strong>}
-                  {warning && <span className="warning">{warning}</span>}
-                </div>
-              ))}
+              {mergePlan
+                ? filteredMergeRows.slice(0, previewLimit).map((r) => {
+                    const pos = partOfSpeechMeta(r.term.partOfSpeech)
+                    const cat = displayCat(r.term.categoryId, r.pendingCategory?.name)
+                    const exCount = r.term.examples?.length ?? 0
+                    const hasResolution = Object.hasOwn(resolutions, r.rawRowIndex)
+                    return (
+                      <div
+                        key={r.rowNumber}
+                        className={
+                          (r.status === 'invalid' && excludingInvalid) ||
+                          r.status === 'unchanged' ||
+                          r.status === 'skipped'
+                            ? 'row-excluded'
+                            : undefined
+                        }
+                      >
+                        <span>
+                          {r.rowNumber}. <bdi>{r.term.source}</bdi>
+                          {pos && <small className="preview-pos"> ({pos.abbrev})</small>}{' '}
+                          <span className={`status-badge status-${r.status}`}>
+                            {r.status === 'added'
+                              ? 'Added'
+                              : r.status === 'updated'
+                                ? 'Updated'
+                                : r.status === 'unchanged'
+                                  ? 'Unchanged'
+                                  : r.status === 'ambiguous'
+                                    ? 'Ambiguous'
+                                    : r.status === 'skipped'
+                                      ? 'Skipped'
+                                      : 'Invalid'}
+                          </span>
+                        </span>
+                        <bdi>{r.term.target}</bdi>
+                        <span>
+                          {name(r.term.productId)} · {cat}
+                          {exCount > 0 && (
+                            <small className="preview-pos">
+                              {' '}
+                              · {exCount} {exCount === 1 ? 'ex' : 'exs'}
+                            </small>
+                          )}
+                        </span>
+                        <bdi>{r.term.notes}</bdi>
+
+                        {r.status === 'updated' && r.changes.length > 0 && (
+                          <div className="diff-list">
+                            {r.changes.map((d) => (
+                              <span key={d.field} className="diff-item">
+                                <strong>{d.field}:</strong>{' '}
+                                <del dir="auto">{d.before}</del> → <ins dir="auto">{d.after}</ins>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {r.status === 'ambiguous' && r.ambiguousCandidates && (
+                          <div className="ambiguous-box">
+                            <span className="warning">{r.ambiguousReason}</span>
+                            <label>
+                              Resolve row {r.rowNumber}
+                              <select
+                                aria-label={`Resolve ambiguous match for row ${r.rowNumber}`}
+                                value=""
+                                onChange={(e) => {
+                                  const val = e.target.value
+                                  if (!val) return
+                                  if (val === 'skip') {
+                                    setResolutions((prev) => ({
+                                      ...prev,
+                                      [r.rawRowIndex]: { action: 'skip' },
+                                    }))
+                                  } else if (val === 'add') {
+                                    setResolutions((prev) => ({
+                                      ...prev,
+                                      [r.rawRowIndex]: { action: 'add' },
+                                    }))
+                                  } else if (val.startsWith('update:')) {
+                                    setResolutions((prev) => ({
+                                      ...prev,
+                                      [r.rawRowIndex]: {
+                                        action: 'update',
+                                        entryId: val.slice('update:'.length),
+                                      },
+                                    }))
+                                  }
+                                  setAccepted(false)
+                                }}
+                              >
+                                <option value="">Choose resolution…</option>
+                                {r.ambiguousCandidates.map((cand) => {
+                                  const cPos = partOfSpeechMeta(cand.partOfSpeech)
+                                  return (
+                                    <option key={cand.id} value={'update:' + cand.id}>
+                                      Update: {cand.target}
+                                      {cPos ? ` (${cPos.label})` : ' (Unclassified)'}
+                                      {cand.notes ? ` — ${cand.notes}` : ' — (no note)'}
+                                    </option>
+                                  )
+                                })}
+                                <option value="add">Add as new contextual alternative</option>
+                                <option value="skip">Skip (do not change)</option>
+                              </select>
+                            </label>
+                          </div>
+                        )}
+
+                        {hasResolution && r.status !== 'ambiguous' && (
+                          <div className="ambiguous-resolved">
+                            <small className="field-hint">
+                              Manual resolution applied ({resolutions[r.rawRowIndex].action}).
+                            </small>
+                            <button
+                              type="button"
+                              className="plain"
+                              onClick={() => {
+                                setResolutions((prev) => {
+                                  const next = { ...prev }
+                                  delete next[r.rawRowIndex]
+                                  return next
+                                })
+                                setAccepted(false)
+                              }}
+                            >
+                              Reset
+                            </button>
+                          </div>
+                        )}
+
+                        {r.error && (
+                          <strong role="alert">
+                            {excludingInvalid ? `Excluded: ${r.error}` : r.error}
+                          </strong>
+                        )}
+                        {r.warning && <span className="warning">{r.warning}</span>}
+                      </div>
+                    )
+                  })
+                : filteredChecks
+                    .slice(0, previewLimit)
+                    .map(({ term, error: rowErr, warning, rowNumber, pendingCategory }) => {
+                      const pos = partOfSpeechMeta(term.partOfSpeech)
+                      const cat = displayCat(term.categoryId, pendingCategory?.name)
+                      const exCount = term.examples?.length ?? 0
+                      return (
+                        <div
+                          key={rowNumber}
+                          className={rowErr && excludingInvalid ? 'row-excluded' : undefined}
+                        >
+                          <span>
+                            {rowNumber}. <bdi>{term.source}</bdi>
+                            {pos && <small className="preview-pos"> ({pos.abbrev})</small>}
+                          </span>
+                          <bdi>{term.target}</bdi>
+                          <span>
+                            {name(term.productId)} · {cat}
+                            {exCount > 0 && (
+                              <small className="preview-pos">
+                                {' '}
+                                · {exCount} {exCount === 1 ? 'ex' : 'exs'}
+                              </small>
+                            )}
+                          </span>
+                          <bdi>{term.notes}</bdi>
+                          {rowErr && (
+                            <strong role="alert">
+                              {excludingInvalid ? `Excluded: ${rowErr}` : rowErr}
+                            </strong>
+                          )}
+                          {warning && <span className="warning">{warning}</span>}
+                        </div>
+                      )
+                    })}
             </div>
-            {conflict && (
+
+            {(mergePlan ? filteredMergeRows.length : filteredChecks.length) > previewLimit && (
+              <div className="bar preview-more">
+                <small className="field-hint">
+                  Showing {previewLimit.toLocaleString()} of{' '}
+                  {(mergePlan ? filteredMergeRows.length : filteredChecks.length).toLocaleString()}{' '}
+                  rows (all {totalPreviewRows.toLocaleString()} validated)
+                </small>
+                <button
+                  type="button"
+                  onClick={() => setPreviewLimit((n) => n + PREVIEW_PAGE_SIZE)}
+                >
+                  Show more
+                </button>
+              </div>
+            )}
+
+            {unresolvedAmbiguous && (
+              <p role="alert">
+                Resolve or skip every ambiguous match above before importing. Entries are never
+                matched blindly by source alone.
+              </p>
+            )}
+
+            {effectiveConflict && (
               <label>
                 <input
                   type="checkbox"
@@ -385,23 +1594,71 @@ export function Management({ mode, userId, scope, data, entries, online, close, 
             )}
           </>
         )}
-        {tooBig && <p role="alert">Use up to 1,000 terms and 7 MB per change.</p>}
+        {tooBig && (
+          <p role="alert">
+            {mode === 'import'
+              ? `Use up to ${maxRows.toLocaleString()} terms per import file.`
+              : 'Use up to 1,000 terms and 7 MB per change.'}
+          </p>
+        )}
         {error && <p role="alert">{error}</p>}
-        {busy && <p role="status">Working…</p>}
-        {!!items.length && (
+        {busy && !isImporting && <p role="status">Working…</p>}
+
+        {isImporting ? (
           <footer>
-            <button disabled={busy} onClick={close}>
+            <button
+              type="button"
+              className="danger plain"
+              disabled={cancelling}
+              onClick={() => {
+                cancelRequested.current = true
+                setCancelling(true)
+              }}
+            >
+              {cancelling ? 'Stopping…' : 'Stop after current batch'}
+            </button>
+          </footer>
+        ) : isPausedPartial ? (
+          <footer>
+            <button type="button" disabled={busy} onClick={handleClose}>
+              Done (refresh workspace)
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || !navigator.onLine}
+              onClick={() => void resumeImport()}
+            >
+              Resume remaining ({progress.remainingTerms.toLocaleString()})
+            </button>
+          </footer>
+        ) : totalPreviewRows > 0 || (mode !== 'import' && !!items.length) ? (
+          <footer>
+            <button type="button" disabled={busy} onClick={handleClose}>
               Cancel
             </button>
             <button
+              type="button"
               className={mode === 'archive' ? 'destructive' : 'primary'}
-              disabled={!!badMap || !!invalid || tooBig || busy || !online || (conflict && !accepted)}
+              disabled={
+                !!badMap ||
+                !!effectiveInvalid ||
+                unresolvedAmbiguous ||
+                needsCategoryApproval ||
+                items.length === 0 ||
+                tooBig ||
+                busy ||
+                !online ||
+                (effectiveConflict && !accepted)
+              }
               onClick={submit}
             >
-              Confirm {mode === 'import' ? 'import' : op} ({items.length})
+              {mode === 'import' && excludingInvalid
+                ? `Import valid entries (${items.length})`
+                : `Confirm ${mode === 'import' ? 'import' : op} (${items.length})`}
             </button>
           </footer>
-        )}
+        ) : null}
       </div>
     </Dialog>
   )

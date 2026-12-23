@@ -73,7 +73,7 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   await expect.poll(() => page.evaluate(() => window.copied)).toBe('Ara')
   await button(page, 'Export').click()
   await expect(modal(page)).toContainText('3 terms')
-  await expect(modal(page)).toContainText('General + Studio')
+  await expect(modal(page)).toContainText('All + Studio')
   await button(page, 'Copy as Markdown').click()
   await expect(button(page, 'Copied')).toBeVisible()
   const copied = await page.evaluate(() => window.copied)
@@ -407,7 +407,7 @@ for (const portable of [true, false])
         ['wrong.tbx', Buffer.from('<tbx/>')],
         ['broken.xml', Buffer.from('<glossary>')],
         ['bad.csv', Buffer.from([255, 254, 255])],
-        ['large.txt', Buffer.alloc(4194305)],
+        ['large.txt', Buffer.alloc(16 * 1024 * 1024 + 1)],
       ]) {
         await picker.setInputFiles({ name, mimeType: 'text/plain', buffer })
         await expect(modal(page).getByRole('alert')).toBeVisible()

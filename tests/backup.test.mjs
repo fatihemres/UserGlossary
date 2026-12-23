@@ -55,6 +55,7 @@ test('logical dump restores records, history, membership, RLS and working functi
         'accounts',
         'products',
         'categories',
+        'language_pairs',
         'glossary_entries',
         'entry_history',
         'glossary_state',
@@ -81,6 +82,7 @@ test('logical dump restores records, history, membership, RLS and working functi
         'accounts',
         'products',
         'categories',
+        'language_pairs',
         'entry_history',
         'glossary_state',
       ])

@@ -28,6 +28,8 @@ import {
   type Snapshot,
 } from './domain/model'
 import { explain, read, write } from './api'
+import { ProvenanceControl } from './ProvenanceControl'
+import { UI_LABELS } from './domain/labels'
 
 export const SyncNotice = createContext('')
 
@@ -129,10 +131,9 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
           notes: '',
         },
   )
-  const [fromCustomerGlossary, setFromCustomerGlossary] = useState(
-    editTermRow?.provenance === 'customer_glossary',
+  const [provenance, setProvenance] = useState<Provenance | null>(() =>
+    editTermRow ? (editTermRow.provenance ?? null) : 'user_contribution',
   )
-  const [provenanceTouched, setProvenanceTouched] = useState(false)
   const [examples, setExamples] = useState<ExampleDraft[]>(() =>
     toExampleDrafts(editTermRow?.examples),
   )
@@ -224,12 +225,7 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
     data.accounts.find((a) => a.id === scope.accountId)?.name ??
     ''
 
-  const resolvedProvenance: Provenance | null =
-    editTermRow && editTermRow.provenance === null && !provenanceTouched
-      ? null
-      : fromCustomerGlossary
-        ? 'customer_glossary'
-        : 'user_contribution'
+  const resolvedProvenance: Provenance | null = provenance
 
   const serializedExamples = serializeExamples(examples)
   const hiddenSourceExamples = examples.filter(
@@ -450,27 +446,21 @@ export function Editor({ edit, data, scope, close, saved, online }: Props) {
                   </small>
                 )}
 
-                {/* Row 4: Customer glossary provenance checkbox */}
+                {/* Row 4: Glossary type / provenance segmented control */}
                 <div className="provenance-row">
-                  <label className="checkbox-inline">
-                    <input
-                      type="checkbox"
-                      disabled={busy}
-                      checked={fromCustomerGlossary}
-                      onChange={(e) => {
-                        setFromCustomerGlossary(e.target.checked)
-                        setProvenanceTouched(true)
-                      }}
-                    />
-                    From customer&apos;s glossary
-                  </label>
-                  <small className="field-hint">
-                    {editTermRow && editTermRow.provenance === null && !provenanceTouched
-                      ? 'Legacy V1 entry (provenance not recorded). Leave unchanged to preserve legacy status, or toggle to classify.'
-                      : fromCustomerGlossary
-                        ? 'Classified as Customer glossary.'
-                        : 'Classified as User contribution.'}
-                  </small>
+                  <ProvenanceControl
+                    value={provenance}
+                    onChange={setProvenance}
+                    disabled={busy}
+                    showLegacyReset={Boolean(editTermRow && editTermRow.provenance === null)}
+                    hint={
+                      provenance === null
+                        ? `${UI_LABELS.legacyProvenance}. Leave unselected to preserve legacy status, or choose ${UI_LABELS.userGlossary} or ${UI_LABELS.customerGlossary}.`
+                        : provenance === 'customer_glossary'
+                          ? `Classified as ${UI_LABELS.customerGlossary}.`
+                          : `Classified as ${UI_LABELS.userGlossary}.`
+                    }
+                  />
                 </div>
 
                 {/* Row 5: Example sentences (maximum four examples) */}

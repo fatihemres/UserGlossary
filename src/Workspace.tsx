@@ -1,7 +1,6 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
-  ArrowRight,
   ArrowUp,
   BookOpen,
   Boxes,
@@ -18,16 +17,21 @@ import {
   Search,
   X,
 } from 'lucide-react'
-import { explain, read, revision } from './api'
+import { explain, read, revision, write } from './api'
 import { Dialog, Editor, SyncNotice, type Edit } from './Editor'
 import { filterTerms, searchTerms, type Scope, type SearchOptions } from './domain/glossary'
+import { UI_LABELS } from './domain/labels'
 import {
+  availableLanguagePairs,
   categoryName,
   contributorLabel,
   defaults,
+  languagePairKey,
   locale,
   partOfSpeechMeta,
   productLabel,
+  RECOMMENDED_LANGUAGE_PAIRS,
+  type AvailableLanguagePair,
   type Entry,
   type Kind,
   type Named,
@@ -229,8 +233,10 @@ export function Workspace({ userId }: { userId: string }) {
   // Coalesce focus and visibility notifications. A newer read or disconnect
   // supersedes a heartbeat. Freeze a draft's original snapshot until dismissal.
   const checking = useRef(false)
+  const importActive = useRef(false)
   const check = useEffectEvent(async () => {
-    if (document.hidden || !navigator.onLine || loading || checking.current) return
+    if (document.hidden || !navigator.onLine || loading || checking.current || importActive.current)
+      return
     const seq = requests.current.sequence
     checking.current = true
     try {
@@ -350,6 +356,25 @@ export function Workspace({ userId }: { userId: string }) {
     }
   }
   const selected: Scope = { ...scope, accountId: scope.accountId ?? '' }
+  function selectProduct(productId: string | null) {
+    const nextPairs = availableLanguagePairs(data?.languagePairs, scope.accountId, productId)
+    const currentKey = languagePairKey(scope.sourceLocale, scope.targetLocale)
+    const keepCurrent = !nextPairs.length || nextPairs.some((p) => p.key === currentKey)
+    const targetPair = keepCurrent
+      ? { sourceLocale: scope.sourceLocale, targetLocale: scope.targetLocale }
+      : { sourceLocale: nextPairs[0].sourceLocale, targetLocale: nextPairs[0].targetLocale }
+    change({ ...scope, productId, ...targetPair })
+  }
+  const productPairs = useMemo(
+    () => availableLanguagePairs(data?.languagePairs, scope.accountId, scope.productId),
+    [data?.languagePairs, scope.accountId, scope.productId],
+  )
+  const currentPairKey = languagePairKey(scope.sourceLocale, scope.targetLocale)
+  const hasCurrentPairInList = productPairs.some((p) => p.key === currentPairKey)
+  const currentProductLabel = useMemo(() => {
+    if (!scope.productId || !data) return UI_LABELS.allProducts
+    return data.products.find((p) => p.id === scope.productId)?.name ?? UI_LABELS.allProducts
+  }, [data, scope.productId])
   const terms = useMemo(
     () => (data && scope.accountId ? filterTerms(data.entries, scope as Scope) : []),
     [data, scope],
@@ -491,30 +516,61 @@ export function Workspace({ userId }: { userId: string }) {
                     />
                   </div>
                   <div>
-                    <span className="caption">Product</span>
+                    <span className="caption">{UI_LABELS.product}</span>
                     <Picker
                       disabled={disabled}
                       kind="product"
                       id={scope.productId}
                       items={data.products}
                       edit={setDialog}
-                      choose={(productId) => change({ ...scope, productId })}
+                      choose={selectProduct}
                     />
                   </div>
                   <div>
-                    <span className="caption">Language pair</span>
-                    <button
-                      disabled={disabled}
-                      className="pair"
-                      title="Change languages"
-                      onClick={() => setDialog('languages')}
-                    >
-                      <Languages />
-                      {scope.sourceLocale}
-                      <ArrowRight />
-                      {scope.targetLocale}
-                      <Pencil aria-hidden="true" />
-                    </button>
+                    <span className="caption">{UI_LABELS.languagePair}</span>
+                    <div className="picker">
+                      <div className="selectbox">
+                        <Languages />
+                        <select
+                          disabled={disabled}
+                          aria-label={UI_LABELS.languagePair}
+                          value={currentPairKey}
+                          onChange={(e) => {
+                            if (e.target.value === 'add') {
+                              setDialog('languages')
+                              return
+                            }
+                            const [sourceLocale, targetLocale] = e.target.value.split('->')
+                            if (sourceLocale && targetLocale)
+                              change({ ...scope, sourceLocale, targetLocale })
+                          }}
+                        >
+                          {!hasCurrentPairInList && (
+                            <option value={currentPairKey}>
+                              {scope.sourceLocale} → {scope.targetLocale}
+                            </option>
+                          )}
+                          {productPairs.map((p) => (
+                            <option key={p.key} value={p.key}>
+                              {p.sourceLocale} → {p.targetLocale}
+                              {scope.productId && !p.hasProductSpecific && p.hasAccountWide
+                                ? ' (All)'
+                                : ''}
+                            </option>
+                          ))}
+                          <option value="add">＋ {UI_LABELS.addLanguagePair}…</option>
+                        </select>
+                      </div>
+                      <button
+                        className="icon"
+                        disabled={disabled}
+                        title="Change languages"
+                        aria-label={UI_LABELS.addLanguagePair}
+                        onClick={() => setDialog('languages')}
+                      >
+                        <Plus aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
                 </section>
                 <section className="card grid">
@@ -819,101 +875,151 @@ export function Workspace({ userId }: { userId: string }) {
                                       role="region"
                                       aria-label={'Details for ' + t.source}
                                     >
-                                      <div className="detail-meta-grid">
-                                        <div>
-                                          <span className="detail-label">Provenance</span>
+                                      <div className="detail-col detail-meta-col">
+                                        <section className="detail-section">
+                                          <span className="detail-label">
+                                            {UI_LABELS.glossaryType}
+                                          </span>
                                           <div className="detail-value">
                                             {t.provenance === 'customer_glossary' ? (
                                               <span className="chip customer">
-                                                Customer glossary
+                                                {UI_LABELS.customerGlossary}
                                               </span>
                                             ) : t.provenance === 'user_contribution' ? (
                                               <>
-                                                <span className="chip">User contribution</span>
+                                                <span className="chip">
+                                                  {UI_LABELS.userGlossary}
+                                                </span>
                                                 {creatorName && (
                                                   <span className="detail-contributor">
-                                                    Added by {creatorName}
+                                                    {UI_LABELS.addedBy} {creatorName}
                                                   </span>
                                                 )}
                                               </>
                                             ) : (
                                               <span className="detail-muted">
-                                                Not recorded (legacy V1 entry)
+                                                {UI_LABELS.legacyProvenance}
                                               </span>
                                             )}
                                           </div>
-                                        </div>
-                                        <div>
-                                          <span className="detail-label">Part of Speech</span>
+                                        </section>
+
+                                        <section className="detail-section">
+                                          <span className="detail-label">
+                                            {UI_LABELS.partOfSpeech}
+                                          </span>
                                           <div className="detail-value">
                                             {pos ? (
                                               `${pos.label} (${pos.abbrev})`
                                             ) : (
                                               <span className="detail-muted">
-                                                Unclassified (legacy V1 entry)
+                                                {UI_LABELS.legacyPartOfSpeech}
                                               </span>
                                             )}
                                           </div>
-                                        </div>
+                                        </section>
+
+                                        <section className="detail-section">
+                                          <span className="detail-label">{UI_LABELS.notes}</span>
+                                          <div dir="auto" className="detail-notes">
+                                            {t.notes || (
+                                              <span className="detail-muted">
+                                                {UI_LABELS.noNotes}
+                                              </span>
+                                            )}
+                                          </div>
+                                        </section>
+
+                                        <section className="detail-section detail-audit">
+                                          <span className="detail-label">
+                                            {UI_LABELS.activity}
+                                          </span>
+                                          <div className="detail-audit-rows">
+                                            {t.createdAt && (
+                                              <span>
+                                                Created {new Date(t.createdAt).toLocaleString()}
+                                              </span>
+                                            )}
+                                            {t.updatedAt && (
+                                              <span>
+                                                Updated {new Date(t.updatedAt).toLocaleString()}
+                                                {editorName ? ' by ' + editorName : ''}
+                                              </span>
+                                            )}
+                                            <span>Revision {t.revision}</span>
+                                          </div>
+                                        </section>
                                       </div>
 
-                                      <div className="detail-block">
-                                        <span className="detail-label">Example sentences</span>
+                                      <div className="detail-col detail-examples-col">
+                                        <span className="detail-label">
+                                          {UI_LABELS.exampleSentences}
+                                        </span>
                                         {t.examples && t.examples.length > 0 ? (
-                                          <ol className="detail-examples">
+                                          <ol className="detail-examples-list">
                                             {t.examples.map((ex, idx) => (
-                                              <li key={idx}>
+                                              <li key={idx} className="detail-example-card">
+                                                <div className="detail-example-head">
+                                                  <span className="detail-example-index">
+                                                    Example {idx + 1}
+                                                  </span>
+                                                  {ex.mode === 'target_only' && (
+                                                    <span className="chip">
+                                                      {UI_LABELS.targetOnly}
+                                                    </span>
+                                                  )}
+                                                </div>
                                                 {ex.mode === 'bilingual' ? (
-                                                  <div className="ex-pair">
-                                                    <span dir="auto" lang={t.sourceLocale}>
-                                                      {ex.source}
-                                                    </span>
-                                                    <ArrowRight
-                                                      className="ex-arrow"
-                                                      aria-hidden="true"
-                                                    />
-                                                    <span dir="auto" lang={t.targetLocale}>
-                                                      {ex.target}
-                                                    </span>
+                                                  <div className="detail-example-stack">
+                                                    <div className="detail-example-line">
+                                                      <span className="detail-example-role">
+                                                        {UI_LABELS.sourceLabel} · {t.sourceLocale}
+                                                      </span>
+                                                      <div
+                                                        className="detail-example-text"
+                                                        dir="auto"
+                                                        lang={t.sourceLocale}
+                                                      >
+                                                        {ex.source}
+                                                      </div>
+                                                    </div>
+                                                    <div className="detail-example-line">
+                                                      <span className="detail-example-role">
+                                                        {UI_LABELS.targetLabel} · {t.targetLocale}
+                                                      </span>
+                                                      <div
+                                                        className="detail-example-text"
+                                                        dir="auto"
+                                                        lang={t.targetLocale}
+                                                      >
+                                                        {ex.target}
+                                                      </div>
+                                                    </div>
                                                   </div>
                                                 ) : (
-                                                  <div className="ex-single">
-                                                    <span className="chip">Target only</span>
-                                                    <span dir="auto" lang={t.targetLocale}>
-                                                      {ex.target}
-                                                    </span>
+                                                  <div className="detail-example-stack">
+                                                    <div className="detail-example-line">
+                                                      <span className="detail-example-role">
+                                                        {UI_LABELS.targetLabel} · {t.targetLocale}
+                                                      </span>
+                                                      <div
+                                                        className="detail-example-text"
+                                                        dir="auto"
+                                                        lang={t.targetLocale}
+                                                      >
+                                                        {ex.target}
+                                                      </div>
+                                                    </div>
                                                   </div>
                                                 )}
                                               </li>
                                             ))}
                                           </ol>
                                         ) : (
-                                          <div className="detail-muted">No example sentences</div>
+                                          <div className="detail-empty-examples">
+                                            {UI_LABELS.noExamples}
+                                          </div>
                                         )}
-                                      </div>
-
-                                      <div className="detail-block">
-                                        <span className="detail-label">Notes</span>
-                                        <div dir="auto" className="detail-notes">
-                                          {t.notes || (
-                                            <span className="detail-muted">No notes</span>
-                                          )}
-                                        </div>
-                                      </div>
-
-                                      <div className="detail-footer">
-                                        {t.createdAt && (
-                                          <span>
-                                            Created {new Date(t.createdAt).toLocaleString()}
-                                          </span>
-                                        )}
-                                        {t.updatedAt && (
-                                          <span>
-                                            Updated {new Date(t.updatedAt).toLocaleString()}
-                                            {editorName ? ' by ' + editorName : ''}
-                                          </span>
-                                        )}
-                                        <span>Revision {t.revision}</span>
                                       </div>
                                     </div>
                                   </td>
@@ -961,7 +1067,15 @@ export function Workspace({ userId }: { userId: string }) {
                 />
               )}
               {dialog === 'languages' && (
-                <LanguageDialog disabled={disabled} scope={scope} change={change} close={close} />
+                <LanguageDialog
+                  disabled={disabled}
+                  scope={scope}
+                  accountName={account?.name ?? ''}
+                  productName={currentProductLabel}
+                  pairs={productPairs}
+                  change={change}
+                  close={close}
+                />
               )}
               {dialog === 'categories' && (
                 <CategoriesDialog
@@ -991,6 +1105,9 @@ export function Workspace({ userId }: { userId: string }) {
                   scope={selected}
                   entries={manage === 'history' && entry ? [entry] : chosen}
                   online={!disabled}
+                  setImportActive={(active) => {
+                    importActive.current = active
+                  }}
                   close={close}
                   refresh={() => load(scope)}
                 />
@@ -1029,30 +1146,114 @@ export function Workspace({ userId }: { userId: string }) {
 function LanguageDialog({
   disabled,
   scope,
+  accountName,
+  productName,
+  pairs,
   change,
   close,
 }: {
   disabled: boolean
   scope: Selection
+  accountName: string
+  productName: string
+  pairs: AvailableLanguagePair[]
   change: (s: Selection) => void
   close: () => void
 }) {
+  const [sourceVal, setSourceVal] = useState(scope.sourceLocale)
+  const [targetVal, setTargetVal] = useState(scope.targetLocale)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
+  async function applyPair(srcRaw: string, tgtRaw: string) {
+    if (disabled || busy) return
+    const sourceLocale = locale(srcRaw)
+    const targetLocale = locale(tgtRaw)
+    if (!sourceLocale || !targetLocale || sourceLocale === targetLocale) {
+      setError('Use two different full locales, such as en-US and tr-TR.')
+      return
+    }
+    setError('')
+    if (scope.accountId && navigator.onLine) {
+      setBusy(true)
+      try {
+        await write('language_pair', 'create', {
+          accountId: scope.accountId,
+          productId: scope.productId,
+          sourceLocale,
+          targetLocale,
+        })
+      } catch (err) {
+        setError(explain(err))
+        setBusy(false)
+        return
+      }
+      setBusy(false)
+    }
+    change({ ...scope, sourceLocale, targetLocale })
+  }
+
   return (
-    <Dialog title="Language pair" close={close}>
+    <Dialog title={UI_LABELS.languagePair} close={() => !busy && close()}>
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          if (disabled) return
-          const form = new FormData(e.currentTarget)
-          const sourceLocale = locale(String(form.get('Source')))
-          const targetLocale = locale(String(form.get('Target')))
-          if (!sourceLocale || !targetLocale || sourceLocale === targetLocale)
-            setError('Use two different full locales, such as en-US and tr-TR.')
-          else change({ ...scope, sourceLocale, targetLocale })
+          void applyPair(sourceVal, targetVal)
         }}
       >
-        <p>Choose or type full locale codes, including the region.</p>
+        <div className="summary">
+          <strong>{accountName}</strong> › {productName}
+        </div>
+        {pairs.length > 0 && (
+          <div className="pair-group">
+            <span className="detail-label">Available pairs for {productName}</span>
+            <div className="pair-presets">
+              {pairs.map((p) => {
+                const isCurrent =
+                  p.sourceLocale === scope.sourceLocale && p.targetLocale === scope.targetLocale
+                return (
+                  <button
+                    key={p.key}
+                    type="button"
+                    className={isCurrent ? 'pair-chip active' : 'pair-chip'}
+                    disabled={disabled || busy}
+                    onClick={() =>
+                      change({
+                        ...scope,
+                        sourceLocale: p.sourceLocale,
+                        targetLocale: p.targetLocale,
+                      })
+                    }
+                  >
+                    {p.sourceLocale} → {p.targetLocale}
+                    {scope.productId && !p.hasProductSpecific && p.hasAccountWide ? ' (All)' : ''}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+        <div className="pair-group">
+          <span className="detail-label">Quick add standard pair</span>
+          <div className="pair-presets">
+            {RECOMMENDED_LANGUAGE_PAIRS.map((p) => (
+              <button
+                key={languagePairKey(p.sourceLocale, p.targetLocale)}
+                type="button"
+                className="pair-chip"
+                disabled={disabled || busy}
+                onClick={() => {
+                  setSourceVal(p.sourceLocale)
+                  setTargetVal(p.targetLocale)
+                  setError('')
+                }}
+              >
+                {p.sourceLocale} → {p.targetLocale}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p>Choose a preset or enter full locale codes, including the region.</p>
         <datalist id="locales">
           {locales.map((l) => (
             <option value={l} key={l}>
@@ -1060,24 +1261,37 @@ function LanguageDialog({
             </option>
           ))}
         </datalist>
-        {(['Source', 'Target'] as const).map((field) => (
-          <label key={field}>
-            {field} locale
+        <div className="form-row">
+          <label>
+            Source locale
             <input
-              name={field}
+              name="Source"
               list="locales"
               required
-              defaultValue={field === 'Source' ? scope.sourceLocale : scope.targetLocale}
+              disabled={disabled || busy}
+              value={sourceVal}
+              onChange={(e) => setSourceVal(e.target.value)}
             />
           </label>
-        ))}
+          <label>
+            Target locale
+            <input
+              name="Target"
+              list="locales"
+              required
+              disabled={disabled || busy}
+              value={targetVal}
+              onChange={(e) => setTargetVal(e.target.value)}
+            />
+          </label>
+        </div>
         {error && <p role="alert">{error}</p>}
         <footer>
-          <button type="button" onClick={close}>
+          <button type="button" disabled={busy} onClick={close}>
             Cancel
           </button>
-          <button className="primary" disabled={disabled}>
-            Apply
+          <button className="primary" disabled={disabled || busy}>
+            {busy ? 'Saving…' : 'Apply'}
           </button>
         </footer>
       </form>

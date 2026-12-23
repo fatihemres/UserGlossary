@@ -143,18 +143,26 @@ export async function startDatabase(rev1 = false) {
           'utf8',
         ),
       )
+    const v2M23 = async () =>
+      admin.query(
+        await readFile(
+          new URL('../supabase/migrations/202612230008_v2_m23_merge_and_pairs.sql', import.meta.url),
+          'utf8',
+        ),
+      )
     if (!rev1) {
       await upgrade()
       await release()
       await safeupdate()
       await v2Terminology()
+      await v2M23()
     }
     await admin.query('insert into auth.users values ($1),($2),($3)', [member, colleague, outsider])
     await admin.query('insert into public.provisioned_members(user_id) values ($1),($2)', [
       member,
       colleague,
     ])
-    return { admin, connect, stop, upgrade, release, safeupdate, v2Terminology }
+    return { admin, connect, stop, upgrade, release, safeupdate, v2Terminology, v2M23 }
   } catch (error) {
     await stop()
     throw error

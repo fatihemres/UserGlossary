@@ -1,5 +1,5 @@
 import { test, expect } from 'vitest'
-import { formats, grid, headers } from '../../src/formats/common'
+import { formats, grid, headers, v1Headers } from '../../src/formats/common'
 import { parseFile, prepare } from '../../src/formats'
 import { delimited, parseDelimited, parseJSON, parseMarkdown } from '../../src/formats/text'
 import { mapping, preview, review } from '../../src/domain/preview'
@@ -61,24 +61,62 @@ test('Markdown and JSON with alternative first can re-enter an empty scope with 
     expect(result.every((c) => !c.error)).toBe(true)
   }
 })
-const literal = ["'=literal", "'@handle", "''", "'=1\nΩ", "'Pilot", 'en-US', 'tr-TR']
+const literal = [
+  "'=literal",
+  "'@handle",
+  "''",
+  'General',
+  '',
+  '',
+  '',
+  '',
+  '',
+  '',
+  '',
+  '',
+  '',
+  '',
+  "'=1\nΩ",
+  "'Pilot",
+  'en-US',
+  'tr-TR',
+]
 for (const ext of ['csv', 'tsv', 'txt'])
   test(ext + ' requires explicit encoding before removing an apostrophe', async () => {
     const sep = ext === 'csv' ? ',' : '\t'
     const parse = (text: string) => parseFile(new File([text], 'test.' + ext))
     const raw = [headers, literal].map((r) => r.map((v) => '"' + v + '"').join(sep)).join('\r\n')
     expect((await parse(raw)).rows).toEqual([literal])
-    const risky = ['=1+1', '@handle', 'General', "'=literal", 'Pilot', 'en-US', 'tr-TR']
+    const risky = [
+      '=1+1',
+      '@handle',
+      'All',
+      'General',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      "'=literal",
+      'Pilot',
+      'en-US',
+      'tr-TR',
+    ]
     const marked = delimited([literal, risky], sep)
     expect(marked).toContain('"\'=1+1"')
     expect(marked).toContain('"\'\'=literal"')
     expect((await parse(marked)).rows).toEqual([literal, risky])
-    await expect(parse(marked.replace('apostrophe-v1', 'unknown'))).rejects.toThrow('encoding')
+    await expect(parse(marked.replace('apostrophe-v2', 'unknown'))).rejects.toThrow('encoding')
   })
 test('clipboard keeps literal apostrophes with and without matching headers', () => {
   const values = ["'=literal", "'@handle", 'General', "''", 'Pilot', 'en-US', 'tr-TR']
   for (const header of [true, false]) {
-    const text = (header ? [headers, values] : [values]).map((r) => r.join('\t')).join('\n')
+    const text = (header ? [v1Headers, values] : [values]).map((r) => r.join('\t')).join('\n')
     expect(parseDelimited(text, '\t', header).rows[0]).toEqual(values)
   }
 })
@@ -118,11 +156,16 @@ test('common export rows follow locale order and stable ID ties, ignoring blank 
   ], accounts: [{ ...empty.accounts[0], notes: '  ' }], products: [{ ...empty.products[0], notes: '\t' }] }
   const file = prepare(data, scope, [])
   const json = JSON.parse(String(await file.encode('json')))
-  expect(json.rows.map((r: string[]) => r[1])).toEqual(['Arama', 'Çağrı', 'Arama', 'Ara'])
-  expect(json.metadata.accountNotes).toBe('')
+  expect(json.entries.map((r: { target: string }) => r.target)).toEqual(['Arama', 'Çağrı', 'Arama', 'Ara'])
+  expect(json.metadata).not.toHaveProperty('accountNotes')
   expect(json.metadata).not.toHaveProperty('Product notes for Mobile')
   expect(file.text).not.toMatch(/Account notes|Product notes/)
-  expect(parseMarkdown(file.text).rows.map(r => r.slice(0, 4))).toEqual(json.rows.map((r: string[]) => r.slice(0, 4)))
+  const expectedRows = parseJSON(JSON.stringify(json)).rows
+  expect(parseMarkdown(file.text).rows.map((r) => [r[0], r[1], r[2], r[14]])).toEqual(
+    expectedRows.map((r) => [r[0], r[1], r[2], r[14]]),
+  )
   for (const ext of ['csv', 'tsv', 'txt'] as const)
-    expect(parseDelimited(String(await file.encode(ext)).slice(1), ext === 'csv' ? ',' : '\t').rows).toEqual(json.rows)
+    expect(
+      parseDelimited(String(await file.encode(ext)).slice(1), ext === 'csv' ? ',' : '\t').rows,
+    ).toEqual(expectedRows)
 })

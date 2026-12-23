@@ -1,0 +1,535 @@
+import { assess, type Scope, type Term } from './glossary'
+import {
+  collectProposedCategories,
+  resolveCategoryId,
+  review,
+  type Candidate,
+  type ProposedCategory,
+} from './preview'
+import {
+  computeTermDiffs,
+  type CustomerMergeItem,
+} from './customerMerge'
+import type { Snapshot } from './model'
+import { maxBatchBytes, maxBatchRows, type Grid } from '../formats/common'
+
+const encoder = new TextEncoder()
+const csvFormulaRisk = /^(?:[\s\uFEFF]*[=+@\-＝＋＠－]|[\t\r\n]|')/
+
+export type RejectedImportRow = {
+  rawRowIndex: number
+  rowNumber: number
+  reason: string
+}
+
+/**
+ * Revalidate strictly the non-error subset of preview rows against the live
+ * snapshot so duplicates, blank-note conflicts, contextual alternatives, and
+ * proposed new categories reflect the exact remaining entries to be committed.
+ */
+export function revalidateValidEntries(
+  checks: readonly (Candidate & { warning: string })[],
+  snapshot: Snapshot,
+) {
+  const rejected: RejectedImportRow[] = []
+  const validSourceIndices: number[] = []
+  const validCandidates: Candidate[] = []
+
+  for (let i = 0; i < checks.length; i++) {
+    const c = checks[i]
+    if (c.error) {
+      rejected.push({ rawRowIndex: i, rowNumber: i + 1, reason: c.error })
+    } else {
+      validSourceIndices.push(i)
+      validCandidates.push({
+        term: c.term,
+        error: '',
+        provided: c.provided,
+        pendingCategory: c.pendingCategory,
+      })
+    }
+  }
+
+  const revalidatedChecks = review(validCandidates, snapshot, true)
+  const remainingInvalid = revalidatedChecks.filter((c) => Boolean(c.error)).length
+  const warningCount = revalidatedChecks.filter((c) => Boolean(c.warning)).length
+  const validTerms = revalidatedChecks.filter((c) => !c.error).map((c) => c.term)
+  const proposedCategories: ProposedCategory[] = collectProposedCategories(
+    revalidatedChecks.map((c) => ({
+      committable: !c.error,
+      categoryId: c.term.categoryId,
+      pendingCategory: c.pendingCategory,
+    })),
+  )
+
+  return {
+    rejected,
+    validSourceIndices,
+    revalidatedChecks,
+    validTerms,
+    proposedCategories,
+    remainingInvalid,
+    warningCount,
+    hasConflicts: warningCount > 0,
+  }
+}
+
+/**
+ * Build a UTF-8 (with BOM) formula-safe CSV report of rejected import rows,
+ * preserving each row's 1-based original row number, exact rejection reason,
+ * and verbatim original columns so users can correct and re-import them.
+ */
+export function buildRejectedRowsCsv(
+  grid: Grid,
+  rejected: readonly RejectedImportRow[],
+): string {
+  const escapeCsvCell = (s: string) =>
+    '"' + (csvFormulaRisk.test(s) ? "'" : '') + s.replaceAll('"', '""') + '"'
+  const headerRow = ['Original row', 'Rejection reason', ...grid.columns]
+  const dataRows = rejected.map((r) => [
+    String(r.rowNumber),
+    r.reason,
+    ...(grid.rows[r.rawRowIndex] ?? []),
+  ])
+  return (
+    '\uFEFF' +
+    [headerRow, ...dataRows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n')
+  )
+}
+
+/**
+ * Resolve pending category placeholders on Terms before persisting.
+ */
+export function resolveTermCategories(
+  terms: readonly Term[],
+  createdByFold: ReadonlyMap<string, string>,
+): Term[] {
+  return terms.map((t) => ({
+    ...t,
+    categoryId: resolveCategoryId(t.categoryId, createdByFold),
+  }))
+}
+
+/**
+ * Resolve pending category placeholders on CustomerMergeItems before persisting.
+ */
+export function resolveMergeItemCategories(
+  items: readonly CustomerMergeItem[],
+  createdByFold: ReadonlyMap<string, string>,
+): CustomerMergeItem[] {
+  return items.map((item) => ({
+    ...item,
+    term: {
+      ...item.term,
+      categoryId: resolveCategoryId(item.term.categoryId, createdByFold),
+    },
+  }))
+}
+
+/**
+ * Order terms so blank-note base translations precede noted alternatives across
+ * batch boundaries, then partition into bounded batches obeying <= 500 rows
+ * and <= 4 MiB serialized JSON.
+ */
+export function planImportBatches(
+  terms: readonly Term[],
+  rowLimit = maxBatchRows,
+  byteLimit = maxBatchBytes,
+): Term[][] {
+  if (terms.length === 0) return []
+  const ordered = [
+    ...terms.filter((t) => !t.notes.trim()),
+    ...terms.filter((t) => Boolean(t.notes.trim())),
+  ]
+  const batches: Term[][] = []
+  let current: Term[] = []
+  let currentBytes = 2
+
+  for (const term of ordered) {
+    const itemBytes = encoder.encode(JSON.stringify(term)).length + 1
+    if (
+      current.length > 0 &&
+      (current.length >= rowLimit || currentBytes + itemBytes > byteLimit)
+    ) {
+      batches.push(current)
+      current = []
+      currentBytes = 2
+    }
+    current.push(term)
+    currentBytes += itemBytes
+  }
+  if (current.length > 0) batches.push(current)
+  return batches
+}
+
+export type MergeBatchPayload = Record<string, unknown>
+
+export function serializeMergeItem(item: CustomerMergeItem): MergeBatchPayload {
+  if (item.mergeAction === 'create') {
+    return {
+      mergeAction: 'create',
+      accountId: item.term.accountId,
+      productId: item.term.productId,
+      categoryId: item.term.categoryId,
+      sourceLocale: item.term.sourceLocale,
+      targetLocale: item.term.targetLocale,
+      source: item.term.source,
+      target: item.term.target,
+      partOfSpeech: item.term.partOfSpeech ?? null,
+      provenance: 'customer_glossary',
+      examples: item.term.examples ?? [],
+      notes: item.term.notes,
+    }
+  }
+  // Omit unprovided fields on update so server preserves existing metadata defensively too
+  const payload: MergeBatchPayload = {
+    mergeAction: 'update',
+    id: item.id,
+    revision: item.revision,
+    source: item.term.source,
+    target: item.term.target,
+  }
+  if (item.provided.category) payload.categoryId = item.term.categoryId
+  if (item.provided.partOfSpeech) payload.partOfSpeech = item.term.partOfSpeech
+  if (item.provided.examples) payload.examples = item.term.examples ?? []
+  if (item.provided.notes) payload.notes = item.term.notes
+  return payload
+}
+
+/**
+ * Partition Customer Glossary merge items into bounded sequential batches:
+ * all 'update' items precede 'create' items (with blank-note creates ahead
+ * of noted alternatives), obeying <= 500 items and <= 4 MiB per batch.
+ */
+export function planMergeBatches(
+  items: readonly CustomerMergeItem[],
+  rowLimit = maxBatchRows,
+  byteLimit = maxBatchBytes,
+): MergeBatchPayload[][] {
+  if (items.length === 0) return []
+  const updates = items.filter((i) => i.mergeAction === 'update')
+  const creates = items.filter((i) => i.mergeAction === 'create')
+  const ordered: CustomerMergeItem[] = [
+    ...updates,
+    ...creates.filter((c) => !c.term.notes.trim()),
+    ...creates.filter((c) => Boolean(c.term.notes.trim())),
+  ]
+  const batches: MergeBatchPayload[][] = []
+  let current: MergeBatchPayload[] = []
+  let currentBytes = 2
+
+  for (const item of ordered) {
+    const serialized = serializeMergeItem(item)
+    const itemBytes = encoder.encode(JSON.stringify(serialized)).length + 1
+    if (
+      current.length > 0 &&
+      (current.length >= rowLimit || currentBytes + itemBytes > byteLimit)
+    ) {
+      batches.push(current)
+      current = []
+      currentBytes = 2
+    }
+    current.push(serialized)
+    currentBytes += itemBytes
+  }
+  if (current.length > 0) batches.push(current)
+  return batches
+}
+
+/**
+ * Reconcile candidate create terms against a freshly fetched live snapshot so
+ * interrupted or retried multi-batch imports skip already-committed records
+ * without creating duplicates and re-validate remaining terms for new conflicts.
+ */
+export function reconcileRemainingTerms(allTerms: readonly Term[], freshSnapshot: Snapshot) {
+  const index = new Map<string, Term[]>()
+  for (const existing of freshSnapshot.entries) {
+    const key = existing.source.trim().normalize().toLocaleLowerCase(existing.sourceLocale)
+    let bucket = index.get(key)
+    if (!bucket) {
+      bucket = []
+      index.set(key, bucket)
+    }
+    bucket.push(existing)
+  }
+
+  const alreadySaved: Term[] = []
+  const remaining: Term[] = []
+
+  for (const term of allTerms) {
+    const key = term.source.trim().normalize().toLocaleLowerCase(term.sourceLocale)
+    const bucket = index.get(key) ?? []
+    const { duplicates } = assess(bucket, term)
+    if (duplicates.length > 0) alreadySaved.push(term)
+    else remaining.push(term)
+  }
+
+  const checks = review(
+    remaining.map((term) => ({ term, error: '' })),
+    freshSnapshot,
+    true,
+  )
+  return {
+    alreadySaved,
+    remaining,
+    checks,
+    invalidCount: checks.filter((c) => Boolean(c.error)).length,
+    hasConflicts: checks.some((c) => Boolean(c.warning)),
+  }
+}
+
+/**
+ * Reconcile interrupted Customer Glossary merge items against a fresh snapshot:
+ * - Already-created terms matching an active entry are skipped (zero duplicates).
+ * - Already-updated entries whose fields already match target state are skipped (zero repeated updates).
+ * - Un-updated customer entries refresh their optimistic revision safely.
+ * - Any entry no longer active or no longer customer_glossary is flagged cleanly.
+ */
+export function reconcileRemainingMergeItems(
+  allItems: readonly CustomerMergeItem[],
+  freshSnapshot: Snapshot,
+) {
+  const byId = new Map(freshSnapshot.entries.map((e) => [e.id, e]))
+  const bySource = new Map<string, Term[]>()
+  for (const e of freshSnapshot.entries) {
+    const key = e.source.trim().normalize().toLocaleLowerCase(e.sourceLocale)
+    let bucket = bySource.get(key)
+    if (!bucket) {
+      bucket = []
+      bySource.set(key, bucket)
+    }
+    bucket.push(e)
+  }
+
+  const alreadySaved: CustomerMergeItem[] = []
+  const remaining: CustomerMergeItem[] = []
+  let invalidCount = 0
+
+  for (const item of allItems) {
+    if (item.mergeAction === 'update') {
+      const freshEntry = byId.get(item.id)
+      if (!freshEntry || freshEntry.provenance !== 'customer_glossary') {
+        invalidCount++
+        continue
+      }
+      const diffs = computeTermDiffs(freshEntry, item.term, freshSnapshot)
+      if (diffs.length === 0) {
+        alreadySaved.push(item)
+      } else {
+        remaining.push({
+          ...item,
+          revision: freshEntry.revision,
+        })
+      }
+    } else {
+      const key = item.term.source.trim().normalize().toLocaleLowerCase(item.term.sourceLocale)
+      const bucket = bySource.get(key) ?? []
+      const { duplicates } = assess(bucket, item.term)
+      if (duplicates.length > 0) alreadySaved.push(item)
+      else remaining.push(item)
+    }
+  }
+
+  // Check remaining creates/updates against fresh snapshot for new conflicts
+  const simulated = freshSnapshot.entries.map((e) => {
+    const upd = remaining.find((r) => r.mergeAction === 'update' && r.id === e.id)
+    return upd ? { ...upd.term, archivedAt: null } : e
+  })
+  let hasConflicts = false
+  for (const item of remaining) {
+    const { duplicates, alternatives, needsNote } = assess(simulated, item.term)
+    if (duplicates.length > 0 || needsNote) invalidCount++
+    else {
+      if (alternatives.length > 0) hasConflicts = true
+      if (item.mergeAction === 'create') simulated.push({ ...item.term, archivedAt: null })
+    }
+  }
+
+  return {
+    alreadySaved,
+    remaining,
+    invalidCount,
+    hasConflicts,
+  }
+}
+
+export type ImportBatchProgress = {
+  status: 'running' | 'cancelled' | 'failed' | 'completed'
+  totalTerms: number
+  committedTerms: number
+  skippedExisting: number
+  remainingTerms: number
+  completedBatches: number
+  totalBatches: number
+  currentBatch: number
+  lastError: string
+}
+
+export type ChunkedImportDeps = {
+  scope: Scope
+  startRevision: number
+  reviewed: boolean
+  terms: readonly Term[]
+  skippedExisting?: number
+  rowLimit?: number
+  byteLimit?: number
+  isCancelled: () => boolean
+  isOnline: () => boolean
+  submitBatch: (
+    context: Scope & { destination: null; revision: number; reviewed: boolean },
+    items: Term[],
+  ) => Promise<void>
+  explainError: (err: unknown) => string
+  onProgress: (progress: ImportBatchProgress) => void
+}
+
+async function runBatchSequence<T>(opts: {
+  batches: T[][]
+  totalPending: number
+  skippedExisting: number
+  scope: Scope
+  startRevision: number
+  reviewed: boolean
+  isCancelled: () => boolean
+  isOnline: () => boolean
+  submitBatch: (
+    context: Scope & { destination: null; revision: number; reviewed: boolean },
+    items: T[],
+  ) => Promise<void>
+  explainError: (err: unknown) => string
+  onProgress: (progress: ImportBatchProgress) => void
+}): Promise<ImportBatchProgress> {
+  const { batches, totalPending, skippedExisting } = opts
+  const totalTerms = totalPending + skippedExisting
+  let committedTerms = 0
+  let completedBatches = 0
+  let revision = opts.startRevision
+
+  const makeProgress = (
+    status: ImportBatchProgress['status'],
+    currentBatch: number,
+    lastError = '',
+  ): ImportBatchProgress => ({
+    status,
+    totalTerms,
+    committedTerms,
+    skippedExisting,
+    remainingTerms: Math.max(0, totalPending - committedTerms),
+    completedBatches,
+    totalBatches: batches.length,
+    currentBatch,
+    lastError,
+  })
+
+  if (batches.length === 0) {
+    const done = makeProgress('completed', 0)
+    opts.onProgress(done)
+    return done
+  }
+
+  for (let i = 0; i < batches.length; i++) {
+    if (opts.isCancelled()) {
+      const stopped = makeProgress('cancelled', i)
+      opts.onProgress(stopped)
+      return stopped
+    }
+    if (!opts.isOnline()) {
+      const offline = makeProgress(
+        'failed',
+        i + 1,
+        'Connection lost before starting batch ' + (i + 1) + '. Reconnect and resume remaining terms.',
+      )
+      opts.onProgress(offline)
+      return offline
+    }
+
+    opts.onProgress(makeProgress('running', i + 1))
+    const chunk = batches[i]
+    try {
+      await opts.submitBatch(
+        {
+          ...opts.scope,
+          destination: null,
+          revision,
+          reviewed: opts.reviewed,
+        },
+        chunk,
+      )
+      committedTerms += chunk.length
+      completedBatches = i + 1
+      revision += chunk.length
+      opts.onProgress(
+        makeProgress(completedBatches === batches.length ? 'completed' : 'running', i + 1),
+      )
+    } catch (err) {
+      const failed = makeProgress(
+        'failed',
+        i + 1,
+        `Batch ${i + 1} of ${batches.length} failed: ${opts.explainError(err)}`,
+      )
+      opts.onProgress(failed)
+      return failed
+    }
+  }
+
+  return makeProgress('completed', batches.length)
+}
+
+/**
+ * Execute validated create import terms in sequential, revision-chained server batches.
+ */
+export async function runChunkedImport(deps: ChunkedImportDeps): Promise<ImportBatchProgress> {
+  const batches = planImportBatches(deps.terms, deps.rowLimit, deps.byteLimit)
+  return runBatchSequence({
+    batches,
+    totalPending: deps.terms.length,
+    skippedExisting: deps.skippedExisting ?? 0,
+    scope: deps.scope,
+    startRevision: deps.startRevision,
+    reviewed: deps.reviewed,
+    isCancelled: deps.isCancelled,
+    isOnline: deps.isOnline,
+    submitBatch: deps.submitBatch,
+    explainError: deps.explainError,
+    onProgress: deps.onProgress,
+  })
+}
+
+export type ChunkedMergeDeps = {
+  scope: Scope
+  startRevision: number
+  reviewed: boolean
+  items: readonly CustomerMergeItem[]
+  skippedExisting?: number
+  rowLimit?: number
+  byteLimit?: number
+  isCancelled: () => boolean
+  isOnline: () => boolean
+  submitBatch: (
+    context: Scope & { destination: null; revision: number; reviewed: boolean },
+    items: MergeBatchPayload[],
+  ) => Promise<void>
+  explainError: (err: unknown) => string
+  onProgress: (progress: ImportBatchProgress) => void
+}
+
+/**
+ * Execute validated Customer Glossary merge (update + create) items in sequential,
+ * revision-chained server batches with cancellation and safe retry support.
+ */
+export async function runChunkedMerge(deps: ChunkedMergeDeps): Promise<ImportBatchProgress> {
+  const batches = planMergeBatches(deps.items, deps.rowLimit, deps.byteLimit)
+  return runBatchSequence({
+    batches,
+    totalPending: deps.items.length,
+    skippedExisting: deps.skippedExisting ?? 0,
+    scope: deps.scope,
+    startRevision: deps.startRevision,
+    reviewed: deps.reviewed,
+    isCancelled: deps.isCancelled,
+    isOnline: deps.isOnline,
+    submitBatch: deps.submitBatch,
+    explainError: deps.explainError,
+    onProgress: deps.onProgress,
+  })
+}
