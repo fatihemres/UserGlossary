@@ -185,6 +185,36 @@ export async function startDatabase(rev1 = false) {
           'utf8',
         ),
       )
+    const v2SecurityHardening = async () =>
+      admin.query(
+        await readFile(
+          new URL(
+            '../supabase/migrations/202612230013_v2_m25_security_hardening.sql',
+            import.meta.url,
+          ),
+          'utf8',
+        ),
+      )
+    const v2BatchPerf = async () =>
+      admin.query(
+        await readFile(
+          new URL(
+            '../supabase/migrations/202612230014_v2_m25_batch_performance.sql',
+            import.meta.url,
+          ),
+          'utf8',
+        ),
+      )
+    const v2SnapshotPerf = async () =>
+      admin.query(
+        await readFile(
+          new URL(
+            '../supabase/migrations/202612230015_v2_m25_snapshot_and_rls_performance.sql',
+            import.meta.url,
+          ),
+          'utf8',
+        ),
+      )
     if (!rev1) {
       await upgrade()
       await release()
@@ -195,6 +225,9 @@ export async function startDatabase(rev1 = false) {
       await v2Rpcs()
       await v2PermissionsAndAudit()
       await v2DetailedAudit()
+      await v2SecurityHardening()
+      await v2BatchPerf()
+      await v2SnapshotPerf()
     }
     await admin.query('insert into auth.users values ($1),($2),($3),($4)', [
       member,
@@ -229,6 +262,9 @@ export async function startDatabase(rev1 = false) {
       v2Rpcs,
       v2PermissionsAndAudit,
       v2DetailedAudit,
+      v2SecurityHardening,
+      v2BatchPerf,
+      v2SnapshotPerf,
     }
   } catch (error) {
     await stop()

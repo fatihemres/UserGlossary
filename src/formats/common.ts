@@ -65,7 +65,7 @@ export const usage =
 
 export const maxBytes = 16 * 1024 * 1024
 export const maxRows = 25000
-export const maxBatchRows = 500
+export const maxBatchRows = 250
 export const maxBatchBytes = 4 * 1024 * 1024
 export const maxColumns = 32
 

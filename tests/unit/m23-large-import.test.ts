@@ -47,14 +47,14 @@ function makeTerm(i: number, notes = ''): Term {
 }
 
 describe('M2.3 Large glossary import batching, validation, cancellation & duplicate-free retry', () => {
-  it('plans bounded <=500-row and <=4 MiB batches with blank-note bases ordered ahead of noted alternatives', () => {
+  it('plans bounded <=250-row and <=4 MiB batches with blank-note bases ordered ahead of noted alternatives', () => {
     const terms: Term[] = [
       { ...makeTerm(0, 'Noted alternative first'), source: 'Shared', target: 'Alternatif' },
       ...Array.from({ length: 1200 }, (_, i) => makeTerm(i + 1, i % 3 === 0 ? 'Note ' + i : '')),
       { ...makeTerm(1201, ''), source: 'Shared', target: 'Temel' },
     ]
     const batches = planImportBatches(terms)
-    expect(batches.length).toBe(3)
+    expect(batches.length).toBe(Math.ceil(terms.length / maxBatchRows))
     expect(batches.every((b) => b.length <= maxBatchRows)).toBe(true)
     expect(batches.reduce((sum, b) => sum + b.length, 0)).toBe(terms.length)
     // Blank-note base for "Shared" is placed in Batch 1 ahead of noted alternative in later batch
@@ -95,22 +95,22 @@ describe('M2.3 Large glossary import batching, validation, cancellation & duplic
       onProgress: (p) => progressLog.push(p),
     })
 
-    expect(seenSizes).toEqual([500, 500])
-    expect(seenRevisions).toEqual([40, 540])
+    expect(seenSizes).toEqual([maxBatchRows, maxBatchRows])
+    expect(seenRevisions).toEqual([40, 40 + maxBatchRows])
     expect(result).toMatchObject({
       status: 'cancelled',
       totalTerms: 1250,
-      committedTerms: 1000,
-      remainingTerms: 250,
+      committedTerms: maxBatchRows * 2,
+      remainingTerms: 1250 - maxBatchRows * 2,
       completedBatches: 2,
-      totalBatches: 3,
+      totalBatches: Math.ceil(1250 / maxBatchRows),
     })
     expect(progressLog.at(-1)?.status).toBe('cancelled')
   })
 
   it('reconciles interrupted/ambiguous batches against a fresh snapshot with zero duplicate records', async () => {
     const terms = Array.from({ length: 1200 }, (_, i) => makeTerm(i))
-    // Simulate Batch 1 (500) + ambiguous Batch 2 (500) already persisted on the server
+    // Simulate Batch 1 + ambiguous Batch 2 already persisted on the server
     const committedOnServer = planImportBatches(terms)
       .slice(0, 2)
       .flat()
@@ -122,13 +122,14 @@ describe('M2.3 Large glossary import batching, validation, cancellation & duplic
     }
 
     const reconciled = reconcileRemainingTerms(terms, freshSnapshot)
-    expect(reconciled.alreadySaved).toHaveLength(1000)
-    expect(reconciled.remaining).toHaveLength(200)
+    expect(reconciled.alreadySaved).toHaveLength(maxBatchRows * 2)
+    expect(reconciled.remaining).toHaveLength(1200 - maxBatchRows * 2)
     expect(reconciled.invalidCount).toBe(0)
     expect(reconciled.hasConflicts).toBe(false)
 
-    // Resume commits ONLY the 200 remaining terms starting from fresh revision 1010
+    // Resume commits ONLY the remaining terms starting from fresh revision 1010
     const committedChunks: Term[][] = []
+    let expectedRev = freshSnapshot.revision
     const resumed = await runChunkedImport({
       scope,
       startRevision: freshSnapshot.revision,
@@ -138,20 +139,22 @@ describe('M2.3 Large glossary import batching, validation, cancellation & duplic
       isCancelled: () => false,
       isOnline: () => true,
       submitBatch: async (ctx, items) => {
-        expect(ctx.revision).toBe(1010)
+        expect(ctx.revision).toBe(expectedRev)
+        expectedRev += items.length
         committedChunks.push(items)
       },
       explainError: (e) => String(e),
       onProgress: () => {},
     })
 
-    expect(committedChunks).toHaveLength(1)
-    expect(committedChunks[0]).toHaveLength(200)
+    const remainingCount = 1200 - maxBatchRows * 2
+    expect(committedChunks).toHaveLength(Math.ceil(remainingCount / maxBatchRows))
+    expect(committedChunks.reduce((s, c) => s + c.length, 0)).toBe(remainingCount)
     expect(resumed).toMatchObject({
       status: 'completed',
       totalTerms: 1200,
-      committedTerms: 200,
-      skippedExisting: 1000,
+      committedTerms: remainingCount,
+      skippedExisting: maxBatchRows * 2,
       remainingTerms: 0,
     })
   })
@@ -190,7 +193,7 @@ describe('M2.3 Large glossary import batching, validation, cancellation & duplic
     )
     const parsedXlsx = parseWorkbook(xlsxBytes, false)
     expect(parsedXlsx.rows).toHaveLength(2500)
-    expect(planImportBatches(preview(parsedXlsx, mapping(parsedXlsx, scope), emptySnapshot, scope).map((c) => c.term))).toHaveLength(5)
+    expect(planImportBatches(preview(parsedXlsx, mapping(parsedXlsx, scope), emptySnapshot, scope).map((c) => c.term))).toHaveLength(Math.ceil(2500 / maxBatchRows))
 
     // Exceeding 25,000 rows fails with actionable message
     const tooMany = Array.from({ length: maxRows + 1 }, (_, i) => `S${i}\tT${i}`).join('\n')

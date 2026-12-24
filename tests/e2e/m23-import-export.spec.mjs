@@ -290,7 +290,7 @@ test('M2.3: large multi-batch import (2,200 rows) validates upfront, cancels cle
   await login(page, colleague)
   await field(page, 'Account').selectOption(accountId)
 
-  // Build 2,200-row external Xbench TXT (5 batches: 500+500+500+500+200) with literal quotes
+  // Build 2,200-row external Xbench TXT (9 batches: 8*250 + 200) with literal quotes
   // AND a noted alternative on row 1 paired with its blank-note base on row 2,200 (cross-batch!).
   const lines = ['CrossBatch\tAlternatif\tContext note for alternative']
   for (let i = 1; i < 2199; i++) {
@@ -309,7 +309,7 @@ test('M2.3: large multi-batch import (2,200 rows) validates upfront, cancels cle
 
   // Upfront validation across all 2,200 rows + responsive windowed preview (100 DOM rows, not 2,200!)
   await expect(modal(page)).toContainText('Preview · 2200 rows · 0 errors · 1 warnings')
-  await expect(modal(page)).toContainText('5 bounded batches')
+  await expect(modal(page)).toContainText('9 bounded batches')
   await expect(modal(page).locator('.preview > div')).toHaveCount(101) // 1 header + 100 windowed rows
   await modal(page).getByRole('button', { name: 'Warnings (1)' }).click()
   await expect(modal(page).locator('.preview')).toContainText('CrossBatch')
@@ -358,31 +358,31 @@ test('M2.3: large multi-batch import (2,200 rows) validates upfront, cancels cle
   await button(modal(page), 'Stop after current batch').click()
   holdBatch2()
 
-  // Verify clean partial cancellation after Batch 2 (1,000 saved, 1,200 remaining)
+  // Verify clean partial cancellation after Batch 2 (500 saved, 1,700 remaining)
   await expect(modal(page)).toContainText('Import stopped')
-  await expect(modal(page)).toContainText('Saved: 1,000 of 2,200')
-  await expect(modal(page)).toContainText('Remaining: 1,200')
+  await expect(modal(page)).toContainText('Saved: 500 of 2,200')
+  await expect(modal(page)).toContainText('Remaining: 1,700')
   const countAfterCancel = (
     await c.query('select count(*)::int n from public.glossary_entries where account_id = $1 and archived_at is null', [
       accountId,
     ])
   ).rows[0].n
-  expect(countAfterCancel).toBe(1000)
+  expect(countAfterCancel).toBe(500)
 
   // Resume remaining -> Batch 3 commits on server but drops response (502) -> partial error reported
-  await button(modal(page), 'Resume remaining (1,200)').click()
+  await button(modal(page), 'Resume remaining (1,700)').click()
   await expect(modal(page)).toContainText('Import interrupted')
-  await expect(modal(page)).toContainText('Batch 1 of 3 failed')
+  await expect(modal(page)).toContainText('Batch 1 of 7 failed')
   const countAfterAmbiguous = (
     await c.query('select count(*)::int n from public.glossary_entries where account_id = $1 and archived_at is null', [
       accountId,
     ])
   ).rows[0].n
-  expect(countAfterAmbiguous).toBe(1500)
+  expect(countAfterAmbiguous).toBe(750)
 
-  // Second Resume reconciles against fresh snapshot: automatically skips all 1,500 already-saved rows
-  // (including ambiguous Batch 3!) and commits the final 700 rows with ZERO duplicates!
-  await button(modal(page), 'Resume remaining (1,200)').click()
+  // Second Resume reconciles against fresh snapshot: automatically skips all 750 already-saved rows
+  // (including ambiguous Batch 3!) and commits the final 1,450 rows with ZERO duplicates!
+  await button(modal(page), 'Resume remaining (1,700)').click()
   await expect(modal(page)).toHaveCount(0, { timeout: 30000 })
 
   const finalCount = (

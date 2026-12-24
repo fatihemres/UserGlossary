@@ -77,6 +77,9 @@ test('M2.4 DB: V1-to-V2 upgrade refuses automatic Admin promotion, requires expl
     await db.v2Rpcs()
     await db.v2PermissionsAndAudit()
     await db.v2DetailedAudit()
+    await db.v2SecurityHardening()
+    await db.v2BatchPerf()
+    await db.v2SnapshotPerf()
 
     const membersAfter = (
       await db.admin.query(
@@ -1145,6 +1148,65 @@ test('M2.4 Final DB: detailed 8-field audit snapshots, grouped multi-chunk batch
       await assert.rejects(auditBatch(badClient, sharedImportBatchId, 1, 10), { code: '42501' })
       await assert.rejects(accessPage(badClient, {}), { code: '42501' })
     }
+  } finally {
+    await db.stop()
+  }
+})
+
+test('M2.5 DB: migration 013 serializes concurrent last-admin mutations and permanently rejects pre-revocation JWTs after reactivation', async () => {
+  const db = await startDatabase()
+  try {
+    // Promote colleague so there are exactly 2 active Admins: member & colleague
+    await db.admin.query('select glossary_private.admin_upsert_member_v2($1,$2,$3,$4,false,$5,$6,$7)', [
+      member,
+      colleague,
+      'Deniz Kaya',
+      'admin',
+      '{}',
+      '[]',
+      'update_user',
+    ])
+
+    // 1. Concurrent last-admin race: two separate connections race to suspend member and colleague simultaneously!
+    const conn1 = await db.connect(undefined)
+    const conn2 = await db.connect(undefined)
+    await conn1.query('begin')
+    await conn2.query('begin')
+    // Conn1 acquires advisory lock inside guard_last_admin() when suspending colleague
+    await conn1.query('select glossary_private.admin_set_status($1,$2,false)', [member, colleague])
+    // Conn2 starts suspending member concurrently -> MUST block on pg_advisory_xact_lock until conn1 commits, then fail!
+    const conn2Promise = conn2.query('select glossary_private.admin_set_status($1,$2,false)', [
+      colleague,
+      member,
+    ])
+    await new Promise((r) => setTimeout(r, 80))
+    await conn1.query('commit')
+    await assert.rejects(conn2Promise, /Last active administrator cannot be removed or suspended/)
+    await conn2.query('rollback')
+    const activeAdmins = Number(
+      (await db.admin.query("select count(*) cnt from public.provisioned_members where active = true and role = 'admin'"))
+        .rows[0].cnt,
+    )
+    assert.equal(activeAdmins, 1)
+
+    // 2. Pre-suspension JWT (old iat) stays rejected EVEN AFTER reactivation, while fresh post-cutoff JWT succeeds!
+    const cPmOld = await db.connect(colleague)
+    const oldIat = Math.floor(Date.now() / 1000) - 30
+    await cPmOld.query("select set_config('request.jwt.claims',$1,false)", [
+      JSON.stringify({ sub: colleague, is_anonymous: false, iat: oldIat }),
+    ])
+    // Reactivate colleague -> old pre-suspension JWT MUST STILL BE REJECTED!
+    await db.admin.query('select glossary_private.admin_set_status($1,$2,true)', [member, colleague])
+    await assert.rejects(cPmOld.query('select public.glossary_me()'), { code: '42501' })
+    await assert.rejects(cPmOld.query('select public.glossary_revision()'), { code: '42501' })
+
+    // Fresh JWT issued strictly after tokens_valid_after succeeds immediately!
+    const freshIat = Math.floor(Date.now() / 1000) + 5
+    await cPmOld.query("select set_config('request.jwt.claims',$1,false)", [
+      JSON.stringify({ sub: colleague, is_anonymous: false, iat: freshIat }),
+    ])
+    const meOk = (await cPmOld.query('select public.glossary_me() me')).rows[0].me
+    assert.equal(meOk.role, 'admin')
   } finally {
     await db.stop()
   }

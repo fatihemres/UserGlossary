@@ -168,9 +168,20 @@ Deno.serve(async (req: Request) => {
 
   // 2. Verify caller membership row in PostgreSQL.
   const memberRes = await pgJson<
-    { user_id: string; active: boolean; role: Role; display_name: string; must_change_password: boolean }[]
-  >(`provisioned_members?user_id=eq.${encodeURIComponent(authUser.id)}&select=user_id,active,role,display_name,must_change_password`)
-  const caller = memberRes.ok ? memberRes.data?.[0] : undefined
+    {
+      user_id: string
+      active: boolean
+      role: Role
+      display_name: string
+      must_change_password: boolean
+    }[]
+  >(
+    `provisioned_members?user_id=eq.${encodeURIComponent(authUser.id)}&select=user_id,active,role,display_name,must_change_password`,
+  )
+  if (!memberRes.ok) {
+    return json(502, { error: 'Could not verify membership status.' }, origin)
+  }
+  const caller = memberRes.data?.[0]
   if (!caller || !caller.active) {
     return json(403, { error: 'Access denied. Membership is inactive.' }, origin)
   }
