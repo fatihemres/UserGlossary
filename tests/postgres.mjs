@@ -1,14 +1,63 @@
 import EmbeddedPostgres from 'embedded-postgres'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomInt, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 
 export const member = randomUUID(),
   colleague = randomUUID(),
   translator = randomUUID(),
   outsider = randomUUID()
+
+const MAX_START_ATTEMPTS = 4
+const START_TIMEOUT_MS = 30000
+
+export function allocateLoopbackPort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.unref()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address ? address.port : 0
+      server.close((err) => {
+        if (err) reject(err)
+        else if (!port) reject(new Error('Failed to allocate a free loopback port'))
+        else resolve(port)
+      })
+    })
+  })
+}
+
+export function normalizeStartupError(err, port, logs = []) {
+  const detail = logs.slice(-20).join('\n').trim()
+  const base =
+    err instanceof Error
+      ? err.message
+      : err !== undefined && err !== null && String(err).trim()
+        ? String(err)
+        : `PostgreSQL exited during startup on 127.0.0.1:${port}`
+  return new Error(detail ? `${base}\nPostgreSQL log:\n${detail}` : base, {
+    cause: err instanceof Error ? err : undefined,
+  })
+}
+
+export async function withStartupRetry(startOnce, maxAttempts = MAX_START_ATTEMPTS) {
+  let lastError
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await startOnce(attempt)
+    } catch (err) {
+      lastError = err instanceof Error ? err : normalizeStartupError(err, 0)
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 100 * attempt))
+      }
+    }
+  }
+  throw lastError
+}
 
 // Windows hosted runners cannot start the embedded server directly. Use
 // pg_ctl from the runner installation, never its service or existing data.
@@ -16,63 +65,108 @@ async function startInstalled(bin, options) {
   const root = options.databaseDir
   const data = join(root, 'data')
   const file = join(root, 'password')
+  const logFile = join(root, 'postgres.log')
   const run = (tool, args) => execFileSync(join(bin, tool), args, { stdio: 'inherit' })
-  await writeFile(file, options.password + '\n', { mode: 0o600 })
   try {
-    run('initdb', [
+    await writeFile(file, options.password + '\n', { mode: 0o600 })
+    try {
+      run('initdb', [
+        '-D',
+        data,
+        '-U',
+        options.user,
+        '-A',
+        options.authMethod,
+        '--pwfile=' + file,
+        ...options.initdbFlags,
+      ])
+    } finally {
+      await rm(file, { force: true })
+    }
+    run('pg_ctl', [
+      'start',
       '-D',
       data,
-      '-U',
-      options.user,
-      '-A',
-      options.authMethod,
-      '--pwfile=' + file,
-      ...options.initdbFlags,
+      '-w',
+      '-l',
+      logFile,
+      '-o',
+      '-h 127.0.0.1 -p ' + options.port,
     ])
-  } finally {
-    await rm(file, { force: true })
+  } catch (err) {
+    const log = await readFile(logFile, 'utf8').catch(() => '')
+    await rm(root, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+    const logs = log.trim() ? [log.trim().slice(-2000)] : []
+    throw normalizeStartupError(err, options.port, logs)
   }
-  run('pg_ctl', [
-    'start',
-    '-D',
-    data,
-    '-w',
-    '-l',
-    join(root, 'postgres.log'),
-    '-o',
-    '-h 127.0.0.1 -p ' + options.port,
-  ])
   return async () => {
-    run('pg_ctl', ['stop', '-D', data, '-m', 'fast', '-w'])
-    await rm(root, { recursive: true, force: true, maxRetries: 3 })
+    try {
+      run('pg_ctl', ['stop', '-D', data, '-m', 'fast', '-w'])
+    } finally {
+      await rm(root, { recursive: true, force: true, maxRetries: 3 })
+    }
   }
 }
 
-// Disposable cluster. Only Supabase's roles and JWT helpers are simulated.
-export async function startDatabase(rev1 = false) {
+async function stopEmbeddedCluster(cluster, databaseDir) {
+  const proc = cluster.process
+  if (proc && (proc.exitCode !== null || proc.signalCode !== null)) {
+    // Prevent embedded-postgres gracefulShutdown from hanging on an already-exited child.
+    cluster.process = undefined
+    await rm(databaseDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+    return
+  }
+  if (proc) {
+    await cluster.stop()
+  } else {
+    await rm(databaseDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+  }
+}
+
+async function startWithTimeout(cluster, port) {
+  let timer
+  const startPromise = cluster.start()
+  startPromise.catch(() => {})
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`PostgreSQL startup timed out after ${START_TIMEOUT_MS}ms on 127.0.0.1:${port}`))
+    }, START_TIMEOUT_MS)
+    timer.unref?.()
+  })
+  try {
+    await Promise.race([startPromise, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function bootCluster() {
+  const databaseDir = await mkdtemp(join(tmpdir(), 'ug-'))
+  const port = await allocateLoopbackPort()
+  const logs = []
+  const recordLog = (entry) => {
+    const text = String(entry ?? '').trim()
+    if (!text) return
+    logs.push(text)
+    if (logs.length > 40) logs.shift()
+  }
   const options = {
-    databaseDir: await mkdtemp(join(tmpdir(), 'ug-')),
+    databaseDir,
     user: 'postgres',
     password: randomUUID(),
-    port: randomInt(20000, 49000),
+    port,
     persistent: false,
     authMethod: 'scram-sha-256',
     autoRehydrateSymlinks: true,
     initdbFlags: ['--encoding=UTF8', '--locale=C'],
     postgresFlags: ['-h', '127.0.0.1', '-k', ''],
-    onLog() {},
-    onError() {},
+    onLog: recordLog,
+    onError: recordLog,
   }
   const cluster = new EmbeddedPostgres(options)
-  let stopServer
-  if (process.env.UG_PG_BIN) {
-    stopServer = await startInstalled(process.env.UG_PG_BIN, options)
-  } else {
-    await cluster.initialise()
-    await cluster.start()
-    stopServer = () => cluster.stop()
-  }
+  let stopServer = () => stopEmbeddedCluster(cluster, databaseDir)
   const clients = []
+  let stopped = false
   async function connect(id, anonymous = false, database = 'postgres') {
     const client = cluster.getPgClient(database, '127.0.0.1')
     await client.connect()
@@ -86,11 +180,30 @@ export async function startDatabase(rev1 = false) {
     return client
   }
   async function stop() {
-    await Promise.all(clients.map((c) => c.end()))
+    if (stopped) return
+    stopped = true
+    await Promise.allSettled(clients.map((c) => c.end()))
     await stopServer()
   }
   try {
+    if (process.env.UG_PG_BIN) {
+      stopServer = await startInstalled(process.env.UG_PG_BIN, options)
+    } else {
+      await cluster.initialise()
+      await startWithTimeout(cluster, port)
+    }
     const admin = await connect()
+    return { admin, connect, stop }
+  } catch (err) {
+    await stop().catch(() => {})
+    throw normalizeStartupError(err, port, logs)
+  }
+}
+
+// Disposable cluster. Only Supabase's roles and JWT helpers are simulated.
+export async function startDatabase(rev1 = false) {
+  const { admin, connect, stop } = await withStartupRetry(bootCluster)
+  try {
     await admin.query(`
       create role authenticated nologin;
       create role anon nologin;
