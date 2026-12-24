@@ -571,6 +571,13 @@ footer {
   background: var(--tint);
   line-height: 1.8;
 }
+.login-notice {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--good-bg);
+  color: var(--accent);
+  font-weight: 500;
+}
 code {
   overflow-wrap: anywhere;
 }

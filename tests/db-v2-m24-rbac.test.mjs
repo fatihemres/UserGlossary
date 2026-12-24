@@ -1211,3 +1211,112 @@ test('M2.5 DB: migration 013 serializes concurrent last-admin mutations and perm
     await db.stop()
   }
 })
+
+test('V2.0.1 DB: deleted pre-change auth.sessions stay rejected after password reset or suspension, while fresh post-change session succeeds', async () => {
+  const db = await startDatabase()
+  try {
+    // Mirror hosted GoTrue auth.sessions + auth.refresh_tokens tables in the disposable cluster.
+    await db.admin.query(`
+      create table auth.sessions (
+        id uuid primary key,
+        user_id uuid not null
+      );
+      create table auth.refresh_tokens (
+        id bigint generated always as identity primary key,
+        user_id text not null,
+        session_id uuid not null
+      );
+    `)
+
+    const sidResetLogin = '11111111-1111-4111-8111-111111111111'
+    const sidPostChange = '22222222-2222-4222-8222-222222222222'
+    const sidPreSuspend = '33333333-3333-4333-8333-333333333333'
+    const sidPostReactivateLogin = '44444444-4444-4444-8444-444444444444'
+    const sidPostReactivateFresh = '55555555-5555-4555-8555-555555555555'
+
+    // 1. Admin resets colleague's password -> sets must_change_password=true and tokens_valid_after > epoch 0.
+    await db.admin.query('select glossary_private.admin_mark_password_reset($1,$2)', [member, colleague])
+
+    // User logs in with temporary password -> GoTrue inserts session sidResetLogin.
+    await db.admin.query('insert into auth.sessions(id, user_id) values ($1, $2)', [sidResetLogin, colleague])
+    await db.admin.query('insert into auth.refresh_tokens(user_id, session_id) values ($1, $2)', [
+      colleague,
+      sidResetLogin,
+    ])
+    const cUser = await db.connect(colleague)
+    const setJwt = (sid) =>
+      cUser.query("select set_config('request.jwt.claims',$1,false)", [
+        JSON.stringify({
+          sub: colleague,
+          is_anonymous: false,
+          session_id: sid,
+          iat: Math.floor(Date.now() / 1000) + 2,
+        }),
+      ])
+
+    await setJwt(sidResetLogin)
+    const beforeChange = (await cUser.query('select public.glossary_me() me')).rows[0].me
+    assert.equal(beforeChange.mustChangePassword, true)
+    // Workspace reads stay blocked until password change completes.
+    await assert.rejects(cUser.query("select public.glossary_snapshot_v2(null, 'en-US', 'tr-TR')"), {
+      code: '42501',
+    })
+
+    // User completes mandatory password change: GoTrue deletes existing sessions, then backend clears flag.
+    await db.admin.query('delete from auth.refresh_tokens where user_id = $1', [colleague])
+    await db.admin.query('delete from auth.sessions where user_id = $1', [colleague])
+    await db.admin.query('select glossary_private.complete_password_change($1)', [colleague])
+
+    // Stale pre-change JWT (sidResetLogin) MUST remain rejected with 42501 Membership required!
+    await setJwt(sidResetLogin)
+    await assert.rejects(cUser.query('select public.glossary_me()'), {
+      code: '42501',
+      message: /Membership required/,
+    })
+    await assert.rejects(cUser.query('select public.glossary_revision()'), { code: '42501' })
+
+    // Fresh post-change session (sidPostChange) succeeds immediately on glossary_me and snapshot!
+    await db.admin.query('insert into auth.sessions(id, user_id) values ($1, $2)', [sidPostChange, colleague])
+    await setJwt(sidPostChange)
+    const afterChange = (await cUser.query('select public.glossary_me() me')).rows[0].me
+    assert.equal(afterChange.mustChangePassword, false)
+    assert.equal(afterChange.role, 'project_manager')
+    const snap = (await cUser.query("select public.glossary_snapshot_v2(null, 'en-US', 'tr-TR') s")).rows[0].s
+    assert.ok(Array.isArray(snap.entries))
+
+    // 2. Suspend -> Reactivate -> Password Reset -> Mandatory Password Change flow:
+    await db.admin.query('insert into auth.sessions(id, user_id) values ($1, $2)', [sidPreSuspend, colleague])
+    await db.admin.query('select glossary_private.admin_set_status($1,$2,false)', [member, colleague])
+    // Atomic SQL revocation wiped auth.sessions for colleague.
+    assert.equal(
+      Number((await db.admin.query('select count(*) c from auth.sessions where user_id = $1', [colleague])).rows[0].c),
+      0,
+    )
+    await db.admin.query('select glossary_private.admin_set_status($1,$2,true)', [member, colleague])
+    // Pre-suspension JWT stays permanently rejected even after reactivation!
+    await setJwt(sidPreSuspend)
+    await assert.rejects(cUser.query('select public.glossary_me()'), { code: '42501' })
+
+    await db.admin.query('select glossary_private.admin_mark_password_reset($1,$2)', [member, colleague])
+    await db.admin.query('insert into auth.sessions(id, user_id) values ($1, $2)', [
+      sidPostReactivateLogin,
+      colleague,
+    ])
+    await setJwt(sidPostReactivateLogin)
+    assert.equal((await cUser.query('select public.glossary_me() me')).rows[0].me.mustChangePassword, true)
+
+    await db.admin.query('delete from auth.sessions where user_id = $1', [colleague])
+    await db.admin.query('select glossary_private.complete_password_change($1)', [colleague])
+    await setJwt(sidPostReactivateLogin)
+    await assert.rejects(cUser.query('select public.glossary_me()'), { code: '42501' })
+
+    await db.admin.query('insert into auth.sessions(id, user_id) values ($1, $2)', [
+      sidPostReactivateFresh,
+      colleague,
+    ])
+    await setJwt(sidPostReactivateFresh)
+    assert.equal((await cUser.query('select public.glossary_me() me')).rows[0].me.mustChangePassword, false)
+  } finally {
+    await db.stop()
+  }
+})

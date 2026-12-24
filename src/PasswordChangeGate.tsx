@@ -7,7 +7,7 @@ import { validatePasswordStrength } from './domain/permissions'
 type Props = {
   displayName: string
   online: boolean
-  onCompleted: () => void
+  onCompleted: (newPassword: string) => Promise<void> | void
   onSignOut: () => void
 }
 
@@ -26,13 +26,15 @@ export function PasswordChangeGate({ displayName, online, onCompleted, onSignOut
     if (busy || !online || !navigator.onLine || invalid) return
     setBusy(true)
     setError('')
+    const nextPassword = password
     try {
-      await completePasswordChange(password)
+      await completePasswordChange(nextPassword)
       setPassword('')
       setConfirm('')
-      onCompleted()
+      await onCompleted(nextPassword)
     } catch (err) {
       setError(explain(err))
+    } finally {
       setBusy(false)
     }
   }

@@ -104,6 +104,8 @@ export async function handleLocalAdminUsers({
     if (pwErr) return { status: 400, body: { error: pwErr } }
     const userRec = authStore.get(callerId)
     if (userRec) userRec.password = body.newPassword
+    // Mirror hosted Supabase GoTrue: updating a user's password invalidates existing sessions.
+    onRevokeUserSessions?.(callerId)
     await adminQuery('select glossary_private.complete_password_change($1)', [callerId])
     return { status: 200, body: { ok: true } }
   }
