@@ -42,10 +42,15 @@ function seedAuthStore() {
 
 export function registerDatabase() {
   test.beforeAll(async () => {
+    db = undefined
     db = await startDatabase()
     seedAuthStore()
   })
-  test.afterAll(async () => db?.stop())
+  test.afterAll(async () => {
+    const current = db
+    db = undefined
+    await current?.stop()
+  })
 }
 
 export const button = (page, name) => page.getByRole('button', { name, exact: true })
@@ -54,9 +59,25 @@ export const field = (page, name) => page.getByLabel(name, { exact: true })
 
 export async function installRoutes(page, fixedUserId = null) {
   const clientCache = new Map()
-  async function clientFor(uid) {
-    if (!clientCache.has(uid)) clientCache.set(uid, await db.connect(uid))
-    return clientCache.get(uid)
+  const clientQueues = new Map()
+  function queryFor(uid, sql, params) {
+    const run = async () => {
+      let client = clientCache.get(uid)
+      if (!client) {
+        client = await db.connect(uid)
+        clientCache.set(uid, client)
+      }
+      return client.query(sql, params)
+    }
+    const queued = (clientQueues.get(uid) ?? Promise.resolve()).then(run, run)
+    clientQueues.set(
+      uid,
+      queued.then(
+        () => undefined,
+        () => undefined,
+      ),
+    )
+    return queued
   }
 
   await page.route('**/auth/v1/**', async (route) => {
@@ -141,7 +162,6 @@ export async function installRoutes(page, fixedUserId = null) {
     const tok = (request.headers().authorization ?? '').replace(/^Bearer\s+/i, '')
     const callerId = activeTokens.get(tok)
     if (!callerId) return route.fulfill({ status: 401, json: { code: 'PGRST301', message: 'JWT required' } })
-    const client = await clientFor(callerId)
     const body = request.postData() ? request.postDataJSON() : {}
     const path = new URL(request.url()).pathname
     const rpc = path.slice(path.lastIndexOf('/') + 1)
@@ -200,15 +220,16 @@ export async function installRoutes(page, fixedUserId = null) {
               ? [body.p_account, body.p_source, body.p_target]
               : [body.kind, body.action, body.item]
     }
+    let result
     try {
-      const result = await client.query(sql, params)
-      await route.fulfill({ json: result.rows[0].result })
+      result = await queryFor(callerId, sql, params)
     } catch (e) {
-      await route.fulfill({
+      return route.fulfill({
         status: e.code === '42501' ? 403 : 400,
         json: { code: e.code, message: e.message },
       })
     }
+    await route.fulfill({ json: result.rows[0].result })
   })
 }
 

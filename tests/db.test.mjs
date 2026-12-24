@@ -1,6 +1,14 @@
 import { before, after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { startDatabase, member, colleague, outsider } from './postgres.mjs'
+import {
+  startDatabase,
+  allocateLoopbackPort,
+  normalizeStartupError,
+  withStartupRetry,
+  member,
+  colleague,
+  outsider,
+} from './postgres.mjs'
 
 let db, a, b, accountId, productId
 const write = async (client, kind, action, item, v2 = true) =>
@@ -754,4 +762,36 @@ test('006 upgrade qualifies every active UPDATE/DELETE for safeupdate and preser
   } finally {
     await old.stop()
   }
+})
+
+test('test database bootstrap allocates free loopback ports, retries early exits and never rejects with undefined', async () => {
+  const port = await allocateLoopbackPort()
+  assert.equal(Number.isInteger(port), true)
+  assert.ok(port > 0 && port <= 65535)
+
+  const wrapped = normalizeStartupError(undefined, port, ['FATAL: address already in use'])
+  assert.ok(wrapped instanceof Error)
+  assert.match(wrapped.message, new RegExp(`127\\.0\\.0\\.1:${port}`))
+  assert.match(wrapped.message, /address already in use/)
+
+  let attempts = 0
+  const recovered = await withStartupRetry(async (attempt) => {
+    attempts = attempt
+    if (attempt === 1) throw undefined
+    if (attempt === 2) throw new Error('connect ECONNREFUSED 127.0.0.1:' + port)
+    return 'ready'
+  }, 4)
+  assert.equal(recovered, 'ready')
+  assert.equal(attempts, 3)
+
+  await assert.rejects(
+    withStartupRetry(async () => {
+      throw undefined
+    }, 2),
+    (err) => err instanceof Error && /PostgreSQL exited during startup/.test(err.message),
+  )
+
+  const disposable = await startDatabase()
+  await disposable.stop()
+  await disposable.stop()
 })
