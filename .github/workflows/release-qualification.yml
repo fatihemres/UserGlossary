@@ -1,0 +1,118 @@
+name: Release qualification
+on:
+  workflow_dispatch:
+    inputs:
+      release_candidate:
+        description: 'Release candidate label (e.g. v2.0.1)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-qualification-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, windows-2025, macos-26, macos-26-intel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Clean install
+        run: npm ci --no-audit
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: PostgreSQL 17 tools (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          if (!$env:PGBIN) { throw 'Missing runner PostgreSQL clients' }
+          $env:PGBIN >> $env:GITHUB_PATH
+          "UG_PG_BIN=$env:PGBIN" >> $env:GITHUB_ENV
+      - name: PostgreSQL integration
+        run: npm run test:db
+      - name: PostgreSQL 17 clients (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          if ! apt-cache show postgresql-client-17 >/dev/null 2>&1; then
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get update
+          fi
+          sudo apt-get install -y postgresql-client-17
+          echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
+      - name: PostgreSQL 17 clients (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install libpq@17
+          echo "$(brew --prefix libpq@17)/bin" >> "$GITHUB_PATH"
+      - name: Backup and restore
+        shell: bash
+        run: |
+          set -eo pipefail
+          pg_dump --version | grep -E 'PostgreSQL\) 17\.'
+          pg_restore --version | grep -E 'PostgreSQL\) 17\.'
+          npm run test:backup
+      - name: Install browser engines
+        run: npx playwright install --with-deps chromium webkit
+      - name: Smoke and regression tests (Chromium and WebKit)
+        run: npm run test:e2e
+      - name: Production build
+        run: npm run build
+      - name: Synthetic failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-failure-${{ matrix.os }}
+          path: test-results/local/**/test-failed-*.png
+          if-no-files-found: ignore
+          retention-days: 3
+
+  audit:
+    name: npm audit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm audit --audit-level=high --registry=https://registry.npmjs.org
+
+  codeql:
+    name: CodeQL (JS and TS)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: javascript-typescript
+          build-mode: none
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

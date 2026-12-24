@@ -15,39 +15,52 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+    name: Verify (ubuntu-26.04)
+    if: github.event_name != 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Detect documentation-only pull request
+        id: changes
+        shell: bash
+        run: |
+          set -eo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            CHANGED=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD)
+            NON_DOCS=$(printf '%s\n' "$CHANGED" | grep -Ev '^($|.*\.md$|docs/screenshots/.*)' || true)
+            if [ -n "$CHANGED" ] && [ -z "$NON_DOCS" ]; then
+              echo "docs_only=true" >> "$GITHUB_OUTPUT"
+              echo "Documentation-only pull request detected; skipping build and database checks."
+              exit 0
+            fi
+          fi
+          echo "docs_only=false" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.changes.outputs.docs_only != 'true'
         with:
           node-version: 24
           cache: npm
       - name: Clean install
+        if: steps.changes.outputs.docs_only != 'true'
         run: npm ci --no-audit
       - name: Lint
+        if: steps.changes.outputs.docs_only != 'true'
         run: npm run lint
       - name: Typecheck
+        if: steps.changes.outputs.docs_only != 'true'
         run: npm run typecheck
       - name: Unit tests
+        if: steps.changes.outputs.docs_only != 'true'
         run: npm test
-      - name: PostgreSQL 17 tools (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          if (!$env:PGBIN) { throw 'Missing runner PostgreSQL clients' }
-          $env:PGBIN >> $env:GITHUB_PATH
-          "UG_PG_BIN=$env:PGBIN" >> $env:GITHUB_ENV
       - name: PostgreSQL integration
+        if: steps.changes.outputs.docs_only != 'true'
         run: npm run test:db
       - name: PostgreSQL 17 clients (Ubuntu)
-        if: runner.os == 'Linux'
+        if: steps.changes.outputs.docs_only != 'true'
         run: |
           sudo apt-get update
           if ! apt-cache show postgresql-client-17 >/dev/null 2>&1; then
@@ -57,36 +70,21 @@ jobs:
           fi
           sudo apt-get install -y postgresql-client-17
           echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
-      - name: PostgreSQL 17 clients (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install libpq@17
-          echo "$(brew --prefix libpq@17)/bin" >> "$GITHUB_PATH"
       - name: Backup and restore
+        if: steps.changes.outputs.docs_only != 'true'
         shell: bash
         run: |
           set -eo pipefail
           pg_dump --version | grep -E 'PostgreSQL\) 17\.'
           pg_restore --version | grep -E 'PostgreSQL\) 17\.'
           npm run test:backup
-      - name: Install browser engines
-        run: npx playwright install --with-deps chromium webkit
-      - name: Smoke and regression tests (Chromium and WebKit)
-        run: npm run test:e2e
       - name: Production build
+        if: steps.changes.outputs.docs_only != 'true'
         run: npm run build
-      - name: Synthetic failure screenshots
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: failure-${{ matrix.os }}
-          path: test-results/local/**/test-failed-*.png
-          if-no-files-found: ignore
-          retention-days: 3
 
   audit:
     name: npm audit
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,7 +98,7 @@ jobs:
 
   codeql:
     name: CodeQL (JS and TS)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read

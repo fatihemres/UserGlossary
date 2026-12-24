@@ -2,6 +2,18 @@
 
 M3A prepares a build and verification procedure. The following checks require separate authorization. No cloud service, deployment job or production approval is included. Keep test users and all evidence synthetic. Store operational records privately.
 
+## CI and release candidate qualification gate
+
+- **Ordinary pull requests (`Quality gates`, `.github/workflows/quality.yml`):**
+  - Required protected checks on `main`: `Verify (ubuntu-26.04)`, `npm audit`, `CodeQL (JS and TS)`, and `CodeQL` (with strict up-to-date branch checks, conversation resolution, and force-push/deletion protection preserved).
+  - Code and Dependabot PRs run lightweight Linux checks (`npm ci`, `lint`, `typecheck`, unit tests, PostgreSQL 17 integration, backup/restore, and production build) plus `npm audit` and `CodeQL`.
+  - Documentation-only PRs (`*.md`, `docs/screenshots/**`) report green on `Verify (ubuntu-26.04)` via fast-path change detection without running build/database setup or deadlocking branch protection.
+  - `main` pushes run security checks (`npm audit` and `CodeQL`) only, avoiding redundant full-matrix runs.
+- **Explicit release candidates (`Release qualification`, `.github/workflows/release-qualification.yml`):**
+  - Manually triggered via `workflow_dispatch` on the exact release candidate ref before any production deployment.
+  - Runs the full test, PostgreSQL 17 integration, backup/restore, Chromium + WebKit Playwright E2E, production build, `npm audit`, and `CodeQL` suite across all four approved latest stable GitHub-hosted runners: `ubuntu-26.04`, `windows-2025`, `macos-26` (Apple Silicon), and `macos-26-intel` (Intel).
+  - Production deployment requires a passing four-runner `Release qualification` run on the exact candidate SHA plus explicit Product Owner approval.
+
 ## Supabase verification before any cutover
 
 - [ ] Obtain written scope, data residency, retention and cost approval. Use an isolated test project first. Follow [fresh setup and upgrades](../README.md#connect-an-approved-supabase-test-project), including a verified encrypted pre-change backup. Compare applied migrations to source. Install 001 through 006 in order on a fresh database. Apply only 006 on a verified M3A (005) database. Stop on error and investigate without modifying prior migrations.
