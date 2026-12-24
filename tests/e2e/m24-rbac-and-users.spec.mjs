@@ -348,3 +348,239 @@ test('M2.4: Admin user management, mandatory first-login password change, scoped
   expect(authStore.size).toBeGreaterThanOrEqual(5)
   expect(errors, 'Zero unexpected browser or console errors').toEqual([])
 })
+
+test('V2.0.1: mandatory password change establishes a fresh session for new, reset, and suspended/reactivated users with clean re-auth fallback', async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(120000)
+  const adminErrors = []
+  page.on('pageerror', (e) => adminErrors.push(e.message))
+
+  await login(page, member)
+  const nav = page.getByRole('navigation', { name: 'Primary navigation' })
+  await nav.getByRole('link', { name: 'Users', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Users', exact: true })).toBeVisible()
+
+  // Helper to open a clean isolated browser context for the user under test.
+  async function openUserPage() {
+    const context = await browser.newContext()
+    const userPage = await context.newPage()
+    const pageErrors = []
+    const meCalls = []
+    userPage.on('pageerror', (e) => pageErrors.push(e.message))
+    await installRoutes(userPage, null)
+    await userPage.addInitScript(() => {
+      const sw = navigator.serviceWorker
+      const register = sw.register.bind(sw)
+      sw.register = (url, options) => register(url, { ...options, scope: '/transport-test/' })
+    })
+    userPage.on('response', (res) => {
+      if (res.url().includes('/rest/v1/rpc/glossary_me')) {
+        meCalls.push({
+          status: res.status(),
+          auth: res.request().headers().authorization ?? '',
+        })
+      }
+    })
+    return { context, userPage, pageErrors, meCalls }
+  }
+
+  // 1. New user created via Admin UI -> first-login password change establishes a brand-new JWT
+  //    without ever calling glossary_me with the invalidated pre-change JWT.
+  await button(page, 'Add user').click()
+  let dlg = modal(page)
+  await dlg.getByLabel('Full name').fill('Nadia Demir')
+  await dlg.getByLabel('Email').fill('nadia@example.test')
+  await dlg.getByLabel('Role').selectOption('admin')
+  const firstTempPw = await dlg.getByLabel(/Temporary password/).inputValue()
+  await button(dlg, 'Create user').click()
+  await expect(dlg).toHaveCount(0)
+
+  const run1 = await openUserPage()
+  try {
+    await run1.userPage.goto('/')
+    await field(run1.userPage, 'Email').fill('nadia@example.test')
+    await field(run1.userPage, 'Password').fill(firstTempPw)
+    await button(run1.userPage, 'Sign in').click()
+    await expect(run1.userPage.getByRole('heading', { name: 'Change your password' })).toBeVisible()
+    expect(run1.meCalls).toHaveLength(1)
+    expect(run1.meCalls[0].status).toBe(200)
+    const preChangeToken1 = run1.meCalls[0].auth
+
+    await field(run1.userPage, 'New password').fill('NadiaFirst2026!')
+    await field(run1.userPage, 'Confirm new password').fill('NadiaFirst2026!')
+    await button(run1.userPage, 'Set new password').click()
+
+    await expect(run1.userPage.getByRole('heading', { name: 'Change your password' })).toHaveCount(0)
+    await expect(run1.userPage.getByRole('navigation', { name: 'Primary navigation' })).toBeVisible()
+    await expect(run1.userPage.locator('header .role-admin')).toHaveText('Admin')
+    await expect(run1.userPage.getByText(/Access denied/)).toHaveCount(0)
+    // Verify a brand-new Bearer token was used and zero 401/403 stale-JWT calls occurred.
+    expect(run1.meCalls.every((c) => c.status === 200)).toBe(true)
+    expect(run1.meCalls.length).toBeGreaterThanOrEqual(2)
+    expect(run1.meCalls[run1.meCalls.length - 1].auth).not.toBe(preChangeToken1)
+    expect(run1.pageErrors).toEqual([])
+  } finally {
+    await run1.context.close()
+  }
+
+  // 2. Password-reset user (tokens_valid_after > 0) -> mandatory password change rotates session cleanly.
+  await page.getByRole('button', { name: 'Reset password for Nadia Demir' }).click()
+  dlg = modal(page)
+  const resetTempPw = await dlg.getByRole('textbox', { name: 'New temporary password' }).inputValue()
+  await button(dlg, 'Confirm password reset').click()
+  await expect(dlg).toHaveCount(0)
+
+  const run2 = await openUserPage()
+  try {
+    await run2.userPage.goto('/')
+    await field(run2.userPage, 'Email').fill('nadia@example.test')
+    await field(run2.userPage, 'Password').fill(resetTempPw)
+    await button(run2.userPage, 'Sign in').click()
+    await expect(run2.userPage.getByRole('heading', { name: 'Change your password' })).toBeVisible()
+    const preChangeToken2 = run2.meCalls[0].auth
+
+    await field(run2.userPage, 'New password').fill('NadiaReset2026!')
+    await field(run2.userPage, 'Confirm new password').fill('NadiaReset2026!')
+    await button(run2.userPage, 'Set new password').click()
+
+    await expect(run2.userPage.getByRole('heading', { name: 'Change your password' })).toHaveCount(0)
+    await expect(run2.userPage.getByRole('navigation', { name: 'Primary navigation' })).toBeVisible()
+    await expect(run2.userPage.locator('header .role-admin')).toHaveText('Admin')
+    await expect(run2.userPage.getByText(/Access denied/)).toHaveCount(0)
+    expect(run2.meCalls.every((c) => c.status === 200)).toBe(true)
+    expect(run2.meCalls.length).toBeGreaterThanOrEqual(2)
+    expect(run2.meCalls[run2.meCalls.length - 1].auth).not.toBe(preChangeToken2)
+    expect(run2.pageErrors).toEqual([])
+  } finally {
+    await run2.context.close()
+  }
+
+  // 3. Suspended -> Reactivated -> Password-reset user: old session stays denied, new login + change succeeds.
+  await page.getByRole('button', { name: 'Suspend user Nadia Demir' }).click()
+  await modal(page).getByRole('checkbox', { name: /Suspected credential compromise/ }).check()
+  await button(modal(page), 'Confirm suspend').click()
+  await expect(modal(page)).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Reactivate user Nadia Demir' }).click()
+  await modal(page).getByRole('checkbox', { name: /60-minute token-expiry window/ }).check()
+  await button(modal(page), 'Confirm reactivate').click()
+  await expect(modal(page)).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Reset password for Nadia Demir' }).click()
+  dlg = modal(page)
+  const postSuspendTempPw = await dlg.getByRole('textbox', { name: 'New temporary password' }).inputValue()
+  await button(dlg, 'Confirm password reset').click()
+  await expect(dlg).toHaveCount(0)
+
+  const run3 = await openUserPage()
+  try {
+    await run3.userPage.goto('/')
+    await field(run3.userPage, 'Email').fill('nadia@example.test')
+    await field(run3.userPage, 'Password').fill(postSuspendTempPw)
+    await button(run3.userPage, 'Sign in').click()
+    await expect(run3.userPage.getByRole('heading', { name: 'Change your password' })).toBeVisible()
+    const preChangeToken3 = run3.meCalls[0].auth
+
+    await field(run3.userPage, 'New password').fill('NadiaReactivated2026!')
+    await field(run3.userPage, 'Confirm new password').fill('NadiaReactivated2026!')
+    await button(run3.userPage, 'Set new password').click()
+
+    await expect(run3.userPage.getByRole('heading', { name: 'Change your password' })).toHaveCount(0)
+    await expect(run3.userPage.getByRole('navigation', { name: 'Primary navigation' })).toBeVisible()
+    await expect(run3.userPage.locator('header .role-admin')).toHaveText('Admin')
+    await expect(run3.userPage.getByText(/Access denied/)).toHaveCount(0)
+    expect(run3.meCalls.every((c) => c.status === 200)).toBe(true)
+    expect(run3.meCalls.length).toBeGreaterThanOrEqual(2)
+    expect(run3.meCalls[run3.meCalls.length - 1].auth).not.toBe(preChangeToken3)
+    expect(run3.pageErrors).toEqual([])
+  } finally {
+    await run3.context.close()
+  }
+
+  // 4. Fallback path: automatic sign-in fails transiently right after password update succeeds ->
+  //    NO stale glossary_me call, NO misleading "Access denied", clear success banner, manual sign-in works.
+  await page.getByRole('button', { name: 'Reset password for Nadia Demir' }).click()
+  dlg = modal(page)
+  const fallbackTempPw = await dlg.getByRole('textbox', { name: 'New temporary password' }).inputValue()
+  await button(dlg, 'Confirm password reset').click()
+  await expect(dlg).toHaveCount(0)
+
+  const run4 = await openUserPage()
+  try {
+    await run4.userPage.goto('/')
+    await field(run4.userPage, 'Email').fill('nadia@example.test')
+    await field(run4.userPage, 'Password').fill(fallbackTempPw)
+    await button(run4.userPage, 'Sign in').click()
+    await expect(run4.userPage.getByRole('heading', { name: 'Change your password' })).toBeVisible()
+    const meCallsBeforeChange = run4.meCalls.length
+
+    // Fail the automatic post-change /auth/v1/token request once (simulating transient outage/rate limit).
+    let failNextToken = true
+    await run4.userPage.route('**/auth/v1/token**', async (route) => {
+      if (failNextToken) {
+        failNextToken = false
+        return route.fulfill({ status: 503, json: { error: 'service_unavailable' } })
+      }
+      return route.fallback()
+    })
+
+    await field(run4.userPage, 'New password').fill('NadiaFallback2026!')
+    await field(run4.userPage, 'Confirm new password').fill('NadiaFallback2026!')
+    await button(run4.userPage, 'Set new password').click()
+
+    await expect(run4.userPage.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+    await expect(run4.userPage.getByRole('status')).toHaveText(
+      'Password updated. Sign in with your new password.',
+    )
+    await expect(run4.userPage.getByText(/Access denied/)).toHaveCount(0)
+    // Zero stale-JWT glossary_me calls occurred during the failed re-auth fallback.
+    expect(run4.meCalls.length).toBe(meCallsBeforeChange)
+
+    // Manual sign-in with the newly chosen password succeeds and clears the notice.
+    await field(run4.userPage, 'Email').fill('nadia@example.test')
+    await field(run4.userPage, 'Password').fill('NadiaFallback2026!')
+    await button(run4.userPage, 'Sign in').click()
+    await expect(run4.userPage.getByRole('navigation', { name: 'Primary navigation' })).toBeVisible()
+    await expect(run4.userPage.locator('header .role-admin')).toHaveText('Admin')
+    expect(run4.meCalls.every((c) => c.status === 200)).toBe(true)
+
+    // Verify no plaintext passwords were ever persisted in browser storage or audit logs.
+    const storageDump = await run4.userPage.evaluate(() =>
+      JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage } }),
+    )
+    for (const secret of [
+      firstTempPw,
+      'NadiaFirst2026!',
+      resetTempPw,
+      'NadiaReset2026!',
+      postSuspendTempPw,
+      'NadiaReactivated2026!',
+      fallbackTempPw,
+      'NadiaFallback2026!',
+    ]) {
+      expect(storageDump).not.toContain(secret)
+    }
+    expect(run4.pageErrors).toEqual([])
+  } finally {
+    await run4.context.close()
+  }
+
+  const auditDump = JSON.stringify(
+    (await db.admin.query('select action, details from public.admin_audit_log')).rows,
+  )
+  for (const secret of [
+    firstTempPw,
+    'NadiaFirst2026!',
+    resetTempPw,
+    'NadiaReset2026!',
+    postSuspendTempPw,
+    'NadiaReactivated2026!',
+    fallbackTempPw,
+    'NadiaFallback2026!',
+  ]) {
+    expect(auditDump).not.toContain(secret)
+  }
+  expect(adminErrors).toEqual([])
+})

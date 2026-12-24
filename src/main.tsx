@@ -86,10 +86,15 @@ function App() {
   const [profileLoading, setProfileLoading] = useState(false)
   const [profileError, setProfileError] = useState('')
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [route, setRoute] = useState<AppRoute>(() =>
     parseRoute(window.location.hash, window.location.pathname),
   )
   const signingOut = useRef(false)
+  const rotatingSession = useRef(false)
+  const accessDeniedDuringRotation = useRef(false)
+  const skipProfileLoadUser = useRef<User | null>(null)
+  const lastLoadedToken = useRef<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [online, setOnline] = useState(navigator.onLine)
 
@@ -108,6 +113,8 @@ function App() {
   const logout = useCallback(async () => {
     if (signingOut.current) return
     signingOut.current = true
+    skipProfileLoadUser.current = null
+    lastLoadedToken.current = null
     setUser(null)
     setProfile(null)
     setProfileLoading(false)
@@ -123,6 +130,12 @@ function App() {
       setBusy(false)
     }
   }, [])
+
+  const signOutManually = useCallback(() => {
+    setError('')
+    setNotice('')
+    void logout()
+  }, [logout])
 
   const loadProfile = useCallback(async (silent = false) => {
     if (!navigator.onLine) return
@@ -144,9 +157,70 @@ function App() {
     void loadProfile(true)
   }, [loadProfile])
 
+  const handlePasswordChangeCompleted = useCallback(
+    async (newPassword: string) => {
+      const email = user?.email?.trim() ?? ''
+      rotatingSession.current = true
+      accessDeniedDuringRotation.current = false
+      try {
+        // GoTrue invalidates existing sessions when a password changes. Discard the
+        // pre-change JWT locally before re-authenticating so no RPC reuses a dead session.
+        await client!.auth.signOut({ scope: 'local' }).catch(() => {})
+        lastLoadedToken.current = null
+        skipProfileLoadUser.current = null
+        if (email && navigator.onLine) {
+          const { data, error: signInError } = await client!.auth.signInWithPassword({
+            email,
+            password: newPassword,
+          })
+          if (!signInError && data.session && data.user) {
+            const next = await me()
+            lastLoadedToken.current = data.session.access_token
+            skipProfileLoadUser.current = data.user
+            setError('')
+            setNotice('')
+            setProfile(next)
+            setProfileError('')
+            setProfileLoading(false)
+            setUser(data.user)
+            return
+          }
+        }
+      } catch (err) {
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code ?? '')
+            : ''
+        if (
+          accessDeniedDuringRotation.current ||
+          code === '42501' ||
+          ['PGRST301', 'PGRST302', 'PGRST303'].includes(code)
+        ) {
+          return
+        }
+      } finally {
+        rotatingSession.current = false
+      }
+      // Password was updated on the server, but automatic sign-in could not complete.
+      // Clear local session state and ask the user to sign in fresh with their new password.
+      await client!.auth.signOut({ scope: 'local' }).catch(() => {})
+      lastLoadedToken.current = null
+      skipProfileLoadUser.current = null
+      setUser(null)
+      setProfile(null)
+      setProfileLoading(false)
+      setProfileError('')
+      setError('')
+      setNotice('Password updated. Sign in with your new password.')
+    },
+    [user],
+  )
+
   useEffect(() => {
     const connection = () => setOnline(navigator.onLine)
     const denied = () => {
+      if (rotatingSession.current) accessDeniedDuringRotation.current = true
+      setNotice('')
       setError('Access denied. Ask your administrator to check membership, then sign in again.')
       void logout()
     }
@@ -154,10 +228,13 @@ function App() {
     window.addEventListener('offline', connection)
     window.addEventListener('access-denied', denied)
     const listener = client?.auth.onAuthStateChange((_, session) => {
-      if (!signingOut.current) {
+      if (!signingOut.current && !rotatingSession.current) {
+        if (session?.access_token && session.access_token === lastLoadedToken.current) return
         const nextUser = session?.user ?? null
         setUser(nextUser)
         if (!nextUser) {
+          lastLoadedToken.current = null
+          skipProfileLoadUser.current = null
           setProfile(null)
           setProfileError('')
           setProfileLoading(false)
@@ -174,6 +251,10 @@ function App() {
 
   useEffect(() => {
     if (!user) return
+    if (skipProfileLoadUser.current === user) {
+      skipProfileLoadUser.current = null
+      return
+    }
     void loadProfile()
   }, [user, loadProfile])
 
@@ -183,6 +264,7 @@ function App() {
     const form = new FormData(event.currentTarget)
     setBusy(true)
     setError('')
+    setNotice('')
     try {
       const { error } = await client!.auth.signInWithPassword({
         email: String(form.get('email')).trim(),
@@ -216,6 +298,11 @@ function App() {
                 Password
                 <input name="password" type="password" autoComplete="current-password" required />
               </label>
+              {notice && (
+                <p role="status" className="login-notice">
+                  {notice}
+                </p>
+              )}
               {error && <p role="alert">{error}</p>}
               {!online && <p role="alert">Offline. Reconnect to sign in.</p>}
               <button className="primary" disabled={busy || !online}>
@@ -293,7 +380,7 @@ function App() {
               <span className={`chip role-${profile.role}`}>{ROLE_LABELS[profile.role]}</span>
             )}
             <ThemePicker />
-            <button className="icon" title="Sign out" onClick={() => void logout()}>
+            <button className="icon" title="Sign out" onClick={signOutManually}>
               <LogOut />
             </button>
           </div>
@@ -303,8 +390,8 @@ function App() {
         <PasswordChangeGate
           displayName={profile.displayName}
           online={online}
-          onCompleted={() => void loadProfile()}
-          onSignOut={() => void logout()}
+          onCompleted={handlePasswordChangeCompleted}
+          onSignOut={signOutManually}
         />
       ) : unauthorizedAdminRoute ? (
         <main className="wrap">
