@@ -2,6 +2,22 @@
 
 M3A prepares a build and verification procedure. The following checks require separate authorization. No cloud service, deployment job or production approval is included. Keep test users and all evidence synthetic. Store operational records privately.
 
+## CI and release candidate qualification gate
+
+- **Single manual workflow (`Release qualification`, `.github/workflows/release-qualification.yml`):**
+  - Triggered exclusively via `workflow_dispatch` for explicit new release candidates prior to production deployment.
+  - No automatic GitHub Actions CI runs are configured for ordinary pull requests, commits, `main` pushes, or Dependabot pull requests.
+  - Runs the full existing verification suite (`npm ci`, `lint`, `typecheck`, unit tests, PostgreSQL 17 integration, `pg_dump`/`pg_restore` backup/restore, Chromium + WebKit Playwright E2E, and production build) on exactly four approved latest stable GitHub-hosted platforms:
+    - Windows x64: `windows-2025`
+    - Linux x64: `ubuntu-26.04`
+    - macOS Apple Silicon: `macos-26`
+    - macOS Intel: `macos-26-intel`
+  - Runs `npm audit` (`--audit-level=high`) and `CodeQL (JS and TS)` once per release qualification run (on `ubuntu-26.04`).
+  - Older operating system images are not tested.
+- **Branch protection and promotion rule:**
+  - `main` retains pull request protection, conversation resolution, and force-push/deletion blocks without obsolete automatic PR status-check requirements.
+  - Production deployment requires a passing four-platform `Release qualification` run (including `npm audit` and `CodeQL`) on the exact release candidate SHA plus explicit Product Owner approval.
+
 ## Supabase verification before any cutover
 
 - [ ] Obtain written scope, data residency, retention and cost approval. Use an isolated test project first. Follow [fresh setup and upgrades](../README.md#connect-an-approved-supabase-test-project), including a verified encrypted pre-change backup. Compare applied migrations to source. Install 001 through 006 in order on a fresh database. Apply only 006 on a verified M3A (005) database. Stop on error and investigate without modifying prior migrations.
@@ -20,7 +36,7 @@ Check [Supabase plan limits](https://supabase.com/pricing) and [Pages limits](ht
 
 1. Use a dedicated root origin per environment. Prepare a protected build from the exact reviewed commit with Node 24, npm ci and npm run build. Set only the environment's VITE_SUPABASE_URL (bare HTTPS origin) and VITE_SUPABASE_PUBLISHABLE_KEY. Keep test and production databases separate. Do not give public PRs access to deployment credentials or production settings.
 2. Inspect dist/_headers, index, manifest, icons, sw.js and hashed assets. Check the exact project origin in connect-src. The client uses HTTPS RPCs without WebSockets. Leave inline script, eval, external scripts and frames blocked. Disable content rewriting or injected analytics that could break integrity checks. Serve JavaScript and the manifest with correct MIME types. Confirm the worker loads the canonical root without redirects. [Pages redirects HTML filenames](https://developers.cloudflare.com/pages/configuration/serving-pages/), so the worker must never prefetch /index.html. Use Pages static [headers](https://developers.cloudflare.com/pages/configuration/headers/), with HTML and worker revalidation and year-long immutable hashed assets.
-3. Future continuous delivery should build a reviewed SHA after all six protected checks pass. Keep automatic production publishing off. Use a separately authorized preview with synthetic data first. A manual, protected promotion must record the Product Owner's explicit approval for that SHA and target. Use a narrowly scoped deployment credential only at that step. Confirm the approved build digest and publish only dist. Preserve prior artifact hashes and deployment IDs privately. No deployment workflow is configured by this change.
+3. Future continuous delivery should build a reviewed SHA only after the manual four-platform `Release qualification` workflow (`windows-2025`, `ubuntu-26.04`, `macos-26`, `macos-26-intel`, plus `npm audit` and `CodeQL`) passes for that exact release candidate. Keep automatic production publishing off. Use a separately authorized preview with synthetic data first. A manual, protected promotion must record the Product Owner's explicit approval for that SHA and target. Use a narrowly scoped deployment credential only at that step. Confirm the approved build digest and publish only dist. Preserve prior artifact hashes and deployment IDs privately. No deployment workflow is configured by this change.
 4. Compare actual HTTP response headers on root, manifest, worker and assets with the generated policy. On each custom domain test that plain HTTP redirects to HTTPS without serving the application. Verify certificate coverage and the effective [HSTS policy](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/http-strict-transport-security/) at the zone or origin. Inspect actual HTTPS responses for a single Strict-Transport-Security header with the approved positive max-age. Record subdomain and preload decisions. Require separate review of all affected hosts and rollback implications before expanding the policy. Keep HTTPS available throughout the cached lifetime, including after rollback. Local preview headers cannot prove these checks. Check frame denial, sign-in, RPCs, downloads, PDF, spreadsheet workers, CSP diagnostics, update prompts, clean offline reload and the acceptance matrix. Pause promotion if any check fails.
 5. On regression halt changes and use [Pages rollback](https://developers.cloudflare.com/pages/configuration/rollbacks/) to a known compatible production deployment. If none exists, keep access suspended pending an approved rebuild. Verify worker update and cache retirement on existing devices as well as fresh browsers. Ask users to save drafts and close all tabs before relaunch. Keep compatible database upgrades in place. Never automatically reverse migrations or restore over live data. For data loss isolate writes, follow the recovery runbook and obtain separate cutover approval.
 
