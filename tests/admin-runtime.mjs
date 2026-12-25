@@ -41,11 +41,9 @@ function sanitizePermissionMap(raw, scopeOnly) {
 }
 
 function validatePassword(pw) {
-  if (typeof pw !== 'string') return 'Password is required.'
-  if (pw.length < 12 || pw.length > 128) return 'Password must be between 12 and 128 characters.'
-  if (!/[a-z]/.test(pw) || !/[A-Z]/.test(pw) || !/[0-9\W_]/.test(pw)) {
-    return 'Password must include uppercase, lowercase, and at least one number or symbol.'
-  }
+  if (typeof pw !== 'string' || !pw) return 'Password is required.'
+  if (pw.length < 6) return 'Password must be at least 6 characters.'
+  if (pw.length > 128) return 'Password must be 128 characters or fewer.'
   return null
 }
 

@@ -276,14 +276,14 @@ test('M2.4 Review: granular permissions, separate Admin pages, detailed audit & 
       })
     }
 
-    // 3. Admin navigates to dedicated Terminology Audit page (#/admin/terminology-audit):
+    // 3. Admin navigates to dedicated Terminology Log page (#/admin/terminology-audit):
     //    - Sees grouped Import card (4 entries) with expandable per-entry details
     //    - Tests server-side pagination (10 / page -> Next -> Previous)
     //    - Filters by Elena + Uber -> inspects complete field-level diffs (Target, Category, POS, Notes, Examples)
-    //    - Restores Dropoff -> re-archives -> PERMANENTLY DELETES DIRECTLY FROM TERMINOLOGY AUDIT!
-    await nav.getByRole('link', { name: 'Terminology Audit', exact: true }).click()
+    //    - Restores Dropoff -> re-archives -> PERMANENTLY DELETES DIRECTLY FROM TERMINOLOGY LOG!
+    await nav.getByRole('link', { name: 'Terminology Log', exact: true }).click()
     await expect(page).toHaveURL(/#\/admin\/terminology-audit$/)
-    await expect(page.getByRole('heading', { name: 'Terminology Audit', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Terminology Log', exact: true })).toBeVisible()
 
     // Grouped import summary card + inline per-entry expansion!
     const batchCard = page.locator('.batch-audit-row').first()
@@ -297,17 +297,17 @@ test('M2.4 Review: granular permissions, separate Admin pages, detailed audit & 
     await button(batchCard, 'Collapse entries').click()
 
     // Server-side pagination check (10 / page -> Next -> Previous)
-    await page.getByLabel('Audit items per page').selectOption('10')
+    await page.getByLabel('Terminology log items per page').selectOption('10')
     await expect(page.locator('.pagination-bar')).toContainText('Page 1 of 2')
     await button(page, 'Next').click()
     await expect(page.locator('.pagination-bar')).toContainText('Page 2 of 2')
     await button(page, 'Previous').click()
     await expect(page.locator('.pagination-bar')).toContainText('Page 1 of 2')
-    await page.getByLabel('Audit items per page').selectOption('25')
+    await page.getByLabel('Terminology log items per page').selectOption('25')
 
     // Filter by Elena + Uber: verify complete multi-field diffs (Target, Category, POS, Notes, Examples)
-    await page.getByLabel('Filter audit by user').selectOption(translator)
-    await page.getByLabel('Filter audit by account').selectOption(acctUber)
+    await page.getByLabel('Filter terminology log by user').selectOption(translator)
+    await page.getByLabel('Filter terminology log by account').selectOption(acctUber)
     const auditMain = page.locator('main')
     await expect(auditMain).toContainText('Surge pricing')
     await expect(auditMain).toContainText('Dropoff')
@@ -345,10 +345,10 @@ test('M2.4 Review: granular permissions, separate Admin pages, detailed audit & 
       await pmPage.close()
     }
 
-    // Back to Terminology Audit: click Delete permanently directly on the soft-deleted Dropoff record!
-    await nav.getByRole('link', { name: 'Terminology Audit', exact: true }).click()
-    await page.getByLabel('Filter audit by action').selectOption('archive')
-    await page.getByLabel('Search terminology audit').fill('Dropoff')
+    // Back to Terminology Log: click Delete permanently directly on the soft-deleted Dropoff record!
+    await nav.getByRole('link', { name: 'Terminology Log', exact: true }).click()
+    await page.getByLabel('Filter terminology log by action').selectOption('archive')
+    await page.getByLabel('Search terminology log').fill('Dropoff')
     await expect(page.locator('.audit-restore-bar').first()).toContainText('Currently soft-deleted')
     await button(page.locator('main'), 'Delete permanently').first().click()
     const delDlg = modal(page)
@@ -361,8 +361,8 @@ test('M2.4 Review: granular permissions, separate Admin pages, detailed audit & 
     await expect(delDlg).toHaveCount(0)
     await expect(page.locator('main')).toContainText('Permanently deleted "Dropoff"')
 
-    // Confirm independent permanent-deletion audit record & preserved snapshot survive in Terminology Audit!
-    await page.getByLabel('Filter audit by action').selectOption('permanent_delete')
+    // Confirm independent permanent-deletion audit record & preserved snapshot survive in Terminology Log!
+    await page.getByLabel('Filter terminology log by action').selectOption('permanent_delete')
     await expect(page.locator('main')).toContainText('Permanently deleted')
     await expect(page.locator('main')).toContainText('Dropoff')
     await expect(page.locator('main')).toContainText('Preserved record snapshot')
@@ -379,23 +379,23 @@ test('M2.4 Review: granular permissions, separate Admin pages, detailed audit & 
     await page.setViewportSize({ width: 1280, height: 900 })
 
     // Verify browser Back/Forward + hard page reload on separate Administration pages!
-    await nav.getByRole('link', { name: 'Audit History', exact: true }).click()
+    await nav.getByRole('link', { name: 'Administrator Log', exact: true }).click()
     await expect(page).toHaveURL(/#\/admin\/audit-history$/)
-    await expect(page.getByRole('heading', { name: 'Audit History', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Administrator Log', exact: true })).toBeVisible()
     await page.goBack()
     await expect(page).toHaveURL(/#\/admin\/terminology-audit$/)
-    await expect(page.getByRole('heading', { name: 'Terminology Audit', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Terminology Log', exact: true })).toBeVisible()
     await page.goForward()
     await expect(page).toHaveURL(/#\/admin\/audit-history$/)
     await page.reload()
     await expect(page).toHaveURL(/#\/admin\/audit-history$/)
-    // Security control: persistSession: false clears in-memory auth on reload; signing back in resumes Audit History!
+    // Security control: persistSession: false clears in-memory auth on reload; signing back in resumes Administrator Log!
     await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible()
     await field(page, 'Email').fill('alex@example.test')
     await field(page, 'Password').fill('synthetic-only')
     await button(page, 'Sign in').click()
     await expect(page).toHaveURL(/#\/admin\/audit-history$/)
-    await expect(page.getByRole('heading', { name: 'Audit History', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Administrator Log', exact: true })).toBeVisible()
     await expect(page.locator('main')).toContainText('User & permissions updated')
 
     // 4. Live permission change affecting existing open Translator session (revoke Customer create & Export)

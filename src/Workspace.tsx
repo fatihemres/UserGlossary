@@ -55,8 +55,9 @@ import {
 } from './domain/permissions'
 import { Management, type Mode } from './Management'
 import { ExportDialog } from './ExportDialog'
-import { History, Tag, Upload, Trash2 } from 'lucide-react'
+import { History, Upload, Trash2 } from 'lucide-react'
 import { CategoriesDialog } from './CategoriesDialog'
+import { IconButton } from './Tooltip'
 import { writeClipboardText } from './platform/clipboard'
 import { isApplePlatform, isSearchChord } from './platform/shortcuts'
 import { readPreference, writePreference } from './platform/storage'
@@ -127,14 +128,15 @@ function Picker({
         </select>
       </div>
       {canManage && (
-        <button
-          className="icon"
+        <IconButton
+          tooltip={active ? 'Edit ' + kind : 'Add ' + kind}
+          ariaLabel={active ? 'Edit ' + kind : 'Add ' + kind}
+          align="end"
           disabled={disabled}
-          title={active ? 'Edit ' + kind : 'Add ' + kind}
           onClick={() => edit({ kind, row: active })}
         >
-          {active ? <Pencil aria-hidden="true" /> : <Plus />}
-        </button>
+          {active ? <Pencil aria-hidden="true" /> : <Plus aria-hidden="true" />}
+        </IconButton>
       )}
     </div>
   )
@@ -555,34 +557,25 @@ export function Workspace({
           </small>
         </div>
         <div className="actions">
-          <button
-            title="Refresh glossary"
-            className="icon"
+          <IconButton
+            tooltip={UI_LABELS.refreshGlossary}
+            ariaLabel={UI_LABELS.refreshGlossary}
+            align="end"
             disabled={loading || !online}
             onClick={() => load(scope, false, [], false, true)}
           >
-            <RefreshCw />
-          </button>
-          {data && canCats && (
-            <button
-              className="icon"
-              disabled={disabled}
-              title="Categories"
-              aria-label="Categories"
-              onClick={() => setDialog('categories')}
-            >
-              <Tag />
-            </button>
-          )}
+            <RefreshCw aria-hidden="true" />
+          </IconButton>
           {data && canTrash && (
-            <button
-              className="icon"
+            <IconButton
+              tooltip={UI_LABELS.recycleBin}
+              ariaLabel={UI_LABELS.recycleBin}
+              align="end"
               disabled={disabled}
-              title="Recycle bin"
               onClick={() => setManage('trash')}
             >
-              <Trash2 />
-            </button>
+              <Trash2 aria-hidden="true" />
+            </IconButton>
           )}
           {account && (
             <>
@@ -710,15 +703,16 @@ export function Workspace({
                         </select>
                       </div>
                       {canPairs && (
-                        <button
-                          className="icon"
-                          disabled={disabled}
+                        <IconButton
+                          tooltip={UI_LABELS.addLanguagePair}
                           title="Change languages"
-                          aria-label={UI_LABELS.addLanguagePair}
+                          ariaLabel={UI_LABELS.addLanguagePair}
+                          align="end"
+                          disabled={disabled}
                           onClick={() => setDialog('languages')}
                         >
                           <Plus aria-hidden="true" />
-                        </button>
+                        </IconButton>
                       )}
                     </div>
                   </div>
@@ -737,18 +731,28 @@ export function Workspace({
                           setQuery(e.target.value)
                           setCount(100)
                         }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape' && query) {
+                            e.preventDefault()
+                            setQuery('')
+                            setCount(100)
+                          }
+                        }}
                       />
                       {query ? (
-                        <button
-                          className="icon"
-                          title="Clear search"
+                        <IconButton
+                          tooltip="Clear search"
+                          ariaLabel="Clear search"
+                          align="end"
+                          className="search-clear"
                           onClick={() => {
                             setQuery('')
                             setCount(100)
+                            search.current?.focus()
                           }}
                         >
-                          <X />
-                        </button>
+                          <X aria-hidden="true" />
+                        </IconButton>
                       ) : (
                         <kbd>{apple ? '⌘' : 'Ctrl'} K</kbd>
                       )}
@@ -873,28 +877,29 @@ export function Workspace({
                                     }
                                   />
                                 </td>
-                                <td>
+                                <td className="col-source">
                                   <div className="source-cell">
-                                    <button
+                                    <IconButton
                                       id={'expand-' + t.id}
-                                      type="button"
-                                      className="icon chevron"
-                                      aria-expanded={isOpen}
-                                      aria-controls={'details-' + t.id}
-                                      aria-label={
+                                      tooltip={isOpen ? 'Collapse details' : 'Expand details'}
+                                      ariaLabel={
                                         (isOpen ? 'Collapse' : 'Expand') +
                                         ' details for ' +
                                         t.source
                                       }
-                                      title={isOpen ? 'Collapse details' : 'Expand details'}
+                                      position="top"
+                                      align="start"
+                                      className="chevron"
+                                      aria-expanded={isOpen}
+                                      aria-controls={'details-' + t.id}
                                       onClick={(e) => {
                                         e.stopPropagation()
                                         toggleExpanded(t.id)
                                       }}
                                     >
                                       <ChevronRight aria-hidden="true" />
-                                    </button>
-                                    <span dir="auto" lang={t.sourceLocale}>
+                                    </IconButton>
+                                    <span dir="auto" lang={t.sourceLocale} className="source-text">
                                       {t.source}
                                     </span>
                                     {pos && (
@@ -922,15 +927,15 @@ export function Workspace({
                                     )}
                                   </div>
                                 </td>
-                                <td>
+                                <td className="col-target">
                                   <div className="target">
-                                    <span dir="auto" lang={t.targetLocale}>
+                                    <span dir="auto" lang={t.targetLocale} className="target-text">
                                       {t.target}
                                     </span>
-                                    <button
+                                    <IconButton
+                                      tooltip={copied === t.id ? 'Copied' : 'Copy target'}
                                       title="Copy target"
-                                      disabled={disabled}
-                                      aria-label={
+                                      ariaLabel={
                                         'Copy target for ' +
                                         t.source +
                                         ' · ' +
@@ -938,7 +943,10 @@ export function Workspace({
                                         ' · ' +
                                         prodText
                                       }
-                                      className="icon"
+                                      position="top"
+                                      align="end"
+                                      className={copied === t.id ? 'copied-btn' : undefined}
+                                      disabled={disabled}
                                       onClick={(e) => {
                                         e.stopPropagation()
                                         void copy(t.target, t.id)
@@ -949,29 +957,29 @@ export function Workspace({
                                       ) : (
                                         <Copy aria-hidden="true" />
                                       )}
-                                    </button>
+                                    </IconButton>
                                   </div>
                                 </td>
-                                <td>
+                                <td className="col-category">
                                   <span className="chip category">
                                     <bdi>{catText}</bdi>
                                   </span>
                                 </td>
-                                <td>
+                                <td className="col-product">
                                   <span className={t.productId ? 'chip' : 'chip general'}>
                                     {!t.productId && <Globe2 aria-hidden="true" />}
                                     <bdi>{prodText}</bdi>
                                   </span>
                                 </td>
                                 {showAccountColumn && (
-                                  <td dir="auto">
+                                  <td dir="auto" className="col-account">
                                     {data.accounts.find((a) => a.id === t.accountId)?.name ?? ''}
                                   </td>
                                 )}
                                 <td className="row-actions">
-                                  <button
-                                    title="Term history"
-                                    aria-label={
+                                  <IconButton
+                                    tooltip="Term history"
+                                    ariaLabel={
                                       'Term history for ' +
                                       t.source +
                                       ' · ' +
@@ -979,8 +987,9 @@ export function Workspace({
                                       ' · ' +
                                       prodText
                                     }
+                                    position="top"
+                                    align="end"
                                     disabled={disabled}
-                                    className="icon"
                                     onClick={(e) => {
                                       e.stopPropagation()
                                       setEntry(t)
@@ -988,11 +997,11 @@ export function Workspace({
                                     }}
                                   >
                                     <History aria-hidden="true" />
-                                  </button>
+                                  </IconButton>
                                   {canEditEntry(profile, t) && (
-                                    <button
-                                      title="Edit term"
-                                      aria-label={
+                                    <IconButton
+                                      tooltip="Edit term"
+                                      ariaLabel={
                                         'Edit term for ' +
                                         t.source +
                                         ' · ' +
@@ -1000,15 +1009,16 @@ export function Workspace({
                                         ' · ' +
                                         prodText
                                       }
+                                      position="top"
+                                      align="end"
                                       disabled={disabled}
-                                      className="icon"
                                       onClick={(e) => {
                                         e.stopPropagation()
                                         setDialog({ kind: 'term', row: t })
                                       }}
                                     >
                                       <Pencil aria-hidden="true" />
-                                    </button>
+                                    </IconButton>
                                   )}
                                 </td>
                               </tr>
@@ -1205,6 +1215,9 @@ export function Workspace({
                     <span>
                       {Math.min(rows.length, count)} of {rows.length}{' '}
                       {rows.length === 1 ? 'term' : 'terms'}
+                      {query.trim() && terms.length !== rows.length
+                        ? ` (${terms.length} in scope)`
+                        : ''}
                     </span>
                     {rows.length > count && (
                       <button onClick={() => setCount(count + 100)}>Show more</button>
@@ -1228,6 +1241,18 @@ export function Workspace({
                   close={close}
                   saved={saved}
                   online={!disabled}
+                  onCategoriesUpdated={(categories, archivedCategories, nextRev) => {
+                    setData((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            categories,
+                            archivedCategories: archivedCategories ?? prev.archivedCategories,
+                            revision: Math.max(prev.revision, nextRev),
+                          }
+                        : prev,
+                    )
+                  }}
                 />
               )}
               {dialog === 'languages' && canPairs && (
@@ -1273,6 +1298,14 @@ export function Workspace({
                   setImportActive={(active) => {
                     importActive.current = active
                   }}
+                  onOpenCategories={
+                    canCats
+                      ? () => {
+                          setManage(undefined)
+                          setDialog('categories')
+                        }
+                      : undefined
+                  }
                   close={close}
                   refresh={() => load(scope)}
                 />

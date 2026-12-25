@@ -151,13 +151,19 @@ describe('M2.4 RBAC permissions & password helpers', () => {
     ).toBe(true)
   })
 
-  it('validates and generates strong temporary passwords and formats grant summaries', () => {
-    expect(validatePasswordStrength('short1A')).toContain('12')
-    expect(validatePasswordStrength('alllowercase1234')).toContain('uppercase')
-    expect(validatePasswordStrength('ALLUPPERCASE1234')).toContain('lowercase')
-    expect(validatePasswordStrength('NoNumbersOrSymbols')).toContain('number or symbol')
+  it('validates simplified 6-character password policy, generates strong temporary passwords, and formats grant summaries', () => {
+    expect(validatePasswordStrength('12345')).toContain('6')
+    expect(validatePasswordStrength('short')).toContain('6')
+    expect(validatePasswordStrength('x'.repeat(129))).toContain('128')
+    expect(validatePasswordStrength('abcdef')).toBeNull()
+    expect(validatePasswordStrength('123456')).toBeNull()
+    expect(validatePasswordStrength('ALLUPPERCASE')).toBeNull()
     const generated = generateTemporaryPassword()
     expect(generated.length).toBeGreaterThanOrEqual(16)
+    expect(/[A-Z]/.test(generated)).toBe(true)
+    expect(/[a-z]/.test(generated)).toBe(true)
+    expect(/[0-9]/.test(generated)).toBe(true)
+    expect(/[^A-Za-z0-9]/.test(generated)).toBe(true)
     expect(validatePasswordStrength(generated)).toBeNull()
 
     const summary = describeGrants(

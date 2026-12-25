@@ -2,7 +2,9 @@
 
 **Last updated** 2026-12-25
 
-**V2.0.1 is live.** Firebase Hosting serves the frontend from `e566e57de090104f8b481e6c7e15e18f0cf4b25c`. The [release record](docs/RELEASE.md#v201-production-release) covers qualification, the password-change fix, verification and rollback. Further product development requires separate approval.
+**V2.0.1 is live.** Firebase Hosting serves the frontend from `e566e57de090104f8b481e6c7e15e18f0cf4b25c`. The [release record](docs/RELEASE.md#v201-production-release) covers qualification, the password-change fix, verification and rollback.
+
+**V2.1 UI/UX Refinement PR Ready for Review:** Implemented on branch `feature/v2-1-ui-ux-refinement` (see [docs/V2_1_UI_UX_REFINEMENT_REPORT.md](docs/V2_1_UI_UX_REFINEMENT_REPORT.md)). Production remains untouched at `v2.0.1`.
 
 **Maintenance Rule:** Update this file after every completed milestone and before switching Antigravity accounts or development agents. Never record passwords, tokens, API keys, private user information, or customer glossary content here.
 
@@ -23,7 +25,7 @@ User Glossary is a small, centralized, shared terminology dictionary for localiz
 - **Backend:** Supabase (Auth + PostgREST + PostgreSQL `17.12`, ICU/UTF-8, `pg-safeupdate` enabled) plus narrow server-side Edge Function (`supabase/functions/admin-users/index.ts`, zero third-party dependencies). All write invariants, optimistic revision locking, duplicate/conflict rules, customer-merge provenance protection, immutable terminology audit recording, mandatory password-change locking, session/JWT revocation, last-admin serialization, backend-enforced export scoping, and granular configurable RBAC are enforced in PostgreSQL (`glossary_private` `SECURITY DEFINER` helpers with `SET search_path = ''`, strict RLS, zero direct client table write grants, and legacy V1 RPC rejection).
 - **Hosting (Production & Staging):** Firebase Hosting Spark (free tier) + Supabase Free.
 - **Module Boundaries (`src/`):**
-  - `src/Workspace.tsx`, `src/Editor.tsx`, `src/ProvenanceControl.tsx`, `src/LocaleCombobox.tsx`, `src/CategoriesDialog.tsx`, `src/Management.tsx`, `src/ExportDialog.tsx`, `src/UsersPage.tsx`, `src/TerminologyAuditPage.tsx`, `src/AuditHistoryPage.tsx`, `src/PasswordChangeGate.tsx`, `src/Updates.tsx`, `src/main.tsx` — React UI, state & protected hash-based navigation (`#/`, `#/admin/users`, `#/admin/terminology-audit`, `#/admin/audit-history`).
+  - `src/Workspace.tsx`, `src/Editor.tsx`, `src/Tooltip.tsx`, `src/ProvenanceControl.tsx`, `src/LocaleCombobox.tsx`, `src/CategoriesDialog.tsx`, `src/Management.tsx`, `src/ExportDialog.tsx`, `src/UsersPage.tsx`, `src/TerminologyAuditPage.tsx`, `src/AuditHistoryPage.tsx`, `src/PasswordChangeGate.tsx`, `src/Updates.tsx`, `src/main.tsx` — React UI, accessible tooltips, state & protected hash-based navigation (`#/`, `#/admin/users`, `#/admin/terminology-audit`, `#/admin/audit-history`).
   - `src/api.ts` — Supabase Auth, V2 RPCs (`glossary_me`, `glossary_snapshot_v2`, `glossary_export_snapshot_v2`, `glossary_write_v2`, `glossary_batch_v2`, `glossary_records_v2`, `glossary_admin_audit_page_v2`, `glossary_admin_audit_batch_v2`, `glossary_admin_access_audit_v2`), and `/functions/v1/admin-users` boundary (publishable key only; Vite build rejects non-publishable keys; zero `service_role` in browser bundles).
   - `src/domain/` — Pure domain logic: `model.ts`, `permissions.ts`, `routes.ts`, `auditDiff.ts`, `locales.ts`, `labels.ts` (prepared for future V2.1 EN/TR UI localization), `glossary.ts`, `preview.ts`, `customerMerge.ts`, `importBatch.ts`, `markdown.ts`, `exportFilename.ts`.
   - `src/formats/` — Lazy-loaded file format adapters: `index.ts`, `common.ts` (`maxBatchRows = 250`, `maxImportRows = 25000`), `text.ts`, `excel.ts` + `ooxml.ts` + `workbook.worker.ts`, `xml.ts`, `pdf.ts`.
@@ -74,6 +76,7 @@ The following figures describe the original cutover. No new user or glossary inv
 | **M2.4** | **SHIPPED** (`45a84d5e`) | Protected Admin pages (`Users`, `Terminology Audit`, `Audit History`), 8-field & grouped audit, Admin permanent delete, granular RBAC (`009`–`012`), `admin-users` Edge Function, `LocaleCombobox`, import warning guide, simplified search. |
 | **M2.5 & V2.0.0 Production Cutover** | **HISTORICAL** — tag **`v2.0.0`** (`3fcf4f3a`) | Staging qualification (`../v2_qualification/V2_FINAL_QUALIFICATION_REPORT.md`) + live production cutover & verification (`../v2_production_cutover/V2_0_0_PRODUCTION_QUALIFICATION_REPORT.md`). |
 | **V2.0.1 frontend** | **LIVE** — `v2.0.1` (`e566e57d`) | [Production verification](docs/RELEASE.md#v201-production-release) covers both Firebase domains and the fresh-session regression. |
+| **V2.1 UI/UX Refinement** | **IN REVIEW** — `feature/v2-1-ui-ux-refinement` | Accessible `IconButton` tooltips, inline Add/Edit Term category creation, `Terminology Log` / `Administrator Log` renaming, full Light/Dark visual polish & `320–1920 px` responsive adaptation (mobile cards), simplified 6-char password policy (`docs/V2_1_UI_UX_REFINEMENT_REPORT.md`). All local suites passed (`82` unit, `33` DB, `1` backup, `66` Chromium+WebKit E2E). |
 
 ---
 
@@ -124,7 +127,7 @@ ipcs -mob | awk '$1=="m" && $7==0 && $8==56 {print $2}' | xargs -n 1 ipcrm -m 2>
 npm run test:db       # 33 PostgreSQL 17 integration & security tests (001-015)
 PATH="/opt/homebrew/opt/libpq@17/bin:$PATH" npm run test:backup   # 1 backup/restore test
 npm run test:smoke    # 2 Chromium + WebKit smoke tests
-npm run test:e2e      # 62 Chromium + WebKit E2E tests
+npm run test:e2e      # 66 Chromium + WebKit E2E tests
 ```
 
 ---

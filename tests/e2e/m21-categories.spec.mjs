@@ -35,9 +35,15 @@ test('M2.1 Categories management UI: create, rename, atomic reassign archive and
   await button(page, 'Add account').click()
   await create(page, 'account', { Name: 'CatCo' })
 
+  // Open Categories management via Recycle bin -> Manage categories (standalone toolbar button removed in V2.1)
+  async function openCategories() {
+    await page.getByTitle('Recycle bin').click()
+    await button(modal(page), 'Manage categories').click()
+    await expect(modal(page).getByRole('heading', { name: 'Categories' })).toBeVisible()
+  }
+
   // Open Categories dialog and verify immutable default General
-  await button(page, 'Categories').click()
-  await expect(modal(page).getByRole('heading', { name: 'Categories' })).toBeVisible()
+  await openCategories()
   await expect(modal(page).getByRole('article').getByText('General', { exact: true })).toBeVisible()
   await expect(modal(page).getByRole('article').getByText('Default', { exact: true })).toBeVisible()
   await expect(modal(page).getByRole('button', { name: 'Edit category General' })).toHaveCount(0)
@@ -51,7 +57,7 @@ test('M2.1 Categories management UI: create, rename, atomic reassign archive and
   await expect(modal(page)).toHaveCount(0)
 
   // Reopen Categories and rename Legal -> Legal & Privacy
-  await button(page, 'Categories').click()
+  await openCategories()
   await expect(modal(page).getByText('Legal', { exact: true })).toBeVisible()
   await modal(page).getByRole('button', { name: 'Edit category Legal' }).click()
   await modal(page).getByLabel('Name').fill('Legal & Privacy')
@@ -82,7 +88,7 @@ test('M2.1 Categories management UI: create, rename, atomic reassign archive and
   await expect(page.getByText('Liability')).toBeVisible()
 
   // Archive Legal & Privacy -> blocked by active term -> confirm audited atomic reassignment to General
-  await button(page, 'Categories').click()
+  await openCategories()
   await shot('categories-list-light-desktop')
   await modal(page).getByRole('button', { name: 'Archive category Legal & Privacy' }).click()
   allowedExpected400 = 1
@@ -111,16 +117,20 @@ test('M2.1 Categories management UI: create, rename, atomic reassign archive and
   // Confirm Legal & Privacy is active again (also inspect Dark theme & narrow layout if capturing)
   if (capture) {
     await page.getByLabel('Theme').selectOption('dark')
-    await button(page, 'Categories').click()
-    await expect(modal(page).getByRole('article').getByText('Legal & Privacy')).toBeVisible()
+    await openCategories()
+    await expect(
+      modal(page).getByRole('article').getByText('Legal & Privacy', { exact: true }),
+    ).toBeVisible()
     await shot('categories-list-dark-desktop')
     await page.setViewportSize({ width: 390, height: 844 })
     await shot('categories-list-dark-narrow')
     await page.setViewportSize({ width: 1280, height: 720 })
     await modal(page).locator('footer').getByRole('button', { name: 'Close', exact: true }).click()
   } else {
-    await button(page, 'Categories').click()
-    await expect(modal(page).getByRole('article').getByText('Legal & Privacy')).toBeVisible()
+    await openCategories()
+    await expect(
+      modal(page).getByRole('article').getByText('Legal & Privacy', { exact: true }),
+    ).toBeVisible()
     await modal(page).locator('footer').getByRole('button', { name: 'Close', exact: true }).click()
   }
 

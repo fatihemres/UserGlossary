@@ -8,7 +8,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from 'react'
-import { Archive, Plus, Trash2, X } from 'lucide-react'
+import { Archive, Plus, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import {
   assess,
   validExamples,
@@ -22,6 +22,7 @@ import {
   DEFAULT_CATEGORY_ID,
   PART_OF_SPEECH_OPTIONS,
   productLabel,
+  type Category,
   type Entry,
   type Kind,
   type MemberProfile,
@@ -32,13 +33,16 @@ import {
   canCreateCustomerInScope,
   canCreateUserInScope,
   canManageAccounts,
+  canManageCategories,
   canManageProducts,
   canPromoteEntryToCustomer,
   canSoftDeleteEntry,
   writableProductScope,
 } from './domain/permissions'
 import { explain, read, write } from './api'
+import { CategoriesDialog } from './CategoriesDialog'
 import { ProvenanceControl } from './ProvenanceControl'
+import { IconButton } from './Tooltip'
 import { UI_LABELS } from './domain/labels'
 
 export const SyncNotice = createContext('')
@@ -59,12 +63,16 @@ export function Dialog({
   const notice = useContext(SyncNotice)
   useEffect(() => {
     const dialog = ref.current
-    if (dialog && !dialog.open) dialog.showModal()
+    if (dialog && !dialog.open) {
+      dialog.showModal()
+      dialog.focus({ preventScroll: true })
+    }
     return () => dialog?.close()
   }, [])
   return (
     <dialog
       ref={ref}
+      tabIndex={-1}
       className={wide ? 'wide' : undefined}
       aria-labelledby={heading}
       onCancel={(e) => {
@@ -72,11 +80,11 @@ export function Dialog({
         close()
       }}
     >
-      <div className="bar">
+      <div className="bar dialog-head">
         <h2 id={heading}>{title}</h2>
-        <button type="button" className="icon" title="Close" onClick={close}>
-          <X />
-        </button>
+        <IconButton tooltip="Close" ariaLabel="Close" align="end" onClick={close}>
+          <X aria-hidden="true" />
+        </IconButton>
       </div>
       {notice && <p role="alert">{notice}</p>}
       {children}
@@ -116,9 +124,23 @@ type Props = {
   close: () => void
   online: boolean
   saved: (kind: Kind, id: string, archive: boolean) => void
+  onCategoriesUpdated?: (
+    categories: Category[],
+    archivedCategories: { id: string; name: string }[] | undefined,
+    revision: number,
+  ) => void
 }
 
-export function Editor({ edit, profile, data, scope, close, saved, online }: Props) {
+export function Editor({
+  edit,
+  profile,
+  data,
+  scope,
+  close,
+  saved,
+  online,
+  onCategoriesUpdated,
+}: Props) {
   const { kind, row } = edit
   const isTerm = kind === 'term'
   const editTermRow = edit.kind === 'term' ? edit.row : undefined
@@ -199,6 +221,88 @@ export function Editor({ edit, profile, data, scope, close, saved, online }: Pro
   const [archive, setArchive] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const canCreateCategory = canManageCategories(profile)
+  const categorySelectId = useId()
+  const inlineCatInputRef = useRef<HTMLInputElement>(null)
+  const [localCategories, setLocalCategories] = useState<Category[] | null>(null)
+  const [localRevision, setLocalRevision] = useState<number | null>(null)
+  const [inlineCatOpen, setInlineCatOpen] = useState(false)
+  const [inlineCatName, setInlineCatName] = useState('')
+  const [inlineCatNotes, setInlineCatNotes] = useState('')
+  const [inlineCatBusy, setInlineCatBusy] = useState(false)
+  const [inlineCatError, setInlineCatError] = useState('')
+  const [inlineCatNotice, setInlineCatNotice] = useState('')
+  const [manageCatsOpen, setManageCatsOpen] = useState(false)
+
+  useEffect(() => {
+    if (inlineCatOpen) inlineCatInputRef.current?.focus()
+  }, [inlineCatOpen])
+
+  async function refreshCategoriesInPlace(selectId?: string) {
+    const fresh = await read({
+      accountId: term.accountId || scope.accountId,
+      productId: null,
+      sourceLocale: scope.sourceLocale,
+      targetLocale: scope.targetLocale,
+    })
+    const nextCats = fresh.categories ?? []
+    setLocalCategories(nextCats)
+    setLocalRevision(fresh.revision)
+    if (term.accountId !== scope.accountId && fresh.accountId === term.accountId) {
+      setRemoteData(fresh)
+    }
+    onCategoriesUpdated?.(nextCats, fresh.archivedCategories, fresh.revision)
+    if (selectId && nextCats.some((c) => c.id === selectId)) {
+      setTerm((prev) => ({ ...prev, categoryId: selectId }))
+    } else {
+      setTerm((prev) =>
+        nextCats.some((c) => c.id === prev.categoryId)
+          ? prev
+          : { ...prev, categoryId: DEFAULT_CATEGORY_ID },
+      )
+    }
+    return nextCats
+  }
+
+  async function createInlineCategory() {
+    if (inlineCatBusy || !canCreateCategory || !online || !navigator.onLine) return
+    const trimmedName = inlineCatName.trim()
+    const trimmedNotes = inlineCatNotes.trim()
+    if (!trimmedName || !validField(trimmedName, 100) || !validField(trimmedNotes)) {
+      setInlineCatError('Enter a valid category name (up to 100 characters).')
+      return
+    }
+    setInlineCatBusy(true)
+    setInlineCatError('')
+    setInlineCatNotice('')
+    try {
+      const createdId = await write('category', 'create', {
+        name: trimmedName,
+        notes: trimmedNotes,
+      })
+      const nextCats = await refreshCategoriesInPlace(createdId)
+      const created = nextCats.find((c) => c.id === createdId)
+      if (!created) {
+        const optimistic: Category = {
+          id: createdId,
+          name: trimmedName,
+          notes: trimmedNotes,
+          isDefault: false,
+          revision: 1,
+        }
+        setLocalCategories((prev) => [...(prev ?? activeCategories), optimistic])
+        setTerm((prev) => ({ ...prev, categoryId: createdId }))
+      }
+      setInlineCatOpen(false)
+      setInlineCatName('')
+      setInlineCatNotes('')
+      setInlineCatNotice(`Category "${created?.name ?? trimmedName}" created and selected.`)
+    } catch (err) {
+      setInlineCatError(explain(err))
+    } finally {
+      setInlineCatBusy(false)
+    }
+  }
 
   useEffect(() => {
     const req = accountRequest
@@ -352,12 +456,14 @@ export function Editor({ edit, profile, data, scope, close, saved, online }: Pro
   }, [isTerm, editTermRow, provenance, canWriteCustInDest, canWriteUserInDest])
   const activeEntries = destinationReady && activeData ? activeData.entries : []
   const activeCategories =
-    activeData?.categories && activeData.categories.length > 0
-      ? activeData.categories
-      : data.categories && data.categories.length > 0
-        ? data.categories
-        : [{ id: DEFAULT_CATEGORY_ID, name: 'General', notes: '', isDefault: true, revision: 1 }]
-  const activeRevision = activeData?.revision ?? data.revision
+    localCategories && localCategories.length > 0
+      ? localCategories
+      : activeData?.categories && activeData.categories.length > 0
+        ? activeData.categories
+        : data.categories && data.categories.length > 0
+          ? data.categories
+          : [{ id: DEFAULT_CATEGORY_ID, name: 'General', notes: '', isDefault: true, revision: 1 }]
+  const activeRevision = localRevision ?? activeData?.revision ?? data.revision
   const currentAccountName =
     data.accounts.find((a) => a.id === term.accountId)?.name ??
     data.accounts.find((a) => a.id === scope.accountId)?.name ??
@@ -541,21 +647,51 @@ export function Editor({ edit, profile, data, scope, close, saved, online }: Pro
 
                 {/* Row 3: Category and Part of Speech, side by side */}
                 <div className="form-row">
-                  <label>
-                    Category
+                  <div className="field-with-action">
+                    <div className="field-label-bar">
+                      <label htmlFor={categorySelectId}>Category</label>
+                      {canCreateCategory && (
+                        <IconButton
+                          tooltip={UI_LABELS.manageCategories}
+                          ariaLabel={UI_LABELS.manageCategories}
+                          position="top"
+                          align="end"
+                          className="field-inline-action"
+                          disabled={busy || inlineCatBusy || !online}
+                          onClick={() => setManageCatsOpen(true)}
+                        >
+                          <SlidersHorizontal aria-hidden="true" />
+                        </IconButton>
+                      )}
+                    </div>
                     <select
+                      id={categorySelectId}
                       required
-                      disabled={busy}
+                      disabled={busy || inlineCatBusy}
                       value={term.categoryId}
-                      onChange={(e) => setTerm({ ...term, categoryId: e.target.value })}
+                      onChange={(e) => {
+                        if (e.target.value === '__new__' && canCreateCategory) {
+                          setInlineCatOpen(true)
+                          setInlineCatName('')
+                          setInlineCatNotes('')
+                          setInlineCatError('')
+                          setInlineCatNotice('')
+                          return
+                        }
+                        setInlineCatNotice('')
+                        setTerm({ ...term, categoryId: e.target.value })
+                      }}
                     >
                       {activeCategories.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.name}
                         </option>
                       ))}
+                      {canCreateCategory && (
+                        <option value="__new__">＋ {UI_LABELS.addCategoryInline}</option>
+                      )}
                     </select>
-                  </label>
+                  </div>
                   <label>
                     Part of Speech
                     <select
@@ -581,6 +717,96 @@ export function Editor({ edit, profile, data, scope, close, saved, online }: Pro
                     </select>
                   </label>
                 </div>
+                {inlineCatOpen && canCreateCategory && (
+                  <section className="inline-category-box" aria-label="New category">
+                    <div className="bar inline-category-head">
+                      <strong>New category</strong>
+                      <small className="field-hint">Shared across all accounts and products</small>
+                    </div>
+                    <div className="form-row">
+                      <label>
+                        Category name
+                        <input
+                          ref={inlineCatInputRef}
+                          dir="auto"
+                          disabled={inlineCatBusy}
+                          value={inlineCatName}
+                          placeholder="e.g. Legal, UI & Navigation"
+                          onChange={(e) => {
+                            setInlineCatName(e.target.value)
+                            setInlineCatError('')
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              void createInlineCategory()
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              setInlineCatOpen(false)
+                            }
+                          }}
+                        />
+                      </label>
+                      <label>
+                        Category notes (optional)
+                        <input
+                          dir="auto"
+                          disabled={inlineCatBusy}
+                          value={inlineCatNotes}
+                          placeholder="Optional category description"
+                          onChange={(e) => {
+                            setInlineCatNotes(e.target.value)
+                            setInlineCatError('')
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              void createInlineCategory()
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              setInlineCatOpen(false)
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+                    {inlineCatError && <p role="alert">{inlineCatError}</p>}
+                    <div className="actions inline-category-actions">
+                      <button
+                        type="button"
+                        disabled={inlineCatBusy}
+                        onClick={() => {
+                          setInlineCatOpen(false)
+                          setInlineCatError('')
+                        }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={
+                          inlineCatBusy ||
+                          !online ||
+                          !inlineCatName.trim() ||
+                          !validField(inlineCatName, 100) ||
+                          !validField(inlineCatNotes)
+                        }
+                        onClick={() => void createInlineCategory()}
+                      >
+                        <Plus aria-hidden="true" />
+                        {inlineCatBusy ? 'Creating…' : 'Create category'}
+                      </button>
+                    </div>
+                  </section>
+                )}
+                {inlineCatNotice && (
+                  <p role="status" className="inline-status">
+                    {inlineCatNotice}
+                  </p>
+                )}
                 {editTermRow && editTermRow.partOfSpeech === null && !term.partOfSpeech && (
                   <small className="field-hint">
                     Legacy V1 entry has no Part of Speech. Select one to save changes.
@@ -640,16 +866,16 @@ export function Editor({ edit, profile, data, scope, close, saved, online }: Pro
                             <option value="bilingual">Source &amp; Target</option>
                             <option value="target_only">Target only</option>
                           </select>
-                          <button
-                            type="button"
-                            className="icon"
+                          <IconButton
+                            tooltip={'Remove example ' + (idx + 1)}
+                            ariaLabel={'Remove example ' + (idx + 1)}
+                            position="top"
+                            align="end"
                             disabled={busy}
-                            title={'Remove example ' + (idx + 1)}
-                            aria-label={'Remove example ' + (idx + 1)}
                             onClick={() => removeExample(ex.key)}
                           >
                             <Trash2 aria-hidden="true" />
-                          </button>
+                          </IconButton>
                         </div>
                       </div>
                       {ex.mode === 'bilingual' ? (
@@ -812,12 +1038,23 @@ export function Editor({ edit, profile, data, scope, close, saved, online }: Pro
           </button>
           <button
             className={archive ? 'destructive' : 'primary'}
-            disabled={busy || !online || !navigator.onLine || (!archive && invalid)}
+            disabled={busy || inlineCatBusy || !online || !navigator.onLine || (!archive && invalid)}
           >
             {busy ? 'Saving…' : archive ? 'Confirm archive' : row ? 'Save changes' : 'Add ' + kind}
           </button>
         </footer>
       </form>
+      {manageCatsOpen && canCreateCategory && (
+        <CategoriesDialog
+          categories={activeCategories}
+          online={online}
+          close={() => setManageCatsOpen(false)}
+          refresh={() => {
+            setManageCatsOpen(false)
+            void refreshCategoriesInPlace()
+          }}
+        />
+      )}
     </Dialog>
   )
 }

@@ -821,10 +821,8 @@ export function canPromoteEntryToCustomer(
 
 export function validatePasswordStrength(password: string): string | null {
   if (!password) return 'Password is required.'
-  if (password.length < 12 || password.length > 128)
-    return 'Use between 12 and 128 characters.'
-  if (!/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9\W_]/.test(password))
-    return 'Include uppercase, lowercase, and at least one number or symbol.'
+  if (password.length < 6) return 'Password must be at least 6 characters.'
+  if (password.length > 128) return 'Password must be 128 characters or fewer.'
   return null
 }
 
