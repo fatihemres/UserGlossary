@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Archive, Pencil, Plus } from 'lucide-react'
 import { Dialog } from './Editor'
 import { IconButton } from './Tooltip'
@@ -27,6 +27,13 @@ export function CategoriesDialog({ categories, online, close, refresh }: Props) 
   const [confirmReassign, setConfirmReassign] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   function resetList() {
     setView({ mode: 'list' })
@@ -70,8 +77,10 @@ export function CategoriesDialog({ categories, online, close, refresh }: Props) 
           reassignToGeneral: confirmReassign,
         })
       }
+      if (!mountedRef.current) return
       refresh()
     } catch (err) {
+      if (!mountedRef.current) return
       const msg = (err as { message?: unknown })?.message
       if (view.mode === 'archive' && msg === 'Active dependents' && !needsReassign) {
         setNeedsReassign(true)

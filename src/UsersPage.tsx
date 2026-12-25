@@ -995,7 +995,7 @@ export function UsersPage({ currentUserId, online }: Props) {
                     </div>
                     <div className="actions">
                       <IconButton
-                        tooltip={`Edit ${u.displayName}`}
+                        tooltip="Edit user"
                         ariaLabel={`Edit user ${u.displayName}`}
                         position="top"
                         align="end"
@@ -1005,7 +1005,7 @@ export function UsersPage({ currentUserId, online }: Props) {
                         <Pencil aria-hidden="true" />
                       </IconButton>
                       <IconButton
-                        tooltip={`Reset password for ${u.displayName}`}
+                        tooltip="Reset password"
                         ariaLabel={`Reset password for ${u.displayName}`}
                         position="top"
                         align="end"
@@ -1016,7 +1016,7 @@ export function UsersPage({ currentUserId, online }: Props) {
                       </IconButton>
                       {u.active ? (
                         <IconButton
-                          tooltip={isSelf ? 'You cannot suspend your own account' : `Suspend ${u.displayName}`}
+                          tooltip={isSelf ? 'Cannot suspend own account' : 'Suspend user'}
                           ariaLabel={`Suspend user ${u.displayName}`}
                           position="top"
                           align="end"
@@ -1027,7 +1027,7 @@ export function UsersPage({ currentUserId, online }: Props) {
                         </IconButton>
                       ) : (
                         <IconButton
-                          tooltip={`Reactivate ${u.displayName}`}
+                          tooltip="Reactivate user"
                           ariaLabel={`Reactivate user ${u.displayName}`}
                           position="top"
                           align="end"

@@ -61,13 +61,21 @@ async function assertViewportGeometry(page, label, { rootSelector = 'body', chec
         }
       }
 
-      // Check horizontal clipping on visible chips and cards (no text overflowing hidden box)
-      for (const el of root.querySelectorAll('.card, .picker, dialog')) {
+      // Check horizontal clipping on visible cards, pickers, dialogs and internal card children
+      for (const el of root.querySelectorAll('.card, .picker, dialog, .admin-user-card, .audit-row')) {
         if (!isVisible(el)) continue
         const r = el.getBoundingClientRect()
         if (r.left < -1 || r.right > vw + 1) {
           issues.push(
             `container clipped [${el.tagName.toLowerCase()}.${el.className}] left=${Math.round(r.left)} right=${Math.round(r.right)} vw=${vw}`,
+          )
+        }
+        if (
+          (el.classList.contains('admin-user-card') || el.classList.contains('audit-row')) &&
+          el.scrollWidth > el.clientWidth + 1
+        ) {
+          issues.push(
+            `internal card horizontal overflow [${el.className}] scrollWidth=${el.scrollWidth} > clientWidth=${el.clientWidth} at vw=${vw}`,
           )
         }
       }
@@ -148,6 +156,63 @@ async function assertViewportGeometry(page, label, { rootSelector = 'body', chec
   )
 
   expect(report, `${label} geometry issues`).toEqual([])
+}
+
+/**
+ * Deterministic first-frame tooltip containment check (zero sleeps, zero retries):
+ * Attaches an inline rAF sampler right before pointer hover so Frame 1 and Frame 2
+ * are both verified strictly inside the viewport without transient clipping.
+ */
+async function assertFirstFrameTooltipInViewport(page, triggerLocator, label) {
+  const tipId = await triggerLocator.getAttribute('aria-describedby')
+  expect(tipId, `${label}: missing aria-describedby`).toBeTruthy()
+  const tip = page.locator(`[id="${tipId}"]`)
+
+  const samplePromise = page.evaluate((id) => {
+    return new Promise((resolve) => {
+      const tipEl = document.getElementById(id)
+      const frames = []
+      const captureFrame = () => {
+        if (tipEl) {
+          const s = getComputedStyle(tipEl)
+          const visible = s.visibility === 'visible' && parseFloat(s.opacity) > 0
+          const r = tipEl.getBoundingClientRect()
+          frames.push({
+            visible,
+            left: r.left,
+            right: r.right,
+            top: r.top,
+            bottom: r.bottom,
+            vw: window.innerWidth,
+            vh: window.innerHeight,
+            transition: s.transitionProperty,
+          })
+        }
+        if (frames.length < 3) requestAnimationFrame(captureFrame)
+        else resolve(frames)
+      }
+      requestAnimationFrame(captureFrame)
+    })
+  }, tipId)
+
+  await triggerLocator.hover()
+  await expect(tip).toBeVisible()
+  const frames = await samplePromise
+
+  // Verify immediate geometry + every captured visible frame stayed strictly in viewport
+  await assertViewportGeometry(page, label)
+  for (const f of frames) {
+    if (!f.visible) continue
+    expect(f.left, `${label} first-frame left clip (${f.left})`).toBeGreaterThanOrEqual(-0.5)
+    expect(f.right, `${label} first-frame right clip (${f.right} > ${f.vw})`).toBeLessThanOrEqual(
+      f.vw + 0.5,
+    )
+    expect(f.top, `${label} first-frame top clip (${f.top})`).toBeGreaterThanOrEqual(-0.5)
+    expect(f.bottom, `${label} first-frame bottom clip (${f.bottom} > ${f.vh})`).toBeLessThanOrEqual(
+      f.vh + 0.5,
+    )
+    expect(f.transition, `${label}: tooltip must not transition transform`).not.toContain('transform')
+  }
 }
 
 test('Finding #1 (P1): two-user revision 3->4->5 bypass blocked — category creation never advances reviewedRevision', async ({
@@ -573,20 +638,18 @@ test('Findings #5 & #7 (P2): geometry, clipping, overlap, tooltip containment & 
       })
 
       // Edge tooltip containment test at 320px & 390px: Refresh (far left on mobile!) + Sign out (far right!) + POS badge!
+      // Uses deterministic first-frame sampling (zero sleeps/retries) to verify zero transient clipping.
       if (width === 320 || width === 390) {
         const refreshBtn = page.getByRole('button', { name: 'Refresh glossary', exact: true })
-        await refreshBtn.hover()
-        await assertViewportGeometry(page, `Refresh tooltip ${theme} @${width}px`)
+        await assertFirstFrameTooltipInViewport(page, refreshBtn, `Refresh tooltip ${theme} @${width}px`)
         await page.mouse.move(0, 0)
 
         const signOutBtn = page.getByRole('button', { name: 'Sign out', exact: true })
-        await signOutBtn.hover()
-        await assertViewportGeometry(page, `Sign-out tooltip ${theme} @${width}px`)
+        await assertFirstFrameTooltipInViewport(page, signOutBtn, `Sign-out tooltip ${theme} @${width}px`)
         await page.mouse.move(0, 0)
 
         const posBadge = page.locator('.pos-badge').first()
-        await posBadge.hover()
-        await assertViewportGeometry(page, `POS tooltip ${theme} @${width}px`)
+        await assertFirstFrameTooltipInViewport(page, posBadge, `POS tooltip ${theme} @${width}px`)
         await page.mouse.move(0, 0)
       }
     }
@@ -632,25 +695,61 @@ test('Findings #5 & #7 (P2): geometry, clipping, overlap, tooltip containment & 
   }
   await button(modal(page), 'Cancel').last().click()
 
-  // Admin pages (Users, Terminology Log, Administrator Log) geometry & left-edge tooltip containment at 320px & 390px
+  // Admin pages (Users, Terminology Log, Administrator Log) geometry & left-edge tooltip containment across ALL 8 widths
   const nav = page.getByRole('navigation', { name: 'Primary navigation' })
+  // Create a long stress-test user with long unbroken email + long assigned product scope for mobile Users clipping verification
+  await nav.getByRole('link', { name: 'Users', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Users', exact: true })).toBeVisible()
+  await button(page, 'Add user').click()
+  const uDlg = modal(page)
+  await uDlg.getByLabel('Full name').fill('Alexandria Konstantinos-Vandenberg-Schwarzenegger')
+  await uDlg
+    .getByLabel('Email')
+    .fill('alexandria.konstantinos-vandenberg@intercontinental-enterprise.example.test')
+  await uDlg.getByLabel('Role').selectOption('translator')
+  const gRegion = uDlg.getByRole('region', { name: 'Translator scope assignments' })
+  await gRegion.getByRole('combobox', { name: 'Account', exact: true }).selectOption(acctId)
+  await expect(
+    gRegion.getByRole('combobox', { name: 'Product', exact: true }).locator('option'),
+  ).toContainText(['Enterprise Global Localization Suite — EMEA Cloud Platform'])
+  await gRegion.getByRole('combobox', { name: 'Product', exact: true }).selectOption(prodLong)
+  await gRegion.getByRole('combobox', { name: 'Language pair', exact: true }).selectOption('en-US->tr-TR')
+  await button(gRegion, '+ Customer terms').click()
+  await button(gRegion, 'Add scope assignment').click()
+  await button(uDlg, 'Create user').click()
+  await expect(uDlg).toHaveCount(0)
+
   for (const linkName of ['Users', 'Terminology Log', 'Administrator Log']) {
     await nav.getByRole('link', { name: linkName, exact: true }).click()
     await expect(page.getByRole('heading', { name: linkName, exact: true })).toBeVisible()
     for (const theme of ['light', 'dark']) {
       await page.getByLabel('Theme').selectOption(theme)
-      for (const width of [320, 390, 768, 1440]) {
+      for (const width of widths) {
         await page.setViewportSize({ width, height: width < 700 ? 844 : 900 })
         await page.mouse.move(0, 0)
         await assertViewportGeometry(page, `${linkName} ${theme} @${width}px`)
+      }
+      if (linkName === 'Users') {
+        await page.setViewportSize({ width: 320, height: 844 })
+        await capture(page, browserName, `remediation-users-${theme}-320`, true)
       }
     }
     if (linkName === 'Users') {
       await page.setViewportSize({ width: 320, height: 844 })
       const editBtn = page.getByRole('button', { name: /^Edit user / }).first()
-      await editBtn.hover()
-      await assertViewportGeometry(page, 'Users Edit user tooltip @320px')
+      await assertFirstFrameTooltipInViewport(page, editBtn, 'Users Edit user tooltip @320px')
       await page.mouse.move(0, 0)
+      // Also verify Edit User dialog geometry with long scope row at 320px & 768px
+      await page
+        .getByRole('button', { name: 'Edit user Alexandria Konstantinos-Vandenberg-Schwarzenegger' })
+        .click()
+      for (const width of [320, 768]) {
+        await page.setViewportSize({ width, height: width < 700 ? 844 : 900 })
+        await assertViewportGeometry(page, `Edit User dialog @${width}px`, {
+          rootSelector: 'dialog[open]',
+        })
+      }
+      await button(modal(page), 'Cancel').click()
     }
   }
 
@@ -668,4 +767,407 @@ test('Findings #5 & #7 (P2): geometry, clipping, overlap, tooltip containment & 
   } finally {
     await tCtx.close()
   }
+})
+
+test('Follow-up #1 & #3: export snapshots stay independent from workspace snapshots without spoofing workspace revision', async ({
+  page,
+}) => {
+  test.setTimeout(90000)
+  const cAdmin = await db.connect(member)
+  const cPm = await db.connect(colleague)
+  const add = async (c, kind, item) =>
+    (await c.query("select public.glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
+
+  const acctId = await add(cAdmin, 'account', { name: 'ExportIso Co' })
+  const term1Id = await add(cAdmin, 'term', {
+    accountId: acctId,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'Deploy',
+    target: 'Konuşlandır',
+    partOfSpeech: 'verb',
+    provenance: 'customer_glossary',
+    notes: 'Initial term',
+  })
+  const revAtLogin = Number(
+    (await db.admin.query('select revision from public.glossary_state')).rows[0].revision,
+  )
+
+  await login(page, member)
+  await field(page, 'Account').selectOption(acctId)
+  await expect(page.locator('tbody tr.term-row')).toHaveCount(1)
+  await expect(page.locator('tbody')).toContainText('Konuşlandır')
+
+  // User B concurrently adds a second term (DB revision advances revAtLogin -> revAtLogin + 1)
+  await add(cPm, 'term', {
+    accountId: acctId,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'Deploy',
+    target: 'Yayınla',
+    partOfSpeech: 'verb',
+    provenance: 'customer_glossary',
+    notes: 'Concurrent PM alternative',
+    reviewedRevision: revAtLogin,
+  })
+
+  // User A clicks Export -> exportRead fetches revAtLogin + 1 (2 terms) independently of Workspace data!
+  await button(page, 'Export').click()
+  const expDlg = modal(page)
+  await expect(expDlg).toContainText('2 terms')
+
+  // While Export is open at revAtLogin + 1, User B adds a third term -> Export detects drift and refuses stale download
+  const revExport = Number(
+    (await db.admin.query('select revision from public.glossary_state')).rows[0].revision,
+  )
+  await add(cPm, 'term', {
+    accountId: acctId,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'Rollback',
+    target: 'Geri al',
+    partOfSpeech: 'verb',
+    provenance: 'customer_glossary',
+    notes: 'Added while export dialog was open',
+  })
+  await button(expDlg, 'Download .md').click()
+  await expect(expDlg.getByRole('alert')).toContainText('Glossary changed')
+
+  // Closing Export MUST resync Workspace cleanly with all 3 complete entries (never stuck at revAtLogin with spoofed revision!)
+  await expDlg.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(page.locator('tbody tr.term-row')).toHaveCount(3)
+  await expect(page.locator('tbody')).toContainText('Yayınla')
+  await expect(page.locator('tbody')).toContainText('Geri al')
+  expect(revExport).toBe(revAtLogin + 1)
+
+  // Verify failed selected Export (selection archived concurrently) also never spoofs workspace revision
+  await page.getByLabel('Select Deploy').first().check()
+  const row1Rev = (
+    await db.admin.query('select revision from public.glossary_entries where id = $1', [term1Id])
+  ).rows[0].revision
+  await cPm.query("select public.glossary_write_v2('term','archive',$1)", [
+    { id: term1Id, revision: Number(row1Rev) },
+  ])
+  await button(page, 'Export').click()
+  await expect(page.getByRole('alert')).toContainText(/Selection changed/)
+  await expect(modal(page)).toHaveCount(0)
+  // Triggering focus heartbeat still detects Workspace is behind DB and reloads complete data cleanly!
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(page.locator('tbody tr.term-row')).toHaveCount(2)
+  await expect(page.locator('tbody')).not.toContainText('Konuşlandır')
+})
+
+test('Follow-up #2: delayed and out-of-order async responses cannot corrupt a closed editor or switched account', async ({
+  page,
+}) => {
+  test.setTimeout(90000)
+  const cAdmin = await db.connect(member)
+  const cPm = await db.connect(colleague)
+  const add = async (c, kind, item) =>
+    (await c.query("select public.glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
+
+  const acctA = await add(cAdmin, 'account', { name: 'AsyncAlpha' })
+  const acctB = await add(cAdmin, 'account', { name: 'AsyncBeta' })
+  const acctC = await add(cAdmin, 'account', { name: 'AsyncGamma' })
+  await add(cAdmin, 'product', { accountId: acctB, name: 'BetaProd' })
+  const gammaProd = await add(cAdmin, 'product', { accountId: acctC, name: 'GammaProd' })
+
+  await add(cAdmin, 'term', {
+    accountId: acctA,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'AlphaTerm',
+    target: 'AlfaTerim',
+    partOfSpeech: 'noun',
+    provenance: 'customer_glossary',
+    notes: '',
+  })
+  await add(cAdmin, 'term', {
+    accountId: acctB,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'BetaOnly',
+    target: 'SadeceBeta',
+    partOfSpeech: 'noun',
+    provenance: 'customer_glossary',
+    notes: '',
+  })
+
+  await login(page, member)
+  await field(page, 'Account').selectOption(acctA)
+  await expect(page.locator('tbody')).toContainText('AlphaTerm')
+
+  // --- Sub-case 2A: Late Refresh & review latest response after closing Editor & switching Workspace to Account B ---
+  let releaseLateAlpha = null
+  let holdNextAlphaRead = false
+  let heldAlphaStartedResolve = null
+  const heldAlphaStarted = new Promise((r) => {
+    heldAlphaStartedResolve = r
+  })
+
+  await page.route('**/rest/v1/rpc/glossary_snapshot_v2', async (route) => {
+    const post = route.request().postDataJSON?.() ?? {}
+    if (holdNextAlphaRead && post.p_account === acctA) {
+      holdNextAlphaRead = false
+      heldAlphaStartedResolve()
+      await new Promise((resolve) => {
+        releaseLateAlpha = resolve
+      })
+    }
+    await route.fallback()
+  })
+
+  await button(page, 'Add term').click()
+  const dlg1 = modal(page)
+  // User B makes a change on Account A so focus triggers stale state -> Refresh & review latest appears
+  await add(cPm, 'term', {
+    accountId: acctA,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'AlphaSecond',
+    target: 'AlfaIkinci',
+    partOfSpeech: 'noun',
+    provenance: 'customer_glossary',
+    notes: '',
+  })
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(button(dlg1, 'Refresh & review latest')).toBeVisible()
+
+  // Start Refresh & review latest (held on gate), then immediately close Editor and switch Workspace to Account B!
+  holdNextAlphaRead = true
+  await button(dlg1, 'Refresh & review latest').click()
+  await heldAlphaStarted
+  await dlg1.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(modal(page)).toHaveCount(0)
+  await field(page, 'Account').selectOption(acctB)
+  await expect(page.locator('tbody')).toContainText('BetaOnly')
+
+  // Now release the late Account A response -> MUST NOT overwrite Account B in Workspace!
+  releaseLateAlpha()
+  await expect(field(page, 'Account')).toHaveValue(acctB)
+  await expect(page.locator('tbody')).toContainText('BetaOnly')
+  await expect(page.locator('tbody')).not.toContainText('AlphaSecond')
+
+  // --- Sub-case 2B: Out-of-order Account switching inside Add Term (Account B slow, Account C fast) ---
+  await page.unroute('**/rest/v1/rpc/glossary_snapshot_v2')
+  await field(page, 'Account').selectOption(acctA)
+  await expect(page.locator('tbody')).toContainText('AlphaSecond')
+
+  let releaseSlowBeta = null
+  let betaStartedResolve = null
+  const betaStarted = new Promise((r) => {
+    betaStartedResolve = r
+  })
+  let holdNextBeta = false
+
+  await page.route('**/rest/v1/rpc/glossary_snapshot_v2', async (route) => {
+    const post = route.request().postDataJSON?.() ?? {}
+    if (holdNextBeta && post.p_account === acctB) {
+      holdNextBeta = false
+      betaStartedResolve()
+      await new Promise((resolve) => {
+        releaseSlowBeta = resolve
+      })
+    }
+    await route.fallback()
+  })
+
+  await button(page, 'Add term').click()
+  const dlg2 = modal(page)
+  const acctSelect = dlg2.getByRole('combobox', { name: 'Account', exact: true })
+  const prodSelect = dlg2.getByRole('combobox', { name: 'Product', exact: true })
+
+  holdNextBeta = true
+  await acctSelect.selectOption(acctB)
+  await betaStarted
+  // Switch immediately to Account C (resolves immediately with GammaProd)
+  await acctSelect.selectOption(acctC)
+  await expect(prodSelect.locator('option')).toContainText(['GammaProd'])
+
+  // Release slow Account B response LAST (out of order) -> MUST be discarded!
+  releaseSlowBeta()
+  await expect(acctSelect).toHaveValue(acctC)
+  await expect(prodSelect.locator('option')).toContainText(['GammaProd'])
+  await expect(prodSelect.locator('option')).not.toContainText(['BetaProd'])
+
+  // Save term into GammaProd and verify actual PostgreSQL destination!
+  await prodSelect.selectOption(gammaProd)
+  await dlg2.getByLabel(/^Source ·/).fill('GammaTerm')
+  await dlg2.getByLabel(/^Target ·/).fill('GamaTerim')
+  await dlg2.getByLabel('Part of Speech').selectOption('noun')
+  await button(dlg2, 'Add term').click()
+  await expect(dlg2).toHaveCount(0)
+
+  const dbCheck = (
+    await db.admin.query(
+      "select account_id, product_id, target from public.glossary_entries where source = 'GammaTerm' and archived_at is null",
+    )
+  ).rows
+  expect(dbCheck).toEqual([{ account_id: acctC, product_id: gammaProd, target: 'GamaTerim' }])
+})
+
+test('Follow-up #4: cross-account category creation & Edit-term archived-category reassignment recovery preserve drafts without bypassing concurrency', async ({
+  page,
+}) => {
+  test.setTimeout(90000)
+  const cAdmin = await db.connect(member)
+  const cPm = await db.connect(colleague)
+  const add = async (c, kind, item) =>
+    (await c.query("select public.glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
+
+  const acctA = await add(cAdmin, 'account', { name: 'CrossAlpha' })
+  const acctB = await add(cAdmin, 'account', { name: 'CrossBeta' })
+  const legalCatId = await add(cAdmin, 'category', { name: 'LegalTemp', notes: '' })
+
+  // Seed Account A term in LegalTemp (for Edit-term category archive-reassign test)
+  await add(cAdmin, 'term', {
+    accountId: acctA,
+    productId: null,
+    categoryId: legalCatId,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'Liability',
+    target: 'Sorumluluk',
+    partOfSpeech: 'noun',
+    provenance: 'customer_glossary',
+    notes: 'Original legal note',
+  })
+  // Seed Account B existing alternative for cross-account concurrency test
+  await add(cAdmin, 'term', {
+    accountId: acctB,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'Deploy',
+    target: 'BetaAlt1',
+    partOfSpeech: 'verb',
+    provenance: 'customer_glossary',
+    notes: 'Existing Account B alternative',
+  })
+
+  await login(page, member)
+  await field(page, 'Account').selectOption(acctA)
+  await expect(page.locator('tbody')).toContainText('Liability')
+
+  // --- Sub-case 4A: Cross-account category creation + concurrent PM write on Account B + heartbeat stale ---
+  await button(page, 'Add term').click()
+  const addDlg = modal(page)
+  await addDlg.getByRole('combobox', { name: 'Account', exact: true }).selectOption(acctB)
+  await addDlg.getByLabel(/^Source ·/).fill('Deploy')
+  await addDlg.getByLabel(/^Target ·/).fill('BetaAlt2')
+  await addDlg.getByLabel('Part of Speech').selectOption('verb')
+  await addDlg.getByLabel('Notes').fill('Cross-account draft note')
+  await expect(addDlg).toContainText('BetaAlt1')
+  const revBox = addDlg.getByRole('checkbox', { name: 'I reviewed the contextual alternatives.' })
+  await revBox.check()
+
+  // User B concurrently adds another alternative on Account B
+  const revCur = Number(
+    (await db.admin.query('select revision from public.glossary_state')).rows[0].revision,
+  )
+  await add(cPm, 'term', {
+    accountId: acctB,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'Deploy',
+    target: 'BetaAlt3',
+    partOfSpeech: 'verb',
+    provenance: 'customer_glossary',
+    notes: 'Concurrent Account B alternative',
+    reviewedRevision: revCur,
+  })
+
+  // User A creates a category inline while destination is Account B (cross-account!)
+  await addDlg.getByRole('combobox', { name: 'Category', exact: true }).selectOption('__new__')
+  const inlineBox = addDlg.getByRole('region', { name: 'New category' })
+  await inlineBox.getByLabel('Category name').fill('CrossCat')
+  await button(inlineBox, 'Create category').click()
+  await expect(inlineBox).toHaveCount(0)
+
+  // Trigger focus heartbeat too (Account A behind modal goes stale!)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+
+  // Stale review MUST be cleared & Save disabled; clicking Refresh & review latest MUST recover Account B cleanly!
+  await expect(revBox).not.toBeChecked()
+  await expect(button(addDlg, 'Add term')).toBeDisabled()
+  await button(addDlg, 'Refresh & review latest').click()
+  await expect(addDlg).toContainText('BetaAlt1')
+  await expect(addDlg).toContainText('BetaAlt3')
+  await expect(addDlg.getByLabel('Notes')).toHaveValue('Cross-account draft note')
+  const catLabel = await addDlg
+    .getByRole('combobox', { name: 'Category', exact: true })
+    .evaluate((el) => el.options[el.selectedIndex]?.text)
+  expect(catLabel).toBe('CrossCat')
+
+  // Explicitly review both Account B alternatives and save -> MUST succeed (NOT trapped by Account A stale flag!)
+  await revBox.check()
+  await expect(button(addDlg, 'Add term')).toBeEnabled()
+  await button(addDlg, 'Add term').click()
+  await expect(addDlg).toHaveCount(0)
+
+  const crossSaved = (
+    await db.admin.query(
+      `select e.account_id, e.target, c.name as category_name
+       from public.glossary_entries e
+       join public.categories c on c.id = e.category_id
+       where e.account_id = $1 and e.target = 'BetaAlt2' and e.archived_at is null`,
+      [acctB],
+    )
+  ).rows
+  expect(crossSaved).toEqual([{ account_id: acctB, target: 'BetaAlt2', category_name: 'CrossCat' }])
+
+  // --- Sub-case 4B: Edit Term on "Liability" (in LegalTemp) -> Manage categories -> Archive LegalTemp with atomic reassign -> Recover & save! ---
+  await expect(page.locator('tbody')).toContainText('Liability')
+  await page.locator('tbody tr.term-row').filter({ hasText: 'Liability' }).getByTitle('Edit term').click()
+  const editDlg = modal(page)
+  await editDlg.getByLabel('Notes').fill('Preserved edit draft after category archival')
+
+  await editDlg.getByRole('button', { name: 'Manage categories', exact: true }).click()
+  const catDlg = page.locator('dialog[open]').last()
+  await catDlg.getByRole('button', { name: 'Archive category LegalTemp' }).click()
+  await button(catDlg, 'Confirm archive').click()
+  await expect(catDlg.getByText('Active terms use this category')).toBeVisible()
+  await catDlg
+    .getByLabel('Reassign active terms in this category to General and archive')
+    .check()
+  await button(catDlg, 'Reassign & archive').click()
+  await expect(page.locator('dialog[open]')).toHaveCount(1)
+
+  // Archived category MUST NOT silently revert to General; Refresh & review latest recovers base revision without false content-conflict lockout!
+  await expect(editDlg.getByRole('alert').filter({ hasText: /archived/i })).toBeVisible()
+  await expect(button(editDlg, 'Save changes')).toBeDisabled()
+  await button(editDlg, 'Refresh & review latest').click()
+  await expect(editDlg.getByText(/Loaded latest glossary state/)).toBeVisible()
+  await expect(editDlg.getByLabel('Notes')).toHaveValue('Preserved edit draft after category archival')
+  // Still requires explicit active category choice!
+  await expect(editDlg.getByRole('alert').filter({ hasText: /archived/i })).toBeVisible()
+  await expect(button(editDlg, 'Save changes')).toBeDisabled()
+
+  // User explicitly chooses General -> Save changes enables and saves preserved draft!
+  await editDlg
+    .getByRole('combobox', { name: 'Category', exact: true })
+    .selectOption({ label: 'General' })
+  await expect(button(editDlg, 'Save changes')).toBeEnabled()
+  await button(editDlg, 'Save changes').click()
+  await expect(editDlg).toHaveCount(0)
+
+  const editedDb = (
+    await db.admin.query(
+      `select e.notes, c.name as category_name
+       from public.glossary_entries e
+       join public.categories c on c.id = e.category_id
+       where e.account_id = $1 and e.source = 'Liability' and e.archived_at is null`,
+      [acctA],
+    )
+  ).rows
+  expect(editedDb).toEqual([
+    { notes: 'Preserved edit draft after category archival', category_name: 'General' },
+  ])
 })

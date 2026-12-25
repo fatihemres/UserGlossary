@@ -120,6 +120,21 @@ function serializeExamples(drafts: ExampleDraft[]): TermExample[] {
   )
 }
 
+function sameContentExceptCategory(a: Entry, b: Entry): boolean {
+  return (
+    a.accountId === b.accountId &&
+    a.productId === b.productId &&
+    a.sourceLocale === b.sourceLocale &&
+    a.targetLocale === b.targetLocale &&
+    a.source === b.source &&
+    a.target === b.target &&
+    (a.partOfSpeech ?? null) === (b.partOfSpeech ?? null) &&
+    (a.provenance ?? null) === (b.provenance ?? null) &&
+    a.notes === b.notes &&
+    JSON.stringify(a.examples ?? []) === JSON.stringify(b.examples ?? [])
+  )
+}
+
 function snapshotTerminologySignature(snap: Snapshot | null | undefined): string {
   if (!snap) return ''
   const entries = [...snap.entries]
@@ -134,6 +149,7 @@ function snapshotTerminologySignature(snap: Snapshot | null | undefined): string
       e.partOfSpeech ?? '',
       e.provenance ?? '',
       e.notes,
+      e.examples ?? [],
     ])
   const products = [...snap.products]
     .sort((a, b) => a.id.localeCompare(b.id))
@@ -141,25 +157,37 @@ function snapshotTerminologySignature(snap: Snapshot | null | undefined): string
   return JSON.stringify({ accountId: snap.accountId, entries, products })
 }
 
+type RequestScope = {
+  accountId: string
+  sourceLocale: string
+  targetLocale: string
+}
+
 export type Edit = { kind: 'term'; row?: Entry } | { kind: 'account' | 'product'; row?: Named }
 type Props = {
+  sessionId?: number
   edit: Edit
   profile: MemberProfile
   data: Snapshot
   scope: Scope
   close: () => void
   online: boolean
-  canRecover?: boolean
+  networkOnline?: boolean
   workspaceChanged?: boolean
+  latestServerRevision?: number | null
   saved: (kind: Kind, id: string, archive: boolean) => void
+  onRevisionObserved?: (revision: number) => void
   onCategoriesUpdated?: (
+    sessionId: number,
+    reqScope: RequestScope,
     categories: Category[],
     archivedCategories: { id: string; name: string }[] | undefined,
   ) => void
-  onAdoptSnapshot?: (snapshot: Snapshot) => void
+  onAdoptSnapshot?: (sessionId: number, reqScope: RequestScope, snapshot: Snapshot) => void
 }
 
 export function Editor({
+  sessionId = 0,
   edit,
   profile,
   data,
@@ -167,8 +195,10 @@ export function Editor({
   close,
   saved,
   online,
-  canRecover = online,
+  networkOnline = online,
   workspaceChanged = false,
+  latestServerRevision = null,
+  onRevisionObserved,
   onCategoriesUpdated,
   onAdoptSnapshot,
 }: Props) {
@@ -244,11 +274,14 @@ export function Editor({
   )
   const nextExampleKey = useRef((editTermRow?.examples?.length ?? 0) + 1)
   const [notes, setNotes] = useState(row?.notes ?? '')
+  const [editBaseRow, setEditBaseRow] = useState<Entry | undefined>(editTermRow)
   const [adoptedSnapshot, setAdoptedSnapshot] = useState<Snapshot | null>(null)
   const [remoteData, setRemoteData] = useState<Snapshot | null>(null)
   const [loadingAccount, setLoadingAccount] = useState(false)
   const [loadError, setLoadError] = useState('')
-  const accountRequest = useRef(0)
+  const mountedRef = useRef(true)
+  const snapshotReqRef = useRef(0)
+  const categoryReqRef = useRef(0)
   const [reviewed, setReviewed] = useState(false)
   const [archive, setArchive] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -278,22 +311,59 @@ export function Editor({
   const [manageCatsOpen, setManageCatsOpen] = useState(false)
   const categoryIdRef = useRef(term.categoryId)
   categoryIdRef.current = term.categoryId
+  const accountIdRef = useRef(term.accountId || scope.accountId)
+  accountIdRef.current = term.accountId || scope.accountId
+
+  useEffect(() => {
+    mountedRef.current = true
+    const snapReq = snapshotReqRef
+    const catReq = categoryReqRef
+    return () => {
+      mountedRef.current = false
+      snapReq.current++
+      catReq.current++
+    }
+  }, [])
 
   useEffect(() => {
     if (inlineCatOpen) inlineCatInputRef.current?.focus()
   }, [inlineCatOpen])
 
   async function refreshCategoriesInPlace(selectId?: string) {
+    const targetAccountId = accountIdRef.current || scope.accountId
+    const reqScope: RequestScope = {
+      accountId: targetAccountId,
+      sourceLocale: scope.sourceLocale,
+      targetLocale: scope.targetLocale,
+    }
+    const catSeq = ++categoryReqRef.current
+    const snapSeq = snapshotReqRef.current
+    const baselineSnapshot =
+      !isTerm || !!row || targetAccountId === scope.accountId
+        ? (adoptedSnapshot ?? data)
+        : remoteData
+    const baselineRevision = baselineSnapshot?.revision ?? data.revision
+
     const fresh = await read({
-      accountId: term.accountId || scope.accountId,
+      accountId: targetAccountId,
       productId: null,
       sourceLocale: scope.sourceLocale,
       targetLocale: scope.targetLocale,
     })
+    // Discard late or out-of-order responses if editor closed, switched accounts, or adopted a newer snapshot.
+    if (
+      !mountedRef.current ||
+      catSeq !== categoryReqRef.current ||
+      snapSeq !== snapshotReqRef.current ||
+      accountIdRef.current !== targetAccountId
+    ) {
+      return null
+    }
+
     const nextCats = fresh.categories ?? []
     // Update category options ONLY — NEVER advance the reviewed snapshot's revision or entries.
     setLocalCategories(nextCats)
-    onCategoriesUpdated?.(nextCats, fresh.archivedCategories)
+    onCategoriesUpdated?.(sessionId, reqScope, nextCats, fresh.archivedCategories)
 
     const currentCatId = categoryIdRef.current
     if (selectId && nextCats.some((c) => c.id === selectId)) {
@@ -312,13 +382,13 @@ export function Editor({
     }
 
     // Detect concurrent terminology/product changes or revision drift affecting reviewed alternatives.
-    const currentSig = snapshotTerminologySignature(activeData)
+    const currentSig = snapshotTerminologySignature(baselineSnapshot)
     const freshSig = snapshotTerminologySignature(fresh)
     if (currentSig !== freshSig) {
       setReviewed(false)
       setSnapshotStaleReason('concurrent')
       setRecoveryNotice('')
-    } else if (alternatives.length > 0 && fresh.revision !== activeRevision) {
+    } else if (alternatives.length > 0 && fresh.revision !== baselineRevision) {
       setReviewed(false)
       setSnapshotStaleReason('category')
       setRecoveryNotice('')
@@ -327,30 +397,49 @@ export function Editor({
   }
 
   async function recoverLatestSnapshot() {
-    if (recoveringSnapshot || !canRecover || !navigator.onLine) return
+    if (recoveringSnapshot || !networkOnline || !navigator.onLine) return
+    const targetAccountId = isTerm ? accountIdRef.current || scope.accountId : scope.accountId
+    const reqScope: RequestScope = {
+      accountId: targetAccountId,
+      sourceLocale: scope.sourceLocale,
+      targetLocale: scope.targetLocale,
+    }
+    const snapSeq = ++snapshotReqRef.current
+    const catSeq = ++categoryReqRef.current
     setRecoveringSnapshot(true)
     setError('')
     setLoadError('')
     setRecoveryNotice('')
     try {
-      const targetAccountId = isTerm ? term.accountId || scope.accountId : scope.accountId
       const fresh = await read({
         accountId: targetAccountId,
         productId: null,
         sourceLocale: scope.sourceLocale,
         targetLocale: scope.targetLocale,
       })
+      if (
+        !mountedRef.current ||
+        snapSeq !== snapshotReqRef.current ||
+        catSeq !== categoryReqRef.current ||
+        (isTerm && accountIdRef.current !== targetAccountId)
+      ) {
+        return
+      }
+      onRevisionObserved?.(fresh.revision)
+
       if (isTerm && targetAccountId && fresh.accountId !== targetAccountId) {
         setLoadError('This account is no longer available. Close and refresh before trying again.')
         return
       }
       const nextCats = fresh.categories ?? []
       setLocalCategories(nextCats)
-      if (usingCurrent) {
+      const targetIsCurrent = !isTerm || !!row || targetAccountId === scope.accountId
+      if (targetIsCurrent) {
         setAdoptedSnapshot(fresh)
-        onAdoptSnapshot?.(fresh)
+        onAdoptSnapshot?.(sessionId, reqScope, fresh)
       } else {
         setRemoteData(fresh)
+        onCategoriesUpdated?.(sessionId, reqScope, nextCats, fresh.archivedCategories)
       }
       // Always invalidate prior contextual-alternative approvals after adopting a newer snapshot.
       setReviewed(false)
@@ -358,7 +447,8 @@ export function Editor({
 
       if (isTerm) {
         const currentCatId = categoryIdRef.current
-        if (!nextCats.some((c) => c.id === currentCatId)) {
+        const categoryWasArchived = !nextCats.some((c) => c.id === currentCatId)
+        if (categoryWasArchived) {
           const prevName =
             archivedCategoryChoice?.name ??
             activeCategories.find((c) => c.id === currentCatId)?.name ??
@@ -369,12 +459,24 @@ export function Editor({
           setArchivedCategoryChoice(null)
         }
 
-        if (editTermRow) {
-          const latestRow = fresh.entries.find((e) => e.id === editTermRow.id)
+        if (editBaseRow) {
+          const latestRow = fresh.entries.find((e) => e.id === editBaseRow.id)
           if (!latestRow) {
             setEditRowConflict({ kind: 'archived' })
-          } else if (latestRow.revision !== editTermRow.revision) {
-            setEditRowConflict({ kind: 'modified', latest: latestRow })
+          } else if (latestRow.revision !== editBaseRow.revision) {
+            // If the ONLY server change to this row was an archived-category reassignment
+            // (e.g., operator archived the row's category with atomic reassignment to General),
+            // advance the optimistic-lock base revision after explicit refresh while keeping
+            // archivedCategoryChoice active so the user explicitly chooses a category.
+            if (sameContentExceptCategory(editBaseRow, latestRow) && categoryWasArchived) {
+              setEditBaseRow(latestRow)
+              setEditRowConflict(null)
+              setRecoveryNotice(
+                'Loaded latest glossary state. Choose an active category to save your draft.',
+              )
+            } else {
+              setEditRowConflict({ kind: 'modified', latest: latestRow })
+            }
           } else {
             setEditRowConflict(null)
             setRecoveryNotice('Loaded latest glossary state. Your draft has been preserved.')
@@ -388,20 +490,22 @@ export function Editor({
         setRecoveryNotice('Loaded latest glossary state. Your draft has been preserved.')
       }
     } catch (err) {
+      if (!mountedRef.current || snapSeq !== snapshotReqRef.current) return
       setError(explain(err))
     } finally {
-      setRecoveringSnapshot(false)
+      if (mountedRef.current && snapSeq === snapshotReqRef.current) setRecoveringSnapshot(false)
     }
   }
 
   async function createInlineCategory() {
-    if (inlineCatBusy || !canCreateCategory || !canRecover || !navigator.onLine) return
+    if (inlineCatBusy || !canCreateCategory || !networkOnline || !navigator.onLine) return
     const trimmedName = inlineCatName.trim()
     const trimmedNotes = inlineCatNotes.trim()
     if (!trimmedName || !validField(trimmedName, 100) || !validField(trimmedNotes)) {
       setInlineCatError('Enter a valid category name (up to 100 characters).')
       return
     }
+    const startAccount = accountIdRef.current
     setInlineCatBusy(true)
     setInlineCatError('')
     setInlineCatNotice('')
@@ -410,9 +514,29 @@ export function Editor({
         name: trimmedName,
         notes: trimmedNotes,
       })
+      if (!mountedRef.current) return
       const nextCats = await refreshCategoriesInPlace(createdId)
-      const created = nextCats.find((c) => c.id === createdId)
-      if (!created) {
+      if (!mountedRef.current) return
+      // If user switched accounts while category creation was in flight, keep the newly
+      // created category available without clobbering the destination account snapshot.
+      const created = nextCats?.find((c) => c.id === createdId)
+      if (nextCats === null && accountIdRef.current !== startAccount) {
+        const optimistic: Category = {
+          id: createdId,
+          name: trimmedName,
+          notes: trimmedNotes,
+          isDefault: false,
+          revision: 1,
+        }
+        setLocalCategories((prev) =>
+          (prev ?? activeCategories).some((c) => c.id === createdId)
+            ? (prev ?? activeCategories)
+            : [...(prev ?? activeCategories), optimistic],
+        )
+        categoryIdRef.current = createdId
+        setTerm((prev) => ({ ...prev, categoryId: createdId }))
+        setArchivedCategoryChoice(null)
+      } else if (nextCats && !created) {
         const optimistic: Category = {
           id: createdId,
           name: trimmedName,
@@ -421,6 +545,7 @@ export function Editor({
           revision: 1,
         }
         setLocalCategories((prev) => [...(prev ?? activeCategories), optimistic])
+        categoryIdRef.current = createdId
         setTerm((prev) => ({ ...prev, categoryId: createdId }))
         setArchivedCategoryChoice(null)
       }
@@ -429,21 +554,17 @@ export function Editor({
       setInlineCatNotes('')
       setInlineCatNotice(`Category "${created?.name ?? trimmedName}" created and selected.`)
     } catch (err) {
+      if (!mountedRef.current) return
       setInlineCatError(explain(err))
     } finally {
-      setInlineCatBusy(false)
+      if (mountedRef.current) setInlineCatBusy(false)
     }
   }
 
-  useEffect(() => {
-    const req = accountRequest
-    return () => {
-      req.current++
-    }
-  }, [])
-
   async function switchAccount(nextAccountId: string) {
-    const seq = ++accountRequest.current
+    const snapSeq = ++snapshotReqRef.current
+    categoryReqRef.current++
+    accountIdRef.current = nextAccountId
     const nextWrite = writableProductScope(
       profile,
       nextAccountId,
@@ -467,7 +588,7 @@ export function Editor({
       setLoadingAccount(false)
       return
     }
-    if (!online || !navigator.onLine) {
+    if (!networkOnline || !navigator.onLine) {
       setLoadingAccount(false)
       setLoadError('Offline. Reconnect to switch accounts.')
       return
@@ -480,12 +601,26 @@ export function Editor({
         sourceLocale: scope.sourceLocale,
         targetLocale: scope.targetLocale,
       })
-      if (seq !== accountRequest.current) return
+      if (!mountedRef.current || snapSeq !== snapshotReqRef.current) return
+      onRevisionObserved?.(next.revision)
       if (next.accountId !== nextAccountId) {
         setLoadError('This account is no longer available. Close and refresh before trying again.')
         return
       }
       setRemoteData(next)
+      if (next.categories?.length) {
+        setLocalCategories(next.categories)
+        if (!next.categories.some((c) => c.id === categoryIdRef.current)) {
+          const prevName =
+            archivedCategoryChoice?.name ??
+            activeCategories.find((c) => c.id === categoryIdRef.current)?.name ??
+            next.archivedCategories?.find((c) => c.id === categoryIdRef.current)?.name ??
+            'Previous category'
+          setArchivedCategoryChoice({ id: categoryIdRef.current, name: prevName })
+        } else {
+          setArchivedCategoryChoice(null)
+        }
+      }
       if (!nextWrite.allowAll) {
         const firstAllowed =
           next.products.find((p) => nextWrite.allowedProductIds?.has(p.id))?.id ?? null
@@ -494,10 +629,10 @@ export function Editor({
         )
       }
     } catch (err) {
-      if (seq !== accountRequest.current) return
+      if (!mountedRef.current || snapSeq !== snapshotReqRef.current) return
       setLoadError(explain(err))
     } finally {
-      if (seq === accountRequest.current) setLoadingAccount(false)
+      if (mountedRef.current && snapSeq === snapshotReqRef.current) setLoadingAccount(false)
     }
   }
 
@@ -637,7 +772,14 @@ export function Editor({
   const missingPos = isTerm && !term.partOfSpeech
   const categoryBlocked =
     isTerm && (inlineCatOpen || inlineCatBusy || Boolean(archivedCategoryChoice))
-  const staleBlocked = Boolean(snapshotStaleReason) || Boolean(editRowConflict)
+  const remoteRevisionDrifted =
+    !usingCurrent &&
+    latestServerRevision !== null &&
+    activeData !== null &&
+    latestServerRevision > activeData.revision
+  const destinationStale = usingCurrent ? workspaceChanged || !online : remoteRevisionDrifted
+  const staleBlocked =
+    Boolean(snapshotStaleReason) || Boolean(editRowConflict) || destinationStale
   const invalid =
     !destinationReady ||
     badText ||
@@ -663,18 +805,20 @@ export function Editor({
       busy ||
       recoveringSnapshot ||
       !destinationReady ||
-      !online ||
+      !networkOnline ||
       !navigator.onLine ||
-      (!archive && invalid)
+      (archive ? !online : invalid)
     )
       return
     setBusy(true)
     setError('')
-    const identity = row ? { id: row.id, revision: row.revision } : {}
+    const effectiveRowRevision = editBaseRow?.revision ?? row?.revision
+    const identity = row ? { id: row.id, revision: effectiveRowRevision } : {}
     const item = isTerm
       ? {
           ...candidate,
           id: row?.id,
+          revision: row ? effectiveRowRevision : undefined,
           reviewedRevision: alternatives.length ? activeRevision : null,
         }
       : { ...identity, accountId: scope.accountId || null, name, notes }
@@ -684,8 +828,10 @@ export function Editor({
         archive ? 'archive' : row ? 'edit' : 'create',
         archive ? identity : item,
       )
+      if (!mountedRef.current) return
       saved(kind, id, archive)
     } catch (err) {
+      if (!mountedRef.current) return
       const msg = explain(err)
       setError(msg)
       if (/changed|review|stale|conflict/i.test(msg)) {
@@ -698,8 +844,8 @@ export function Editor({
 
   const showRecoveryBar =
     !archive &&
-    canRecover &&
-    (Boolean(snapshotStaleReason) || (workspaceChanged && !online)) &&
+    networkOnline &&
+    (Boolean(snapshotStaleReason) || destinationStale) &&
     editRowConflict?.kind !== 'archived'
 
   return (
@@ -737,7 +883,7 @@ export function Editor({
                       Account
                       <select
                         required
-                        disabled={busy || !online}
+                        disabled={busy || !networkOnline}
                         value={term.accountId}
                         onChange={(e) => void switchAccount(e.target.value)}
                       >
@@ -814,7 +960,7 @@ export function Editor({
                           position="top"
                           align="end"
                           className="field-inline-action"
-                          disabled={busy || inlineCatBusy || !canRecover}
+                          disabled={busy || inlineCatBusy || !networkOnline}
                           onClick={() => setManageCatsOpen(true)}
                         >
                           <SlidersHorizontal aria-hidden="true" />
@@ -967,7 +1113,7 @@ export function Editor({
                         className="primary"
                         disabled={
                           inlineCatBusy ||
-                          !canRecover ||
+                          !networkOnline ||
                           !inlineCatName.trim() ||
                           !validField(inlineCatName, 100) ||
                           !validField(inlineCatNotes)
@@ -1262,9 +1408,9 @@ export function Editor({
               busy ||
               recoveringSnapshot ||
               inlineCatBusy ||
-              !online ||
+              !networkOnline ||
               !navigator.onLine ||
-              (!archive && invalid)
+              (archive ? !online : invalid)
             }
           >
             {busy ? 'Saving…' : archive ? 'Confirm archive' : row ? 'Save changes' : 'Add ' + kind}
@@ -1274,7 +1420,7 @@ export function Editor({
       {manageCatsOpen && canCreateCategory && (
         <CategoriesDialog
           categories={activeCategories}
-          online={canRecover}
+          online={networkOnline}
           close={() => setManageCatsOpen(false)}
           refresh={() => {
             setManageCatsOpen(false)

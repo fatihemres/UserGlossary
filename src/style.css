@@ -281,10 +281,7 @@ svg {
   visibility: hidden;
   z-index: 60;
   box-shadow: var(--shadow-tip);
-  transition:
-    opacity 0.12s ease,
-    transform 0.12s ease,
-    visibility 0.12s ease;
+  transition: opacity 0.1s ease;
 }
 .ui-tooltip.tip-bottom,
 .pos-tooltip.tip-bottom {
@@ -299,46 +296,20 @@ svg {
 .ui-tooltip.tip-align-center,
 .pos-tooltip.tip-align-center {
   left: 50%;
-  transform: translateX(calc(-50% + var(--tip-shift-x, 0px))) translateY(0);
-}
-.ui-tooltip.tip-bottom.tip-align-center,
-.pos-tooltip.tip-bottom.tip-align-center {
-  transform: translateX(calc(-50% + var(--tip-shift-x, 0px))) translateY(-2px);
-}
-.ui-tooltip.tip-top.tip-align-center,
-.pos-tooltip.tip-top.tip-align-center {
-  transform: translateX(calc(-50% + var(--tip-shift-x, 0px))) translateY(2px);
+  transform: translateX(calc(-50% + var(--tip-shift-x, 0px)));
 }
 .ui-tooltip.tip-align-start {
   left: 0;
-}
-.ui-tooltip.tip-bottom.tip-align-start {
-  transform: translateX(var(--tip-shift-x, 0px)) translateY(-2px);
-}
-.ui-tooltip.tip-top.tip-align-start {
-  transform: translateX(var(--tip-shift-x, 0px)) translateY(2px);
+  transform: translateX(var(--tip-shift-x, 0px));
 }
 .ui-tooltip.tip-align-end {
   right: 0;
-}
-.ui-tooltip.tip-bottom.tip-align-end {
-  transform: translateX(var(--tip-shift-x, 0px)) translateY(-2px);
-}
-.ui-tooltip.tip-top.tip-align-end {
-  transform: translateX(var(--tip-shift-x, 0px)) translateY(2px);
+  transform: translateX(var(--tip-shift-x, 0px));
 }
 .tip-wrap.tip-open > .ui-tooltip,
 .pos-wrap.tip-open > .pos-tooltip {
   opacity: 1;
   visibility: visible;
-}
-.tip-wrap.tip-open > .ui-tooltip.tip-align-center,
-.pos-wrap.tip-open > .pos-tooltip.tip-align-center {
-  transform: translateX(calc(-50% + var(--tip-shift-x, 0px))) translateY(0);
-}
-.tip-wrap.tip-open > .ui-tooltip.tip-align-start,
-.tip-wrap.tip-open > .ui-tooltip.tip-align-end {
-  transform: translateX(var(--tip-shift-x, 0px)) translateY(0);
 }
 @media (hover: none), (pointer: coarse) {
   .icon {
@@ -819,10 +790,7 @@ tbody tr.term-row.expanded {
   visibility: hidden;
   z-index: 60;
   box-shadow: var(--shadow-tip);
-  transition:
-    opacity 0.12s ease,
-    transform 0.12s ease,
-    visibility 0.12s ease;
+  transition: opacity 0.1s ease;
 }
 
 /* Chips & Badges */
@@ -1328,6 +1296,8 @@ input[readonly] {
   color: var(--muted);
   font-size: 12.5px;
   line-height: 1.45;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .provenance-row {
   display: grid;
@@ -1661,6 +1631,8 @@ dialog label.checkbox-inline input {
   font-size: 11px;
   font-weight: 620;
   vertical-align: middle;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .status-added {
   background: var(--good-bg);
@@ -1893,8 +1865,12 @@ dialog label.checkbox-inline input {
 /* Administration Pages: Users, Terminology Log, Administrator Log */
 .admin-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   padding-bottom: 44px;
+}
+.admin-page > * {
+  min-width: 0;
 }
 .admin-page .title {
   margin-bottom: 4px;
@@ -1902,10 +1878,16 @@ dialog label.checkbox-inline input {
 .admin-page-card {
   padding: 18px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
+  min-width: 0;
+}
+.admin-page-card > * {
+  min-width: 0;
 }
 .admin-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 .admin-header {
@@ -1915,18 +1897,22 @@ dialog label.checkbox-inline input {
   display: grid;
   grid-template-columns: 1.5fr 1fr 1fr;
   gap: 10px;
+  min-width: 0;
 }
 .term-audit-filters {
   display: grid;
   grid-template-columns: 1.5fr 1fr 1fr;
   gap: 10px;
+  min-width: 0;
 }
 .admin-user-list,
 .audit-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   max-height: 50vh;
   overflow: auto;
+  min-width: 0;
 }
 .admin-user-list.page-list,
 .audit-list.page-list {
@@ -1939,11 +1925,14 @@ dialog label.checkbox-inline input {
   border-radius: 10px;
   padding: 12px 14px;
   background: var(--subtle);
+  min-width: 0;
+  max-width: 100%;
 }
 .admin-user-card > .bar,
 .audit-row > .bar {
   flex-wrap: wrap;
   gap: 8px 12px;
+  min-width: 0;
 }
 .management article.admin-user-card,
 .management article.audit-row {
@@ -1952,7 +1941,10 @@ dialog label.checkbox-inline input {
   white-space: normal;
 }
 .admin-user-identity {
+  flex: 1 1 200px;
   min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .admin-user-email {
   font-size: 12.5px;
@@ -1985,27 +1977,33 @@ dialog label.checkbox-inline input {
 }
 .grant-builder {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   margin-top: 12px;
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--subtle);
+  min-width: 0;
 }
 .grant-controls {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px 10px;
+  min-width: 0;
 }
 .grant-controls label {
   margin: 0;
+  min-width: 0;
 }
 .grant-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  min-width: 0;
 }
 .grant-row {
   display: flex;
@@ -2018,11 +2016,16 @@ dialog label.checkbox-inline input {
   border-radius: 8px;
   background: var(--surface);
   font-size: 13px;
+  min-width: 0;
 }
 .grant-row-info {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
+  flex: 1 1 180px;
   min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .grant-perm-tags {
   display: flex;

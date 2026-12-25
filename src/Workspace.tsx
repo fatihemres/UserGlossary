@@ -157,12 +157,14 @@ export function Workspace({
   const [scope, setScope] = useState(() => preferences(prefKey))
   const [data, setData] = useState<Snapshot>()
   const [exportData, setExportData] = useState<Snapshot | null>(null)
+  const [latestRevision, setLatestRevision] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [stale, setStale] = useState(false)
   const [changed, setChanged] = useState(false)
   const [online, setOnline] = useState(navigator.onLine)
   const [dialog, setDialog] = useState<Edit | 'languages' | 'export' | 'categories' | null>(null)
+  const [editorSessionId, setEditorSessionId] = useState(0)
   const [query, setQuery] = useState('')
   const [options, setOptions] = useState<SearchOptions>({ field: 'source' })
   const [sort, setSort] = useState<{ field: 'source' | 'target'; dir: number }>({
@@ -178,12 +180,25 @@ export function Workspace({
   const [count, setCount] = useState(100)
   const search = useRef<HTMLInputElement>(null)
   const requests = useRef({ sequence: 0, disconnects: 0 })
+  const editorSessionRef = useRef(0)
+  const categoriesMutatedRef = useRef(false)
+  const scopeRef = useRef(scope)
+  scopeRef.current = scope
+  const dialogRef = useRef(dialog)
+  dialogRef.current = dialog
   const profileRef = useRef(profile)
   const refreshProfileRef = useRef(onRefreshProfile)
   useEffect(() => {
     profileRef.current = profile
     refreshProfileRef.current = onRefreshProfile
   }, [profile, onRefreshProfile])
+
+  const openEditor = useCallback((nextEdit: Edit) => {
+    const nextSession = ++editorSessionRef.current
+    categoriesMutatedRef.current = false
+    setEditorSessionId(nextSession)
+    setDialog(nextEdit)
+  }, [])
 
   const load = useCallback(
     async (
@@ -200,6 +215,7 @@ export function Workspace({
         return
       }
       const request = ++requests.current.sequence
+      editorSessionRef.current++
       const { disconnects } = requests.current
       setLoading(true)
       setError('')
@@ -258,16 +274,16 @@ export function Workspace({
         }
         setStale(false)
         setChanged(false)
+        setLatestRevision((prev) => (prev === null ? result.revision : Math.max(prev, result.revision)))
         if (background) {
           const visible = new Set(filterTerms(result.entries, updated as Scope).map((t) => t.id))
           setChecks((ids) => ids.filter((id) => visible.has(id)))
           setExpanded((ids) => ids.filter((id) => visible.has(id)))
         }
         if (exporting) {
+          // Keep export snapshots strictly independent from workspace snapshots:
+          // never advance data.revision without adopting its corresponding full workspace data.
           setExportData(result)
-          setData((prev) =>
-            prev ? (prev.revision === result.revision ? prev : { ...prev, revision: result.revision }) : result,
-          )
         } else {
           setScope(updated)
           setData(result)
@@ -283,12 +299,16 @@ export function Workspace({
             checks.length
         ) {
           setChecks([])
+          setExportData(null)
           setError('Selection changed or includes entries without export permission. Select again before exporting.')
           return
         }
         if (exporting && next.accountId === updated.accountId && next.productId === updated.productId)
           setDialog('export')
-        else if (exporting) setError('Scope changed. Check your selection before exporting.')
+        else if (exporting) {
+          setExportData(null)
+          setError('Scope changed. Check your selection before exporting.')
+        }
       } catch (err) {
         if (request !== requests.current.sequence) return
         if (exporting) refreshProfileRef.current?.()
@@ -323,7 +343,10 @@ export function Workspace({
     }
   })
   const reconcile = useEffectEvent((latest: number) => {
-    if (latest === data?.revision && !changed) {
+    setLatestRevision((prev) => (prev === null ? latest : Math.max(prev, latest)))
+    const activeRevision =
+      dialog === 'export' && exportData ? exportData.revision : data?.revision
+    if (latest === activeRevision && !changed) {
       if (stale) setError('')
       setStale(false)
     } else if (dialog || manage || manual) {
@@ -337,6 +360,7 @@ export function Workspace({
   })
   useEffect(() => {
     const active = requests.current
+    const sessionRef = editorSessionRef
     void load(preferences(prefKey))
     let timer: number
     const soon = () => {
@@ -371,6 +395,7 @@ export function Workspace({
     window.addEventListener('keydown', shortcut)
     return () => {
       active.sequence++
+      sessionRef.current++
       window.clearTimeout(timer)
       window.clearInterval(interval)
       window.removeEventListener('focus', soon)
@@ -401,10 +426,13 @@ export function Workspace({
   async function current() {
     if (disabled || !navigator.onLine) return false
     const seq = requests.current.sequence
+    const expectedRevision =
+      dialog === 'export' && exportData ? exportData.revision : data?.revision
     try {
       const latest = await revision()
       if (seq !== requests.current.sequence || !navigator.onLine) return false
-      if (latest === data?.revision) return true
+      setLatestRevision((prev) => (prev === null ? latest : Math.max(prev, latest)))
+      if (latest === expectedRevision) return true
       setChanged(true)
     } catch {
       if (seq !== requests.current.sequence) return false
@@ -528,11 +556,18 @@ export function Workspace({
   const account = data?.accounts.find((a) => a.id === scope.accountId)
   const close = () => {
     requests.current.sequence++
+    editorSessionRef.current++
+    const needsSyncAfterClose =
+      changed ||
+      categoriesMutatedRef.current ||
+      Boolean(exportData && data && exportData.revision !== data.revision) ||
+      Boolean(latestRevision !== null && data && latestRevision > data.revision)
+    categoriesMutatedRef.current = false
     setDialog(null)
     setExportData(null)
     setManage(undefined)
     setCopied('')
-    if (changed && navigator.onLine) void load(scope, false, [], true)
+    if (needsSyncAfterClose && navigator.onLine) void load(scope, false, [], true)
   }
   const disabled = loading || !online || stale
   let notice = ''
@@ -595,7 +630,7 @@ export function Workspace({
                 <button
                   className="primary"
                   disabled={disabled}
-                  onClick={() => setDialog({ kind: 'term' })}
+                  onClick={() => openEditor({ kind: 'term' })}
                 >
                   <Plus />
                   Add term
@@ -622,7 +657,7 @@ export function Workspace({
                     <button
                       disabled={disabled}
                       className="primary"
-                      onClick={() => setDialog({ kind: 'account' })}
+                      onClick={() => openEditor({ kind: 'account' })}
                     >
                       <Plus />
                       Add account
@@ -649,7 +684,7 @@ export function Workspace({
                       kind="account"
                       id={scope.accountId}
                       items={data.accounts}
-                      edit={setDialog}
+                      edit={openEditor}
                       choose={(accountId) => change({ ...scope, accountId, productId: null })}
                     />
                   </div>
@@ -661,7 +696,7 @@ export function Workspace({
                       kind="product"
                       id={scope.productId}
                       items={data.products}
-                      edit={setDialog}
+                      edit={openEditor}
                       choose={selectProduct}
                     />
                   </div>
@@ -992,7 +1027,7 @@ export function Workspace({
                                       disabled={disabled}
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        setDialog({ kind: 'term', row: t })
+                                        openEditor({ kind: 'term', row: t })
                                       }}
                                     >
                                       <Pencil aria-hidden="true" />
@@ -1212,6 +1247,8 @@ export function Workspace({
             <SyncNotice.Provider value={manual ? '' : notice}>
               {dialog && typeof dialog === 'object' && (
                 <Editor
+                  key={editorSessionId}
+                  sessionId={editorSessionId}
                   edit={dialog}
                   profile={profile}
                   data={data}
@@ -1219,11 +1256,26 @@ export function Workspace({
                   close={close}
                   saved={saved}
                   online={!disabled}
-                  canRecover={online && !loading}
+                  networkOnline={online && !loading}
                   workspaceChanged={stale || changed}
-                  onCategoriesUpdated={(categories, archivedCategories) => {
+                  latestServerRevision={latestRevision}
+                  onRevisionObserved={(rev) => {
+                    setLatestRevision((prev) => (prev === null ? rev : Math.max(prev, rev)))
+                  }}
+                  onCategoriesUpdated={(sessionId, reqScope, categories, archivedCategories) => {
+                    // Guard against late async responses from a closed editor or another scope.
                     // Never advance data.revision here: reviewedRevision must remain bound
                     // to the exact terminology snapshot the user reviewed.
+                    if (
+                      sessionId !== editorSessionRef.current ||
+                      !dialogRef.current ||
+                      typeof dialogRef.current !== 'object' ||
+                      reqScope.sourceLocale !== scopeRef.current.sourceLocale ||
+                      reqScope.targetLocale !== scopeRef.current.targetLocale
+                    ) {
+                      return
+                    }
+                    categoriesMutatedRef.current = true
                     setData((prev) =>
                       prev
                         ? {
@@ -1234,14 +1286,32 @@ export function Workspace({
                         : prev,
                     )
                   }}
-                  onAdoptSnapshot={(fresh) => {
-                    if (fresh.accountId === scope.accountId) {
-                      requests.current.sequence++
-                      setData(fresh)
-                      setStale(false)
-                      setChanged(false)
-                      setError('')
+                  onAdoptSnapshot={(sessionId, reqScope, fresh) => {
+                    if (
+                      sessionId !== editorSessionRef.current ||
+                      !dialogRef.current ||
+                      typeof dialogRef.current !== 'object' ||
+                      reqScope.accountId !== scopeRef.current.accountId ||
+                      reqScope.sourceLocale !== scopeRef.current.sourceLocale ||
+                      reqScope.targetLocale !== scopeRef.current.targetLocale ||
+                      fresh.accountId !== scopeRef.current.accountId
+                    ) {
+                      return
                     }
+                    requests.current.sequence++
+                    setData(fresh)
+                    setLatestRevision((prev) =>
+                      prev === null ? fresh.revision : Math.max(prev, fresh.revision),
+                    )
+                    if (
+                      scopeRef.current.productId &&
+                      !fresh.products.some((p) => p.id === scopeRef.current.productId)
+                    ) {
+                      setScope((prev) => ({ ...prev, productId: null }))
+                    }
+                    setStale(false)
+                    setChanged(false)
+                    setError('')
                   }}
                 />
               )}
@@ -1352,6 +1422,13 @@ function LanguageDialog({
   const [targetVal, setTargetVal] = useState(scope.targetLocale)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   async function applyPair(srcRaw: string, tgtRaw: string) {
     if (disabled || busy) return
@@ -1372,12 +1449,15 @@ function LanguageDialog({
           targetLocale,
         })
       } catch (err) {
+        if (!mountedRef.current) return
         setError(explain(err))
         setBusy(false)
         return
       }
+      if (!mountedRef.current) return
       setBusy(false)
     }
+    if (!mountedRef.current) return
     change({ ...scope, sourceLocale, targetLocale })
   }
 

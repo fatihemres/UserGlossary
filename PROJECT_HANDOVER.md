@@ -76,7 +76,7 @@ The following figures describe the original cutover. No new user or glossary inv
 | **M2.4** | **SHIPPED** (`45a84d5e`) | Protected Admin pages (`Users`, `Terminology Audit`, `Audit History`), 8-field & grouped audit, Admin permanent delete, granular RBAC (`009`–`012`), `admin-users` Edge Function, `LocaleCombobox`, import warning guide, simplified search. |
 | **M2.5 & V2.0.0 Production Cutover** | **HISTORICAL** — tag **`v2.0.0`** (`3fcf4f3a`) | Staging qualification (`../v2_qualification/V2_FINAL_QUALIFICATION_REPORT.md`) + live production cutover & verification (`../v2_production_cutover/V2_0_0_PRODUCTION_QUALIFICATION_REPORT.md`). |
 | **V2.0.1 frontend** | **LIVE** — `v2.0.1` (`e566e57d`) | [Production verification](docs/RELEASE.md#v201-production-release) covers both Firebase domains and the fresh-session regression. |
-| **V2.1 UI/UX Refinement** | **IN REVIEW (PR #15)** — `feature/v2-1-ui-ux-refinement` | Accessible viewport-clamped `IconButton` & `PosBadge` tooltips with capture-phase first-Escape dialog safety, inline Add/Edit Term category creation with revision-safe draft recovery & archived-category guard, `Terminology Log` / `Administrator Log` renaming, full Light/Dark visual polish & `320–1920 px` responsive adaptation (2-column mobile cards), simplified 6-code-point / 72-UTF-8-byte password policy (`docs/V2_1_UI_UX_REFINEMENT_REPORT.md`). All 7 Codex review findings remediated; all local suites passed (`82` unit, `33` DB, `1` backup, `76` Chromium+WebKit E2E). |
+| **V2.1 UI/UX Refinement** | **IN REVIEW (PR #15)** — `feature/v2-1-ui-ux-refinement` | Accessible first-frame viewport-clamped `IconButton` & `PosBadge` tooltips with capture-phase first-Escape dialog safety, inline Add/Edit Term category creation with revision-safe draft recovery, export snapshot isolation, async request lifecycle guards & archived-category guard, `Terminology Log` / `Administrator Log` renaming, full Light/Dark visual polish & `320–1920 px` responsive adaptation (2-column mobile cards & clip-free Admin cards), simplified 6-code-point / 72-UTF-8-byte password policy (`docs/V2_1_UI_UX_REFINEMENT_REPORT.md`). All initial 7 and follow-up 6 review findings remediated; all local suites passed (`82` unit, `33` DB, `1` backup, `82` Chromium+WebKit E2E). |
 
 ---
 
@@ -127,7 +127,7 @@ ipcs -mob | awk '$1=="m" && $7==0 && $8==56 {print $2}' | xargs -n 1 ipcrm -m 2>
 npm run test:db       # 33 PostgreSQL 17 integration & security tests (001-015)
 PATH="/opt/homebrew/opt/libpq@17/bin:$PATH" npm run test:backup   # 1 backup/restore test
 npm run test:smoke    # 2 Chromium + WebKit smoke tests
-npm run test:e2e      # 76 Chromium + WebKit E2E tests
+npm run test:e2e      # 82 Chromium + WebKit E2E tests
 ```
 
 ---
