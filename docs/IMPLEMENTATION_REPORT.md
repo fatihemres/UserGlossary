@@ -89,3 +89,13 @@ The kickoff archive contained no Git metadata. The inventory compares against th
 2. For live verification, authorize or identify an approved synthetic-data test environment. Have the administrator follow the [setup and revocation steps](../README.md#connect-an-approved-supabase-test-project). Keep secrets outside chat and source control. Record the live checks separately from these local results.
 3. Confirm confidentiality requirements, hosting approval and recovery expectations before any real data or deployment. No spend or external provisioning is necessary to review the local result.
 4. Record M1 acceptance or request corrections. **M2 remains paused until explicit review and approval.**
+
+## macOS release qualification
+
+On 2026-12-25 we reviewed [run 51601118874](https://github.com/fatihemres/UserGlossary/actions/runs/51601118874). Homebrew source builds exhausted the Intel job timeout. GitHub could not allocate an arm64 runner. The new macOS step verified the [Postgres.app 2.9.7](https://github.com/PostgresApp/PostgresApp/releases/tag/v2.9.7) image and prepared PostgreSQL 17.12 in 17 seconds locally. A corrupt image failed before mounting.
+
+Local checks passed on Apple Silicon with Node 24 and synthetic data.
+
+- `npm ci --no-audit --offline`, `npm run lint`, `npm run typecheck`, `npm test` (82), `npm run test:db` (33), `npm run build` and `npm audit --audit-level=high --registry=https://registry.npmjs.org` (zero vulnerabilities).
+- `npm run test:backup` passed with native arm64 clients and again with x86_64 clients under Rosetta. Hosted macOS 26 and native Intel remain unverified.
+- `npm run test:smoke` (2) and `npm run test:e2e` (62) passed in Chromium and WebKit. Desktop, tablet and narrow screenshots showed aligned controls and readable Arabic text in both themes.

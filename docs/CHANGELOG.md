@@ -1,5 +1,8 @@
 # Changelog
 
+### 2026-12-25 — Release qualification
+- Both macOS jobs use checksum-pinned PostgreSQL 17 clients to avoid Homebrew source builds on Intel.
+
 ## Unreleased — V1.0.0
 - M0: prepared Codex kickoff, product specification, architectural baseline and milestone gates.
 - Carried forward existing TypeScript domain starter and tests.
