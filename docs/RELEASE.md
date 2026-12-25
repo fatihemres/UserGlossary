@@ -1,6 +1,24 @@
 # Release operations and qualification
 
-M3A prepares a build and verification procedure. The following checks require separate authorization. No cloud service, deployment job or production approval is included. Keep test users and all evidence synthetic. Store operational records privately.
+## V2.0.1 production release
+
+On 2026-12-25 at 07:37 UTC, Firebase Hosting published [v2.0.1](https://github.com/fatihemres/UserGlossary/tree/v2.0.1) to [web.app](https://user-glossary-prod.web.app/) and [firebaseapp.com](https://user-glossary-prod.firebaseapp.com/). The annotated tag and the Node 24 production build both use [`e566e57de090104f8b481e6c7e15e18f0cf4b25c`](https://github.com/fatihemres/UserGlossary/commit/e566e57de090104f8b481e6c7e15e18f0cf4b25c). The owner confirmed [Release qualification 51745216748](https://github.com/fatihemres/UserGlossary/actions/runs/51745216748) passed and authorized this frontend release.
+
+After a mandatory password change, the app discards the previous session, signs in with the new password and then loads the member profile. If automatic sign-in fails, the user sees a prompt to sign in again. To activate the update, save drafts, close all User Glossary tabs and installed app windows for the site, then reopen it.
+
+### Production verification
+
+- Both domains redirected HTTP to HTTPS. All 11 files per domain matched the local SHA-256 digests. CSP restricts connections to the site and the production Supabase origin. HSTS, frame denial, MIME sniffing protection, referrer and permissions policies, and cache rules passed on both domains.
+- The production public configuration was accepted. Email authentication was enabled, with signup and anonymous access disabled. The build contained no staging reference or privileged key.
+- On each origin, two open Chromium tabs kept the previous worker active and the new worker waiting. The update notice appeared and the unsaved synthetic draft survived. After both tabs closed, the old cache retired. The ten verified static shell entries supported an offline, signed-out reload of `/#/admin/users`.
+- Chromium and WebKit exercised the published scripts on each domain with synthetic, intercepted API responses. They verified a fresh session before profile access and the manual sign-in fallback. No production password was changed.
+- Hosting was the only deployment target. Users, passwords, glossary records, migrations, Edge Functions and automatic backups were left in place. The backup schedule file and verifier retained their hashes.
+
+The active shell is `79efc11b3d1abd709426b99773035b8d8b14dd347e2b7bfe0b98c74b8f64e78b`. The entry script `/assets/index-Q6XTJh7K.js` has SHA-256 `b0a267d191e80bf9689ed4aeff303c23c0bd42a233472a03f4fb9df0861b5f64`.
+
+### Firebase rollback
+
+If rollback is authorized, select the previous verified V2.0.0 Hosting deployment in the Firebase release history. Recheck both domains, worker activation, cache retirement and the signed-out screen. Keep the backend and backups in place. A frontend rollback also restores the previous password-change behavior. The historical Pages notes below apply only to that hosting platform.
 
 ## CI and release candidate qualification gate
 
@@ -18,7 +36,9 @@ M3A prepares a build and verification procedure. The following checks require se
   - `main` retains pull request protection, conversation resolution, and force-push/deletion blocks without obsolete automatic PR status-check requirements.
   - Production deployment requires a passing four-platform `Release qualification` run (including `npm audit` and `CodeQL`) on the exact release candidate SHA plus explicit Product Owner approval.
 
-## Supabase verification before any cutover
+## Historical V1 Supabase cutover checklist
+
+These steps describe the V1 baseline through migration 006. The current V2 environment already has migrations 001–015. Frontend-only releases do not run these steps.
 
 - [ ] Obtain written scope, data residency, retention and cost approval. Use an isolated test project first. Follow [fresh setup and upgrades](../README.md#connect-an-approved-supabase-test-project), including a verified encrypted pre-change backup. Compare applied migrations to source. Install 001 through 006 in order on a fresh database. Apply only 006 on a verified M3A (005) database. Stop on error and investigate without modifying prior migrations.
 - [ ] Verify PostgreSQL UTF-8, ICU and Data API grants. Expose only the required public schema. Keep glossary_private hidden. Confirm that all six app tables have RLS, that direct member DML is denied and that provisioned_members is inaccessible. Verify the schema cache sees glossary_revision, glossary_snapshot, glossary_write, glossary_batch and glossary_records.
@@ -32,7 +52,7 @@ M3A prepares a build and verification procedure. The following checks require se
 
 Check [Supabase plan limits](https://supabase.com/pricing) and [Pages limits](https://developers.cloudflare.com/pages/platform/limits/) again at launch. Planning assumptions include 500 MB database size, 5 GB ordinary egress and inactivity pauses for free Supabase projects. Do not assume an SLA, automatic recovery, unlimited resources or a permanently free plan. Inspect usage weekly. Watch growing history, archived data and full-snapshot transfer. A visible workspace makes about 240 scheduled revision requests per hour plus focus, reconnect and explicit actions. Reassess polling or snapshot size with measured traffic before adding complexity. Stop or reduce usage near limits and request separate approval for any spend.
 
-## Pages, promotion and rollback plan
+## Historical Pages promotion and rollback plan
 
 1. Use a dedicated root origin per environment. Prepare a protected build from the exact reviewed commit with Node 24, npm ci and npm run build. Set only the environment's VITE_SUPABASE_URL (bare HTTPS origin) and VITE_SUPABASE_PUBLISHABLE_KEY. Keep test and production databases separate. Do not give public PRs access to deployment credentials or production settings.
 2. Inspect dist/_headers, index, manifest, icons, sw.js and hashed assets. Check the exact project origin in connect-src. The client uses HTTPS RPCs without WebSockets. Leave inline script, eval, external scripts and frames blocked. Disable content rewriting or injected analytics that could break integrity checks. Serve JavaScript and the manifest with correct MIME types. Confirm the worker loads the canonical root without redirects. [Pages redirects HTML filenames](https://developers.cloudflare.com/pages/configuration/serving-pages/), so the worker must never prefetch /index.html. Use Pages static [headers](https://developers.cloudflare.com/pages/configuration/headers/), with HTML and worker revalidation and year-long immutable hashed assets.

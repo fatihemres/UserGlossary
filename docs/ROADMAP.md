@@ -1,6 +1,6 @@
-# Roadmap — V1.0.0
+# User Glossary roadmap
 
-Status: M1 Rev1 technically approved on 2026-12-17. M2 Rev2 accepted and merged. CI accepted. M3A is in review. M3B and production remain unauthorized.
+[V2.0.1 is live](RELEASE.md#v201-production-release). The V1 milestone notes below are historical. Future milestones require separate approval.
 
 ## M1 — Core vertical slice
 - Runnable React UI, account/product CRUD, default All, full locale selection, glossary CRUD/search/copy and explicit scope.
@@ -29,9 +29,9 @@ Use the [release checklist](RELEASE.md) for live Supabase Auth, grants, RLS, API
 ### Mandatory V1 platform release gate
 Pass the PRODUCT_SPEC.md matrix on Windows 10, Windows 11 and macOS in compatible, supported Chrome, Edge and Safari where available. Verify installable PWA and browser operation, platform shortcuts, clipboard, file workflows, private-cache exclusion and both Playwright engines. Document limitations and actual results. One shared codebase, no native clients.
 
-## V2.0.0 — Live in Production (2026-12-24)
+## V2.0.0 — Production cutover (2026-12-24)
 
-V2.0.0 is live in production on annotated tag **`v2.0.0`** (`3fcf4f3a`, preserving `v1.0.0` at `b1a98726`) using Firebase Hosting Spark (`user-glossary-prod.web.app` / `.firebaseapp.com`), Supabase Free (`cajulfczyzqatcjeulfo`, migrations `001`–`015`), and the server-side `admin-users` Edge Function:
+V2.0.0 shipped on annotated tag **`v2.0.0`** (`3fcf4f3a`, preserving `v1.0.0` at `b1a98726`) using Firebase Hosting Spark (`user-glossary-prod.web.app` / `.firebaseapp.com`), Supabase Free (`cajulfczyzqatcjeulfo`, migrations `001`–`015`), and the server-side `admin-users` Edge Function:
 
 - **M2.1 (`7eaf92cc`):** Shared `categories` with immutable `General` and atomic audited archival reassignment, structured `part_of_speech`, homograph support, `provenance`, bounded bilingual/target-only `examples`, migration `007`, and `src/platform/` seam.
 - **M2.2 (`fec6e4ff`):** 6-row Add/Edit Term form, `Product`/`All` labels, compact table with accessible POS tooltips, collapsible inline row accordions, and removal of Exact Match / Match Case toggles.
@@ -39,7 +39,9 @@ V2.0.0 is live in production on annotated tag **`v2.0.0`** (`3fcf4f3a`, preservi
 - **M2.4 (`45a84d5e`):** Three separate protected Admin pages (`Users`, `Terminology Audit`, `Audit History`) using PWA/Firebase-compatible hash routing (`#/admin/...`), comprehensive 8-field Terminology Audit with grouped expandable batch/import summaries and server-side pagination, direct Admin-only Restore and Permanent Deletion preserving independent audit history, configurable granular permissions per user & `Account > Product > Language pair` scope over Admin/PM/Translator templates, backend-enforced export (`glossary_export_snapshot_v2`), searchable `LocaleCombobox`, import warning guide, clean accordion activity, simplified `Source only` / `Target only` search filter, mandatory first-login password change, `admin-users` Edge Function, explicit V1→V2 role mapping (`009`–`012`), last-admin protection, and legacy V1 RPC cutover rejection.
 - **M2.5 & V2.0.0 Production Cutover (`3fcf4f3a`):** Full isolated staging qualification and production cutover: six confirmed hosted release blockers fixed in migrations `013`–`015` + `maxBatchRows = 250`, live V1→V2 production upgrade (`007`–`015`) with explicit `D-V2-11` role mapping and zero data loss, live V1→V2 multi-tab Service Worker upgrade, dual-endpoint Firebase Hosting verification, upgraded V2 unattended daily encrypted backup automation (`prod_verify_dump.cjs`), and complete post-cutover verification.
 
-Intel passed PostgreSQL setup and reached [the oversized import test](IMPLEMENTATION_REPORT.md#oversized-import-fixture). Manual four-platform qualification remains open.
+## V2.0.1 — Live in production (2026-12-25)
+
+[Release qualification 51745216748](https://github.com/fatihemres/UserGlossary/actions/runs/51745216748) passed on `e566e57de090104f8b481e6c7e15e18f0cf4b25c` after the [macOS setup and import test fixes](IMPLEMENTATION_REPORT.md#macos-release-qualification). The [frontend release](RELEASE.md#v201-production-release) fixes session renewal after a mandatory password change. Both Firebase domains passed deployment verification.
 
 ## V2.1 — Planned Incremental Improvements
 - Server-side paginated / delta workspace reads for active pairs exceeding 10,000 terms to further reduce Supabase Free egress.

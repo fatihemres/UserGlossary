@@ -104,6 +104,10 @@ Local checks passed on Apple Silicon with Node 24 and synthetic data.
 
 In [the Intel job](https://github.com/fatihemres/UserGlossary/actions/runs/51742018044/job/159954899823), both engines resolved the file input and timed out during `setInputFiles`. The Chromium screenshot showed the size error unique to `large.txt` in this loop. WebKit had no screenshot. The test now passes a temporary file path, verifies its size of 16,777,217 bytes and checks the exact error and absence of a preview.
 
-On Apple Silicon with 20× Chromium CPU throttling, the original buffer transfer exceeded 5,000 ms. The same file by path took 95 ms, so the action timeout stays unchanged. A simulated picker failure confirmed cleanup. `npm run test:e2e -- --grep 'all file adapters' --repeat-each=3` passed all six cases across Chromium and WebKit. Hosted Intel verification remains open.
+On Apple Silicon with 20× Chromium CPU throttling, the original buffer transfer exceeded 5,000 ms. The same file by path took 95 ms, so the action timeout stays unchanged. A simulated picker failure confirmed cleanup. `npm run test:e2e -- --grep 'all file adapters' --repeat-each=3` passed all six cases across Chromium and WebKit. The subsequent [V2.0.1 qualification and deployment](RELEASE.md#v201-production-release) closed the Intel verification item.
 
 Local verification passed with `npm ci --no-audit --offline`, `npm run lint`, `npm run typecheck`, `npm test` (82), `npm run test:db` (33), `npm run test:backup`, `npm run build`, `npm run test:smoke` (2) and `npm run test:e2e` (62). Both engines showed legible Arabic text and aligned controls in desktop, tablet and narrow screenshots. No temporary fixture remained.
+
+## V2.0.1 deployment
+
+The release used a clean detached checkout of `e566e57de090104f8b481e6c7e15e18f0cf4b25c`, Node 24, `npm ci --offline --no-audit` and `npm run build`. The Firebase CLI deployed only Hosting with `--only hosting --project user-glossary-prod`. The [release record](RELEASE.md#v201-production-release) describes the live checks and the synthetic authentication boundary. The push preserved prior tags and the remote annotated tag `v2.0.1` resolves to the deployed commit.
