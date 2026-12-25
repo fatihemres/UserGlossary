@@ -277,7 +277,8 @@ export function Editor({
   const [editBaseRow, setEditBaseRow] = useState<Entry | undefined>(editTermRow)
   const [adoptedSnapshot, setAdoptedSnapshot] = useState<Snapshot | null>(null)
   const [remoteData, setRemoteData] = useState<Snapshot | null>(null)
-  const [loadingAccount, setLoadingAccount] = useState(false)
+  const [loadingAccountSeq, setLoadingAccountSeq] = useState<number | null>(null)
+  const loadingAccount = loadingAccountSeq !== null
   const [loadError, setLoadError] = useState('')
   const mountedRef = useRef(true)
   const snapshotReqRef = useRef(0)
@@ -297,7 +298,8 @@ export function Editor({
   const [snapshotStaleReason, setSnapshotStaleReason] = useState<
     null | 'concurrent' | 'category'
   >(null)
-  const [recoveringSnapshot, setRecoveringSnapshot] = useState(false)
+  const [recoveringSeq, setRecoveringSeq] = useState<number | null>(null)
+  const recoveringSnapshot = recoveringSeq !== null
   const [recoveryNotice, setRecoveryNotice] = useState('')
   const [editRowConflict, setEditRowConflict] = useState<
     null | { kind: 'archived' } | { kind: 'modified'; latest: Entry }
@@ -406,7 +408,8 @@ export function Editor({
     }
     const snapSeq = ++snapshotReqRef.current
     const catSeq = ++categoryReqRef.current
-    setRecoveringSnapshot(true)
+    setLoadingAccountSeq(null)
+    setRecoveringSeq(snapSeq)
     setError('')
     setLoadError('')
     setRecoveryNotice('')
@@ -447,8 +450,8 @@ export function Editor({
 
       if (isTerm) {
         const currentCatId = categoryIdRef.current
-        const categoryWasArchived = !nextCats.some((c) => c.id === currentCatId)
-        if (categoryWasArchived) {
+        const draftCategoryWasArchived = !nextCats.some((c) => c.id === currentCatId)
+        if (draftCategoryWasArchived) {
           const prevName =
             archivedCategoryChoice?.name ??
             activeCategories.find((c) => c.id === currentCatId)?.name ??
@@ -464,15 +467,25 @@ export function Editor({
           if (!latestRow) {
             setEditRowConflict({ kind: 'archived' })
           } else if (latestRow.revision !== editBaseRow.revision) {
-            // If the ONLY server change to this row was an archived-category reassignment
-            // (e.g., operator archived the row's category with atomic reassignment to General),
-            // advance the optimistic-lock base revision after explicit refresh while keeping
-            // archivedCategoryChoice active so the user explicitly chooses a category.
-            if (sameContentExceptCategory(editBaseRow, latestRow) && categoryWasArchived) {
+            // Determine archival reassignment strictly from the original persisted category
+            // (never the draft-selected category): accept advancing editBaseRow ONLY when the
+            // original non-default persisted category was archived, the server reassigned the row
+            // to General, and all 7 content fields remain identical to editBaseRow.
+            const persistedCatId = editBaseRow.categoryId ?? DEFAULT_CATEGORY_ID
+            const persistedCategoryWasArchived =
+              persistedCatId !== DEFAULT_CATEGORY_ID &&
+              !nextCats.some((c) => c.id === persistedCatId)
+            const isArchivedCategoryReassignmentOnly =
+              persistedCategoryWasArchived &&
+              (latestRow.categoryId ?? DEFAULT_CATEGORY_ID) === DEFAULT_CATEGORY_ID &&
+              sameContentExceptCategory(editBaseRow, latestRow)
+            if (isArchivedCategoryReassignmentOnly) {
               setEditBaseRow(latestRow)
               setEditRowConflict(null)
               setRecoveryNotice(
-                'Loaded latest glossary state. Choose an active category to save your draft.',
+                draftCategoryWasArchived
+                  ? 'Loaded latest glossary state. Choose an active category to save your draft.'
+                  : 'Loaded latest glossary state. Your draft has been preserved.',
               )
             } else {
               setEditRowConflict({ kind: 'modified', latest: latestRow })
@@ -493,7 +506,9 @@ export function Editor({
       if (!mountedRef.current || snapSeq !== snapshotReqRef.current) return
       setError(explain(err))
     } finally {
-      if (mountedRef.current && snapSeq === snapshotReqRef.current) setRecoveringSnapshot(false)
+      if (mountedRef.current) {
+        setRecoveringSeq((cur) => (cur === snapSeq ? null : cur))
+      }
     }
   }
 
@@ -565,6 +580,9 @@ export function Editor({
     const snapSeq = ++snapshotReqRef.current
     categoryReqRef.current++
     accountIdRef.current = nextAccountId
+    // Cancel any in-flight recovery immediately so switching accounts never leaves
+    // recoveringSnapshot stuck true.
+    setRecoveringSeq(null)
     const nextWrite = writableProductScope(
       profile,
       nextAccountId,
@@ -585,15 +603,15 @@ export function Editor({
     setError('')
     setLoadError('')
     if (nextAccountId === scope.accountId) {
-      setLoadingAccount(false)
+      setLoadingAccountSeq(null)
       return
     }
     if (!networkOnline || !navigator.onLine) {
-      setLoadingAccount(false)
+      setLoadingAccountSeq(null)
       setLoadError('Offline. Reconnect to switch accounts.')
       return
     }
-    setLoadingAccount(true)
+    setLoadingAccountSeq(snapSeq)
     try {
       const next = await read({
         accountId: nextAccountId,
@@ -632,7 +650,9 @@ export function Editor({
       if (!mountedRef.current || snapSeq !== snapshotReqRef.current) return
       setLoadError(explain(err))
     } finally {
-      if (mountedRef.current && snapSeq === snapshotReqRef.current) setLoadingAccount(false)
+      if (mountedRef.current) {
+        setLoadingAccountSeq((cur) => (cur === snapSeq ? null : cur))
+      }
     }
   }
 

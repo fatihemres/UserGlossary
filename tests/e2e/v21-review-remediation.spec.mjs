@@ -1171,3 +1171,287 @@ test('Follow-up #4: cross-account category creation & Edit-term archived-categor
     { notes: 'Preserved edit draft after category archival', category_name: 'General' },
   ])
 })
+
+test('Final PR #15 #1: switching accounts while snapshot recovery is pending cancels busy state cleanly and preserves draft', async ({
+  page,
+}) => {
+  test.setTimeout(90000)
+  const cAdmin = await db.connect(member)
+  const cPm = await db.connect(colleague)
+  const add = async (c, kind, item) =>
+    (await c.query("select public.glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
+
+  const acctA = await add(cAdmin, 'account', { name: 'RecCancelAlpha' })
+  const acctB = await add(cAdmin, 'account', { name: 'RecCancelBeta' })
+  const betaProd = await add(cAdmin, 'product', { accountId: acctB, name: 'BetaSuite' })
+
+  await login(page, member)
+  await field(page, 'Account').selectOption(acctA)
+  await button(page, 'Add term').click()
+  const dlg = modal(page)
+
+  // Enter unsaved draft on Account A
+  await dlg.getByLabel(/^Source ·/).fill('RecoveryCancelTerm')
+  await dlg.getByLabel(/^Target ·/).fill('KurtarmaIptalTerim')
+  await dlg.getByLabel('Part of Speech').selectOption('noun')
+  await dlg.getByLabel('Notes').fill('Draft preserved across canceled recovery')
+
+  // Trigger stale state on Account A so Refresh & review latest appears
+  await add(cPm, 'term', {
+    accountId: acctA,
+    productId: null,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'OtherAlphaTerm',
+    target: 'DigerAlfa',
+    partOfSpeech: 'noun',
+    provenance: 'customer_glossary',
+    notes: '',
+  })
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(button(dlg, 'Refresh & review latest')).toBeVisible()
+
+  // Hold Account A recovery and Account B switch on deterministic Promise gates
+  let releasePendingAlpha = null
+  let alphaHeldResolve = null
+  const alphaHeld = new Promise((r) => {
+    alphaHeldResolve = r
+  })
+  let releasePendingBeta = null
+  let betaHeldResolve = null
+  const betaHeld = new Promise((r) => {
+    betaHeldResolve = r
+  })
+  let holdNextAlpha = true
+  let holdNextBeta = true
+
+  await page.route('**/rest/v1/rpc/glossary_snapshot_v2', async (route) => {
+    const post = route.request().postDataJSON?.() ?? {}
+    if (holdNextAlpha && post.p_account === acctA) {
+      holdNextAlpha = false
+      alphaHeldResolve()
+      await new Promise((resolve) => {
+        releasePendingAlpha = resolve
+      })
+    } else if (holdNextBeta && post.p_account === acctB) {
+      holdNextBeta = false
+      betaHeldResolve()
+      await new Promise((resolve) => {
+        releasePendingBeta = resolve
+      })
+    }
+    await route.fallback()
+  })
+
+  // Start recovery on Account A (now pending), then switch Account to Account B while pending!
+  const acctSelect = dlg.getByRole('combobox', { name: 'Account', exact: true })
+  const prodSelect = dlg.getByRole('combobox', { name: 'Product', exact: true })
+  const catSelect = dlg.getByRole('combobox', { name: 'Category', exact: true })
+
+  await button(dlg, 'Refresh & review latest').click()
+  await alphaHeld
+  await expect(button(dlg, 'Refreshing…')).toBeDisabled()
+  await expect(catSelect).toBeDisabled()
+
+  const alphaRespPromise = page.waitForResponse(
+    (res) =>
+      res.url().includes('/rest/v1/rpc/glossary_snapshot_v2') &&
+      res.request().postDataJSON?.()?.p_account === acctA,
+  )
+  await acctSelect.selectOption(acctB)
+  await betaHeld
+
+  // Canceled Account A recovery MUST release recoveringSnapshot immediately while Account B loads!
+  await expect(catSelect).toBeEnabled()
+  await expect(dlg.getByText('Loading account products…')).toBeVisible()
+  await expect(button(dlg, 'Add term')).toBeDisabled()
+
+  // Settling the canceled Account A request MUST NOT clear Account B's busy state or clobber Account B!
+  releasePendingAlpha()
+  await alphaRespPromise
+  await expect(acctSelect).toHaveValue(acctB)
+  await expect(dlg.getByText('Loading account products…')).toBeVisible()
+  await expect(catSelect).toBeEnabled()
+
+  // Complete Account B switch -> busy state clears, draft is preserved, and saving works cleanly!
+  releasePendingBeta()
+  await expect(prodSelect.locator('option')).toContainText(['BetaSuite'])
+  await expect(dlg.getByText('Loading account products…')).toHaveCount(0)
+  await expect(catSelect).toBeEnabled()
+  await expect(dlg.getByLabel(/^Source ·/)).toHaveValue('RecoveryCancelTerm')
+  await expect(dlg.getByLabel(/^Target ·/)).toHaveValue('KurtarmaIptalTerim')
+  await expect(dlg.getByLabel('Notes')).toHaveValue('Draft preserved across canceled recovery')
+  await expect(button(dlg, 'Add term')).toBeEnabled()
+
+  // Submit into Account B -> BetaSuite and confirm in PostgreSQL
+  await prodSelect.selectOption(betaProd)
+  await button(dlg, 'Add term').click()
+  await expect(dlg).toHaveCount(0)
+
+  const dbRow = (
+    await db.admin.query(
+      "select account_id, product_id, target, notes from public.glossary_entries where source = 'RecoveryCancelTerm' and archived_at is null",
+    )
+  ).rows
+  expect(dbRow).toEqual([
+    {
+      account_id: acctB,
+      product_id: betaProd,
+      target: 'KurtarmaIptalTerim',
+      notes: 'Draft preserved across canceled recovery',
+    },
+  ])
+})
+
+test('Final PR #15 #2: category archival recovery uses original persisted category, preserves valid draft selection & rejects unrelated concurrent edits', async ({
+  page,
+}) => {
+  test.setTimeout(90000)
+  const cAdmin = await db.connect(member)
+  const cPm = await db.connect(colleague)
+  const add = async (c, kind, item) =>
+    (await c.query("select public.glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
+
+  const acctId = await add(cAdmin, 'account', { name: 'ArchivalCheck Co' })
+  const oldCatId = await add(cAdmin, 'category', { name: 'OldPersistedCat', notes: '' })
+  const keepCatId = await add(cAdmin, 'category', { name: 'KeepValidCat', notes: '' })
+  const draftArchCatId = await add(cAdmin, 'category', { name: 'DraftArchivedCat', notes: '' })
+  const generalCatId = (
+    await db.admin.query('select id from public.categories where is_default = true')
+  ).rows[0].id
+
+  // Term 1: persisted under OldPersistedCat
+  await add(cAdmin, 'term', {
+    accountId: acctId,
+    productId: null,
+    categoryId: oldCatId,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'Warranty',
+    target: 'Garanti',
+    partOfSpeech: 'noun',
+    provenance: 'customer_glossary',
+    notes: 'Original warranty note',
+  })
+  // Term 2: persisted under KeepValidCat (which remains active)
+  const invoiceId = await add(cAdmin, 'term', {
+    accountId: acctId,
+    productId: null,
+    categoryId: keepCatId,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: 'Invoice',
+    target: 'Fatura',
+    partOfSpeech: 'noun',
+    provenance: 'customer_glossary',
+    notes: 'Original invoice note',
+  })
+
+  await login(page, member)
+  await field(page, 'Account').selectOption(acctId)
+  await expect(page.locator('tbody')).toContainText('Warranty')
+
+  // --- Sub-case A: User selects valid KeepValidCat in draft while original OldPersistedCat is archived & reassigned ---
+  await page.locator('tbody tr.term-row').filter({ hasText: 'Warranty' }).getByTitle('Edit term').click()
+  const editDlg1 = modal(page)
+  await editDlg1.getByLabel('Notes').fill('Updated warranty note with valid new category')
+  await editDlg1.getByRole('combobox', { name: 'Category', exact: true }).selectOption(keepCatId)
+
+  // Concurrently archive OldPersistedCat with atomic reassignment to General
+  const oldCatRev = Number(
+    (await db.admin.query('select revision from public.categories where id = $1', [oldCatId]))
+      .rows[0].revision,
+  )
+  await cPm.query("select public.glossary_write_v2('category','archive',$1)", [
+    { id: oldCatId, revision: oldCatRev, reassignToGeneral: true },
+  ])
+
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(button(editDlg1, 'Refresh & review latest')).toBeVisible()
+  await button(editDlg1, 'Refresh & review latest').click()
+  await expect(editDlg1.getByText(/Loaded latest glossary state/)).toBeVisible()
+
+  // MUST NOT show false content conflict, MUST preserve KeepValidCat & Notes, and allow saving cleanly!
+  await expect(editDlg1.getByRole('alert').filter({ hasText: /Another member edited/ })).toHaveCount(
+    0,
+  )
+  await expect(editDlg1.getByRole('combobox', { name: 'Category', exact: true })).toHaveValue(
+    keepCatId,
+  )
+  await expect(editDlg1.getByLabel('Notes')).toHaveValue(
+    'Updated warranty note with valid new category',
+  )
+  await expect(button(editDlg1, 'Save changes')).toBeEnabled()
+  await button(editDlg1, 'Save changes').click()
+  await expect(editDlg1).toHaveCount(0)
+
+  const warrantyDb = (
+    await db.admin.query(
+      `select e.notes, c.name as category_name
+       from public.glossary_entries e
+       join public.categories c on c.id = e.category_id
+       where e.account_id = $1 and e.source = 'Warranty' and e.archived_at is null`,
+      [acctId],
+    )
+  ).rows
+  expect(warrantyDb).toEqual([
+    { notes: 'Updated warranty note with valid new category', category_name: 'KeepValidCat' },
+  ])
+
+  // --- Sub-case B: Unrelated concurrent edit (KeepValidCat -> General) MUST NOT be silently accepted even if draft-selected DraftArchivedCat is archived ---
+  await page.locator('tbody tr.term-row').filter({ hasText: 'Invoice' }).getByTitle('Edit term').click()
+  const editDlg2 = modal(page)
+  await editDlg2.getByRole('combobox', { name: 'Category', exact: true }).selectOption(draftArchCatId)
+
+  // PM concurrently edits Invoice's category KeepValidCat -> General AND archives DraftArchivedCat
+  const invRev = Number(
+    (await db.admin.query('select revision from public.glossary_entries where id = $1', [invoiceId]))
+      .rows[0].revision,
+  )
+  await cPm.query("select public.glossary_write_v2('term','edit',$1)", [
+    {
+      id: invoiceId,
+      revision: invRev,
+      accountId: acctId,
+      productId: null,
+      categoryId: generalCatId,
+      sourceLocale: 'en-US',
+      targetLocale: 'tr-TR',
+      source: 'Invoice',
+      target: 'Fatura',
+      partOfSpeech: 'noun',
+      provenance: 'customer_glossary',
+      notes: 'Original invoice note',
+    },
+  ])
+  const draftArchRev = Number(
+    (await db.admin.query('select revision from public.categories where id = $1', [draftArchCatId]))
+      .rows[0].revision,
+  )
+  await cPm.query("select public.glossary_write_v2('category','archive',$1)", [
+    { id: draftArchCatId, revision: draftArchRev, reassignToGeneral: false },
+  ])
+
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(button(editDlg2, 'Refresh & review latest')).toBeVisible()
+  await button(editDlg2, 'Refresh & review latest').click()
+
+  // MUST detect unrelated concurrent edit (persisted KeepValidCat is still active!) & block Save even after choosing an active category!
+  await expect(editDlg2.getByRole('alert').filter({ hasText: /Another member edited/ })).toBeVisible()
+  await expect(button(editDlg2, 'Save changes')).toBeDisabled()
+  await editDlg2.getByRole('combobox', { name: 'Category', exact: true }).selectOption(keepCatId)
+  await expect(button(editDlg2, 'Save changes')).toBeDisabled()
+  await button(editDlg2, 'Cancel').click()
+
+  // Confirm DB preserved PM's concurrent General category edit untouched
+  const invoiceDb = (
+    await db.admin.query(
+      `select c.name as category_name
+       from public.glossary_entries e
+       join public.categories c on c.id = e.category_id
+       where e.id = $1`,
+      [invoiceId],
+    )
+  ).rows
+  expect(invoiceDb).toEqual([{ category_name: 'General' }])
+})
