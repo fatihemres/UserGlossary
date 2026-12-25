@@ -3,23 +3,39 @@ import { KeyRound } from 'lucide-react'
 import { completePasswordChange, explain } from './api'
 import { UI_LABELS } from './domain/labels'
 import { validatePasswordStrength } from './domain/permissions'
+import { TurnstileWidget } from './TurnstileWidget'
 
 type Props = {
   displayName: string
   online: boolean
-  onCompleted: (newPassword: string) => Promise<void> | void
+  turnstileSiteKey?: string | null
+  onCompleted: (newPassword: string, reauthCaptchaToken?: string | null) => Promise<void> | void
   onSignOut: () => void
 }
 
-export function PasswordChangeGate({ displayName, online, onCompleted, onSignOut }: Props) {
+export function PasswordChangeGate({
+  displayName,
+  online,
+  turnstileSiteKey = null,
+  onCompleted,
+  onSignOut,
+}: Props) {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null)
+  const [turnstileReset, setTurnstileReset] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   const strengthError = password ? validatePasswordStrength(password) : null
   const mismatch = confirm.length > 0 && password !== confirm
-  const invalid = !password || !confirm || Boolean(strengthError) || password !== confirm
+  const captchaRequired = Boolean(turnstileSiteKey)
+  const invalid =
+    !password ||
+    !confirm ||
+    Boolean(strengthError) ||
+    password !== confirm ||
+    (captchaRequired && !captchaToken)
 
   async function submit(e: FormEvent) {
     e.preventDefault()
@@ -27,13 +43,16 @@ export function PasswordChangeGate({ displayName, online, onCompleted, onSignOut
     setBusy(true)
     setError('')
     const nextPassword = password
+    const tokenForReauth = captchaToken
     try {
       await completePasswordChange(nextPassword)
       setPassword('')
       setConfirm('')
-      await onCompleted(nextPassword)
+      setCaptchaToken(null)
+      await onCompleted(nextPassword, tokenForReauth)
     } catch (err) {
       setError(explain(err))
+      if (captchaRequired && !captchaToken) setTurnstileReset((n) => n + 1)
     } finally {
       setBusy(false)
     }
@@ -79,6 +98,16 @@ export function PasswordChangeGate({ displayName, online, onCompleted, onSignOut
             />
           </label>
           {mismatch && <p role="alert">Passwords do not match.</p>}
+          {turnstileSiteKey && (
+            <TurnstileWidget
+              siteKey={turnstileSiteKey}
+              action="password_change_reauth"
+              online={online}
+              disabled={busy}
+              resetNonce={turnstileReset}
+              onTokenChange={setCaptchaToken}
+            />
+          )}
           {error && <p role="alert">{error}</p>}
           {!online && <p role="alert">Offline. Reconnect to set your password.</p>}
           <div className="gate-actions">

@@ -3,32 +3,32 @@ import react from '@vitejs/plugin-react'
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { buildCspHeader, resolveTurnstileSiteKey } from './src/domain/security.ts'
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_')
+  for (const name of Object.keys(env)) {
+    if (/(SECRET|SERVICE_ROLE)/i.test(name) && env[name]) {
+      throw new Error(`Refusing to expose privileged environment variable ${name} in frontend build.`)
+    }
+  }
   const key = env.VITE_SUPABASE_PUBLISHABLE_KEY
   if (key && !/^sb_publishable_[\w-]+$/.test(key))
     throw new Error('Use a Supabase publishable key only.')
   const url = env.VITE_SUPABASE_URL
   if (url && !/^(https:\/\/[\w.-]+|http:\/\/(localhost|127\.0\.0\.1))(:\d+)?\/?$/.test(url))
     throw new Error('Use the HTTPS project origin or loopback only.')
+  const turnstileSiteKey = resolveTurnstileSiteKey(env.VITE_TURNSTILE_SITE_KEY, true)
   // Playwright WebKit inserts exactly this empty rule to synchronize screenshots.
   // Allow its hash only in the automated preview. Production stays self-only.
   const screenshot =
     mode === 'e2e' ? " 'sha256-" + createHash('sha256').update('body {}').digest('base64') + "'" : ''
   const headers = {
-    'Content-Security-Policy': [
-      "default-src 'none'",
-      "script-src 'self'",
-      "style-src 'self'" + screenshot,
-      "worker-src 'self'",
-      "manifest-src 'self'",
-      "img-src 'self' data:",
-      "frame-ancestors 'none'",
-      "base-uri 'none'",
-      "form-action 'self'",
-      "connect-src 'self'" + (url ? ' ' + new URL(url).origin : ''),
-    ].join('; '),
+    'Content-Security-Policy': buildCspHeader({
+      supabaseOrigin: url ? new URL(url).origin : undefined,
+      turnstileEnabled: Boolean(turnstileSiteKey),
+      e2eScreenshotStyleHash: screenshot,
+    }),
     'X-Frame-Options': 'DENY',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
