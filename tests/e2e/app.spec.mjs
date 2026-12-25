@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { readFile } from 'node:fs/promises'
+import { readFile, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import { member, outsider, colleague } from '../postgres.mjs'
 
 import { db, registerDatabase, login, button, modal, field, create } from './harness.mjs'
@@ -390,7 +390,6 @@ for (const portable of [true, false])
             contentType: 'image/jpeg',
           })
           if (process.env.UG_SCREENSHOTS === '1' && browserName === 'chromium') {
-            const { writeFile } = await import('node:fs/promises')
             await writeFile('docs/screenshots/pdf-page.jpg', image)
           }
         } else if (ext === 'html') {
@@ -414,12 +413,29 @@ for (const portable of [true, false])
         ['wrong.tbx', Buffer.from('<tbx/>')],
         ['broken.xml', Buffer.from('<glossary>')],
         ['bad.csv', Buffer.from([255, 254, 255])],
-        ['large.txt', Buffer.alloc(16 * 1024 * 1024 + 1)],
       ]) {
         await picker.setInputFiles({ name, mimeType: 'text/plain', buffer })
         await expect(modal(page).getByRole('alert')).toBeVisible()
         await expect(modal(page).locator('.preview')).toHaveCount(0)
       }
+
+      // Pass a path so Playwright doesn't serialize 16 MiB through the browser protocol.
+      const oversized = info.outputPath('large.txt')
+      const size = 16 * 1024 * 1024 + 1
+      try {
+        await writeFile(oversized, '')
+        await truncate(oversized, size)
+        // An empty file would produce the same alert.
+        expect((await stat(oversized)).size).toBe(size)
+        await picker.setInputFiles(oversized)
+        const alert = modal(page).getByRole('alert')
+        await expect(alert).toBeVisible()
+        await expect(alert).toHaveText('Choose a nonempty file up to 16 MiB.')
+        await expect(modal(page).locator('.preview')).toHaveCount(0)
+      } finally {
+        await rm(oversized, { force: true })
+      }
+
       const transfer = await page.evaluateHandle(() => {
         const dt = new DataTransfer()
         dt.items.add(new File(['Translation,English\nكتاب,Book'], 'Ελληνικά.csv', { type: 'text/csv' }))
