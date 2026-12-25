@@ -15,14 +15,19 @@ const TEST_SITE_KEY = '1x00000000000000000000AA'
 let server
 let origin
 let files
+let originalSwBuffer
 let csp
 let headersPolicy
 let authStore
 let activeTokens
 let nextAuthMode = 'require_captcha' // 'require_captcha' | 'rate_limit_once' | 'captcha_fail_once' | 'fail_reauth_once'
+let nextAdminPwChangeHook = null // optional async ({ req, res }) => boolean
 let seenCaptchaTokens = []
 let usedCaptchaTokens = new Set()
 
+// Mock Turnstile API using Cloudflare's real widget dimensions:
+// - compact: 150px x 140px
+// - flexible: min-width 300px, width 100%, height 65px
 const mockTurnstileScript = `
 (() => {
   let seq = 0;
@@ -53,20 +58,23 @@ const mockTurnstileScript = `
   window.turnstile = {
     render(container, options) {
       const id = 'ts-widget-' + (++seq);
+      const isCompact = options.size === 'compact';
       const box = document.createElement('div');
       box.dataset.mockTurnstileId = id;
       box.dataset.theme = options.theme || 'light';
       box.dataset.size = options.size || 'flexible';
       box.dataset.action = options.action || '';
-      box.style.width = options.size === 'compact' ? '150px' : '100%';
-      box.style.maxWidth = '100%';
-      box.style.height = '65px';
+      box.style.boxSizing = 'border-box';
+      box.style.width = isCompact ? '150px' : '100%';
+      box.style.minWidth = isCompact ? '150px' : '300px';
+      box.style.height = isCompact ? '140px' : '65px';
+      box.style.flexShrink = '0';
       box.style.display = 'flex';
       box.style.alignItems = 'center';
       box.style.justifyContent = 'center';
       box.style.borderRadius = '6px';
       box.style.border = '1px dashed currentColor';
-      box.textContent = 'Turnstile Managed (' + (options.theme || 'light') + ')';
+      box.textContent = 'Turnstile Managed (' + (options.theme || 'light') + ' · ' + (options.size || 'flexible') + ')';
       container.replaceChildren(box);
       widgets.set(id, { container, options });
       window.__mockTurnstile.renders.push({
@@ -192,6 +200,12 @@ test.beforeAll(async () => {
         } catch {
           parsed = null
         }
+        if (parsed?.action === 'complete_password_change' && nextAdminPwChangeHook) {
+          const hook = nextAdminPwChangeHook
+          nextAdminPwChangeHook = null
+          const handled = await hook({ req, res, parsed })
+          if (handled) return
+        }
         const out = await handleLocalAdminUsers({
           adminQuery: (sql, params) => db.admin.query(sql, params),
           callerId,
@@ -294,6 +308,7 @@ test.beforeAll(async () => {
   ]) {
     files.set(name === 'index.html' ? '/' : '/' + name, readFileSync(join(outDir, name)))
   }
+  originalSwBuffer = files.get('/sw.js')
   const rawHeaders = readFileSync(join(outDir, '_headers'), 'utf8')
   csp = rawHeaders.match(/Content-Security-Policy: (.+)/)[1]
   headersPolicy = {
@@ -319,9 +334,11 @@ test.afterAll(async () => {
 
 test.beforeEach(() => {
   nextAuthMode = 'require_captcha'
+  nextAdminPwChangeHook = null
   seenCaptchaTokens = []
   usedCaptchaTokens = new Set()
   activeTokens.clear()
+  if (originalSwBuffer) files.set('/sw.js', originalSwBuffer)
   authStore.clear()
   authStore.set(member, {
     id: member,
@@ -332,7 +349,41 @@ test.beforeEach(() => {
   })
 })
 
-test('V2.2: Turnstile Managed Mode sign-in, expiry/error recovery, rate-limit handling, narrow CSP, privacy & responsive Light/Dark themes', async ({
+async function assertTurnstileGeometry(page, expectedSize) {
+  const widget = page.locator('[data-mock-turnstile-id]').first()
+  await expect(widget).toHaveAttribute('data-size', expectedSize)
+  const metrics = await page.evaluate(() => {
+    const slot = document.querySelector('.turnstile-slot')
+    const box = document.querySelector('[data-mock-turnstile-id]')
+    const slotRect = slot.getBoundingClientRect()
+    const boxRect = box.getBoundingClientRect()
+    return {
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+      slotWidth: slotRect.width,
+      slotLeft: slotRect.left,
+      slotRight: slotRect.right,
+      slotBottom: slotRect.bottom,
+      boxWidth: boxRect.width,
+      boxHeight: boxRect.height,
+      boxLeft: boxRect.left,
+      boxRight: boxRect.right,
+      boxBottom: boxRect.bottom,
+    }
+  })
+  expect(metrics.overflow).toBe(false)
+  if (expectedSize === 'compact') {
+    expect(metrics.boxWidth).toBeCloseTo(150, 0)
+    expect(metrics.boxHeight).toBeCloseTo(140, 0)
+  } else {
+    expect(metrics.boxWidth).toBeGreaterThanOrEqual(299.5)
+    expect(metrics.boxHeight).toBeCloseTo(65, 0)
+  }
+  expect(metrics.boxLeft).toBeGreaterThanOrEqual(metrics.slotLeft - 0.5)
+  expect(metrics.boxRight).toBeLessThanOrEqual(metrics.slotRight + 0.5)
+  expect(metrics.boxBottom).toBeLessThanOrEqual(metrics.slotBottom + 0.5)
+}
+
+test('V2.2: Turnstile Managed Mode sign-in, ResizeObserver sizing & orientation, draft preservation, expiry/error/rate-limit recovery, narrow CSP & privacy', async ({
   page,
 }) => {
   test.setTimeout(90000)
@@ -352,28 +403,53 @@ test('V2.2: Turnstile Managed Mode sign-in, expiry/error recovery, rate-limit ha
     })
   })
 
+  await page.setViewportSize({ width: 320, height: 844 })
   await page.goto(origin)
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
   await expect(page.locator('[data-mock-turnstile-id]').first()).toBeVisible()
 
-  // Sign in button stays disabled before Turnstile issues a token
+  // Enter unsaved Sign-In drafts before testing responsive & orientation transitions (F3)
   await page.getByLabel('Email', { exact: true }).fill('alex@example.test')
   await page.getByLabel('Password', { exact: true }).fill('abcdef')
   await expect(button(page, 'Sign in')).toBeDisabled()
 
-  // Verify Light & Dark theme toggle re-renders widget cleanly without overflow across 320..1440px
+  // F3: Real widget dimensions & zero clipping at 320px (compact 150x140) and 375px (slot <300px -> compact 150x140)
+  await assertTurnstileGeometry(page, 'compact')
+  await page.setViewportSize({ width: 375, height: 844 })
+  await assertTurnstileGeometry(page, 'compact')
+
+  // F3: Portrait -> Landscape orientation change triggers ResizeObserver switch to flexible (>=300x65) while preserving drafts
+  await page.setViewportSize({ width: 844, height: 375 })
+  await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')))
+  await assertTurnstileGeometry(page, 'flexible')
+  await expect(page.getByLabel('Email', { exact: true })).toHaveValue('alex@example.test')
+  await expect(page.getByLabel('Password', { exact: true })).toHaveValue('abcdef')
+
+  // F3: Landscape -> Narrow portrait switches back to compact (150x140) with zero clipping and drafts intact
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')))
+  await assertTurnstileGeometry(page, 'compact')
+  await expect(page.getByLabel('Email', { exact: true })).toHaveValue('alex@example.test')
+  await expect(page.getByLabel('Password', { exact: true })).toHaveValue('abcdef')
+
+  // F3: Resizing within the flexible tier (768px -> 1440px) keeps flexible geometry AND preserves an already-verified token
+  await page.setViewportSize({ width: 768, height: 1024 })
+  await assertTurnstileGeometry(page, 'flexible')
+  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-keep-on-wide-resize'))
+  await expect(button(page, 'Sign in')).toBeEnabled()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await assertTurnstileGeometry(page, 'flexible')
+  await expect(button(page, 'Sign in')).toBeEnabled()
+
+  // Light & Dark theme toggle re-renders cleanly across narrow & wide viewports with zero clipping
   for (const theme of ['dark', 'light']) {
     await page.getByLabel('Theme', { exact: true }).selectOption(theme)
     await expect(page.locator('[data-mock-turnstile-id]').first()).toHaveAttribute('data-theme', theme)
-    for (const width of [320, 375, 768, 1440]) {
-      await page.setViewportSize({ width, height: 844 })
-      const overflow = await page.evaluate(
-        () => document.documentElement.scrollWidth > window.innerWidth + 1,
-      )
-      expect(overflow, `Sign-in ${theme} ${width}px overflow`).toBe(false)
-    }
+    await page.setViewportSize({ width: 320, height: 844 })
+    await assertTurnstileGeometry(page, 'compact')
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await assertTurnstileGeometry(page, 'flexible')
   }
-  await page.setViewportSize({ width: 1280, height: 800 })
   expect(await page.evaluate(() => window.__mockTurnstile.activeCount())).toBe(1)
 
   // 1. Expired token clears state, disables submit, shows alert & recovers on Retry
@@ -421,7 +497,7 @@ test('V2.2: Turnstile Managed Mode sign-in, expiry/error recovery, rate-limit ha
       for (const req of await cache.keys()) {
         cachedUrls.push(req.url)
         const text = await (await cache.match(req)).text()
-        if (/ts-tok-|synthetic-session-|synthetic-refresh-/.test(text)) {
+        if (/ts-tok-|synthetic-session-|synthetic-refresh-|v22-sess-|v22-refresh-/.test(text)) {
           leakedRuntimeToken = true
         }
       }
@@ -435,7 +511,7 @@ test('V2.2: Turnstile Managed Mode sign-in, expiry/error recovery, rate-limit ha
   })
   expect(privacyState.leakedRuntimeToken).toBe(false)
   expect(privacyState.local).not.toContain('ts-tok-')
-  expect(privacyState.local).not.toContain('synthetic-session-')
+  expect(privacyState.local).not.toContain('v22-sess-')
   expect(privacyState.session).toBe('{}')
   expect(privacyState.cachedUrls.some((u) => u.includes('challenges.cloudflare.com'))).toBe(false)
   expect(
@@ -484,12 +560,128 @@ test('V2.2: Turnstile Managed Mode sign-in, expiry/error recovery, rate-limit ha
   expect(apiChecks.b400.code).toBe('validation_error')
 })
 
-test('V2.2: mandatory first-login password change uses a fresh Turnstile token for V2.0.1 auto-reauth and falls back cleanly', async ({
+test('V2.2 F2: bounded Turnstile script-loading timeout, accessible retry, offline cleanup and late-response isolation', async ({
   page,
 }) => {
   test.setTimeout(90000)
+  // Keep routed script-timeout interception outside root SW control (WebKit bypasses page.route after clients.claim).
+  await page.addInitScript(() => {
+    const sw = navigator.serviceWorker
+    const register = sw.register.bind(sw)
+    sw.register = (url, options) => register(url, { ...options, scope: '/transport-test/' })
+  })
+  await page.clock.install()
 
-  // Provision a synthetic member requiring first-login password change (6-char lowercase temp password)
+  let scriptAttempt = 0
+  let releaseHungAttempt1 = null
+  const attempt1Started = new Promise((resolve) => {
+    releaseHungAttempt1 = resolve
+  })
+  let fulfillHungAttempt1 = null
+  let releaseHungAttempt2 = null
+  const attempt2Started = new Promise((resolve) => {
+    releaseHungAttempt2 = resolve
+  })
+  let fulfillHungAttempt2 = null
+
+  await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js**', async (route) => {
+    scriptAttempt += 1
+    if (scriptAttempt === 1) {
+      releaseHungAttempt1?.()
+      await new Promise((resolve) => {
+        fulfillHungAttempt1 = resolve
+      })
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/javascript',
+        body: 'window.__lateAttempt1Executed = true;',
+      })
+      return
+    }
+    if (scriptAttempt === 2) {
+      releaseHungAttempt2?.()
+      await new Promise((resolve) => {
+        fulfillHungAttempt2 = resolve
+      })
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/javascript',
+        body: 'window.__lateAttempt2Executed = true;',
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/javascript',
+      body: mockTurnstileScript,
+    })
+  })
+
+  await page.goto(origin)
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await attempt1Started
+
+  await page.getByLabel('Email', { exact: true }).fill('alex@example.test')
+  await page.getByLabel('Password', { exact: true }).fill('abcdef')
+  await expect(page.locator('.turnstile-block')).toHaveAttribute('data-turnstile-status', 'loading')
+  expect(await page.locator('script[data-ug-turnstile="1"]').count()).toBe(1)
+
+  // 1. Advance clock across the 10-second bounded timeout -> clean error + script DOM removal + accessible Retry
+  await page.clock.fastForward(10000)
+  await expect(page.locator('.turnstile-block')).toHaveAttribute('data-turnstile-status', 'error')
+  await expect(page.getByRole('alert')).toContainText(/timed out while loading/i)
+  const retryBtn = button(page, 'Retry verification')
+  await expect(retryBtn).toBeVisible()
+  await expect(retryBtn).toBeEnabled()
+  expect(await page.locator('script[data-ug-turnstile="1"]').count()).toBe(0)
+
+  // Late HTTP response from timed-out Attempt #1 must NOT alter error state or mount a widget
+  fulfillHungAttempt1?.()
+  await page.clock.runFor(50)
+  await expect(page.locator('.turnstile-block')).toHaveAttribute('data-turnstile-status', 'error')
+  await expect(page.locator('[data-mock-turnstile-id]')).toHaveCount(0)
+
+  // 2. Keyboard retry starts Attempt #2, then going offline cancels Attempt #2 cleanly and removes <script>
+  await retryBtn.focus()
+  await page.keyboard.press('Enter')
+  await attempt2Started
+  await expect(page.locator('.turnstile-block')).toHaveAttribute('data-turnstile-status', 'loading')
+  expect(await page.locator('script[data-ug-turnstile="1"]').count()).toBe(1)
+
+  await page.context().setOffline(true)
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')))
+  await expect(page.locator('.turnstile-block')).toHaveAttribute('data-turnstile-status', 'offline')
+  expect(await page.locator('script[data-ug-turnstile="1"]').count()).toBe(0)
+  // Late HTTP response from offline-canceled Attempt #2 must be ignored cleanly
+  fulfillHungAttempt2?.()
+  await page.clock.runFor(50)
+  await expect(page.locator('.turnstile-block')).toHaveAttribute('data-turnstile-status', 'offline')
+  await expect(page.locator('[data-mock-turnstile-id]')).toHaveCount(0)
+
+  // 3. Reconnecting starts Attempt #3 which loads cleanly, renders once, and preserves typed drafts
+  await page.context().setOffline(false)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(page.locator('[data-mock-turnstile-id]').first()).toBeVisible()
+  expect(await page.evaluate(() => window.__mockTurnstile.activeCount())).toBe(1)
+  await expect(page.getByLabel('Email', { exact: true })).toHaveValue('alex@example.test')
+  await expect(page.getByLabel('Password', { exact: true })).toHaveValue('abcdef')
+
+  // Complete sign-in cleanly after retry + reconnect recovery
+  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-recovered-after-timeout'))
+  await button(page, 'Sign in').click()
+  await expect(page.getByRole('heading', { name: 'Glossary' })).toBeVisible()
+})
+
+test('V2.2 F4: mandatory password change preserves unused tokens on server failure, skips expired in-flight tokens, and preserves V2.0.1 auto-reauth & manual fallback', async ({
+  page,
+}) => {
+  test.setTimeout(90000)
+  await page.addInitScript(() => {
+    const sw = navigator.serviceWorker
+    const register = sw.register.bind(sw)
+    sw.register = (url, options) => register(url, { ...options, scope: '/transport-test/' })
+  })
+
   const freshUserId = '44444444-4444-4444-8444-444444444444'
   await db.admin.query('insert into auth.users(id) values($1) on conflict do nothing', [freshUserId])
   await db.admin.query(
@@ -512,7 +704,7 @@ test('V2.2: mandatory first-login password change uses a fresh Turnstile token f
     })
   })
 
-  // Case A: Seamless fresh Turnstile token #2 on PasswordChangeGate -> automatic V2.0.1 fresh sign-in succeeds!
+  // Case A: Unused token is PRESERVED when complete_password_change fails, then succeeds on immediate retry (V2.0.1 auto-reauth)
   await page.goto(origin)
   await page.getByLabel('Email', { exact: true }).fill('fresh-turnstile@example.test')
   await page.getByLabel('Password', { exact: true }).fill('abcdef')
@@ -524,20 +716,40 @@ test('V2.2: mandatory first-login password change uses a fresh Turnstile token f
     'data-action',
     'password_change_reauth',
   )
-  // Set 6-char Unicode password without uppercase/digit/symbol -> disabled until fresh Turnstile token arrives
   await page.getByLabel('New password', { exact: true }).fill('çğıöşü')
   await page.getByLabel('Confirm new password', { exact: true }).fill('çğıöşü')
   await expect(button(page, 'Set new password')).toBeDisabled()
 
-  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-gate-reauth-2'))
+  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-unused-preserved'))
   await expect(button(page, 'Set new password')).toBeEnabled()
-  await button(page, 'Set new password').click()
 
+  // Simulate transient 502 on complete_password_change (token is NOT sent to GoTrue -> unused!)
+  nextAdminPwChangeHook = async ({ res }) => {
+    res.setHeader('Content-Type', 'application/json')
+    res.writeHead(502).end(
+      JSON.stringify({
+        error: 'Could not update password. Try again.',
+        code: 'auth_update_failed',
+        requestId: 'req-transient-502',
+      }),
+    )
+    return true
+  }
+  await button(page, 'Set new password').click()
+  await expect(page.getByRole('alert')).toContainText('Could not update password. Try again.')
+  // Draft inputs AND valid unused token remain intact (zero unnecessary Turnstile reset!)
+  await expect(page.getByLabel('New password', { exact: true })).toHaveValue('çğıöşü')
+  await expect(page.getByLabel('Confirm new password', { exact: true })).toHaveValue('çğıöşü')
+  await expect(button(page, 'Set new password')).toBeEnabled()
+  expect(await page.evaluate(() => window.__mockTurnstile.resets.length)).toBe(0)
+
+  // Immediate retry consumes the preserved token for V2.0.1 automatic fresh sign-in
+  await button(page, 'Set new password').click()
   await expect(page.getByRole('heading', { name: 'Glossary' })).toBeVisible()
   await expect(page.getByText(/Access denied/)).toHaveCount(0)
-  expect(seenCaptchaTokens).toEqual(['ts-tok-gate-login-1', 'ts-tok-gate-reauth-2'])
+  expect(seenCaptchaTokens).toEqual(['ts-tok-gate-login-1', 'ts-tok-unused-preserved'])
 
-  // Case B: If post-change re-auth fails (e.g. CAPTCHA error), cleanly returns to Sign-In with fresh Turnstile!
+  // Case B: Token expiring WHILE complete_password_change is in flight is NEVER sent to GoTrue -> clean V2.0.1 manual fallback
   await page.getByRole('button', { name: 'Sign out', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
   await db.admin.query('select glossary_private.admin_mark_password_reset($1,$2)', [
@@ -548,24 +760,153 @@ test('V2.2: mandatory first-login password change uses a fresh Turnstile token f
 
   await page.getByLabel('Email', { exact: true }).fill('fresh-turnstile@example.test')
   await page.getByLabel('Password', { exact: true }).fill('temp66')
-  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-fallback-login-3'))
+  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-case-b-login'))
   await button(page, 'Sign in').click()
-
   await expect(page.getByRole('heading', { name: 'Change your password' })).toBeVisible()
+
+  await page.getByLabel('New password', { exact: true }).fill('expire6')
+  await page.getByLabel('Confirm new password', { exact: true }).fill('expire6')
+  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-expires-inflight'))
+
+  let pwReqStarted
+  const pwReqInFlight = new Promise((resolve) => {
+    pwReqStarted = resolve
+  })
+  let releasePwReq
+  const allowPwReqFinish = new Promise((resolve) => {
+    releasePwReq = resolve
+  })
+  nextAdminPwChangeHook = async () => {
+    pwReqStarted()
+    await allowPwReqFinish
+    return false // proceed with normal password update
+  }
+
+  await button(page, 'Set new password').click()
+  await pwReqInFlight
+  // Token expires while complete_password_change is still in flight!
+  await page.evaluate(() => window.__mockTurnstile.emitExpired())
+  releasePwReq()
+
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await expect(page.getByRole('status')).toHaveText('Password updated. Sign in with your new password.')
+  await expect(page.getByText(/Access denied/)).toHaveCount(0)
+  // Expired token must NEVER have been forwarded to /auth/v1/token!
+  expect(seenCaptchaTokens).not.toContain('ts-tok-expires-inflight')
+
+  // Fresh Sign-In with new password and new Turnstile token succeeds
+  await page.getByLabel('Email', { exact: true }).fill('fresh-turnstile@example.test')
+  await page.getByLabel('Password', { exact: true }).fill('expire6')
+  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-case-b-manual'))
+  await button(page, 'Sign in').click()
+  await expect(page.getByRole('heading', { name: 'Glossary' })).toBeVisible()
+
+  // Case C: Consumed token rejected during automatic re-auth falls back cleanly to Sign-In
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await db.admin.query('select glossary_private.admin_mark_password_reset($1,$2)', [
+    member,
+    freshUserId,
+  ])
+  authStore.get(freshUserId).password = 'temp77'
+
+  await page.getByLabel('Email', { exact: true }).fill('fresh-turnstile@example.test')
+  await page.getByLabel('Password', { exact: true }).fill('temp77')
+  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-case-c-login'))
+  await button(page, 'Sign in').click()
+  await expect(page.getByRole('heading', { name: 'Change your password' })).toBeVisible()
+
   nextAuthMode = 'fail_reauth_once'
   await page.getByLabel('New password', { exact: true }).fill('newpw6')
   await page.getByLabel('Confirm new password', { exact: true }).fill('newpw6')
-  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-fallback-reauth-4'))
+  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-consumed-rejected'))
   await button(page, 'Set new password').click()
 
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
   await expect(page.getByRole('status')).toHaveText('Password updated. Sign in with your new password.')
   await expect(page.getByText(/Access denied/)).toHaveCount(0)
+  expect(seenCaptchaTokens).toContain('ts-tok-consumed-rejected')
 
-  // Manual sign-in with fresh Turnstile token #5 completes cleanly
   await page.getByLabel('Email', { exact: true }).fill('fresh-turnstile@example.test')
   await page.getByLabel('Password', { exact: true }).fill('newpw6')
-  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-fallback-manual-5'))
+  await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-case-c-manual'))
   await button(page, 'Sign in').click()
   await expect(page.getByRole('heading', { name: 'Glossary' })).toBeVisible()
+})
+
+test('V2.2 F1: mixed-version Service Worker update waits without discarding unsaved drafts and activates on clean reopen', async ({
+  browser,
+}) => {
+  test.setTimeout(90000)
+
+  // Start by serving a distinct previous-version Service Worker shell (valid 64-hex version simulating v2.1 -> v2.2 transition)
+  const v21SimVersion = '0'.repeat(64)
+  const v22SwText = originalSwBuffer.toString('utf8')
+  const v21SimSwText = v22SwText.replace(/(shellVersion\s*=\s*['"])([a-f0-9]{64})(['"])/, `$1${v21SimVersion}$3`)
+  expect(v21SimSwText).not.toBe(v22SwText)
+  files.set('/sw.js', Buffer.from(v21SimSwText, 'utf8'))
+
+  const context = await browser.newContext()
+  try {
+    // Provide mock Turnstile via initScript so WebKit's real root SW (clients.claim) never
+    // bypasses route interception to hit live challenges.cloudflare.com.
+    await context.addInitScript(mockTurnstileScript)
+
+    const page1 = await context.newPage()
+    await page1.goto(origin)
+    await expect(page1.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+
+    // Wait for initial SW (v21prev) to control the page
+    await page1.evaluate(async () => {
+      await navigator.serviceWorker.ready
+    })
+    await page1.reload()
+    await expect(page1.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+    await expect(page1.locator('[data-mock-turnstile-id]').first()).toBeVisible()
+
+    await page1.getByLabel('Email', { exact: true }).fill('alex@example.test')
+    await page1.getByLabel('Password', { exact: true }).fill('abcdef')
+    await page1.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-sw-f1-1'))
+    await button(page1, 'Sign in').click()
+    await expect(page1.getByRole('heading', { name: 'Glossary' })).toBeVisible()
+
+    // Open Add Term and enter an unsaved draft before deploying the updated SW
+    await button(page1, 'Add term').click()
+    const dlg = page1.getByRole('dialog')
+    const notesField = dlg.getByRole('textbox', { name: 'Notes', exact: true })
+    await dlg.getByLabel(/^Source/).fill('Unsaved Source Draft')
+    await dlg.getByLabel(/^Target/).fill('Kaydedilmemiş Hedef')
+    await notesField.fill('Must survive waiting SW update')
+
+    // Now switch server to the new V2.2 Service Worker and trigger browser update check
+    files.set('/sw.js', originalSwBuffer)
+    await page1.evaluate(async () => {
+      const reg = await navigator.serviceWorker.getRegistration()
+      await reg?.update()
+    })
+
+    // Waiting worker banner appears WITHOUT reloading or discarding the open unsaved draft!
+    await expect(page1.locator('.updates')).toContainText(
+      'Update available. Save your work, close all tabs and app windows for User Glossary, then reopen and sign in.',
+    )
+    await expect(dlg.getByLabel(/^Source/)).toHaveValue('Unsaved Source Draft')
+    await expect(dlg.getByLabel(/^Target/)).toHaveValue('Kaydedilmemiş Hedef')
+    await expect(notesField).toHaveValue('Must survive waiting SW update')
+
+    // Close all tabs and reopen -> new V2.2 Service Worker activates cleanly and retires old cache
+    await page1.close()
+    const page2 = await context.newPage()
+    await page2.goto(origin)
+    await expect(page2.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+    await expect(page2.locator('[data-mock-turnstile-id]').first()).toBeVisible()
+    await expect
+      .poll(() => page2.evaluate(() => caches.keys()), { timeout: 10000 })
+      .not.toContain('user-glossary-shell-' + v21SimVersion)
+    const cacheKeys = await page2.evaluate(() => caches.keys())
+    expect(cacheKeys.length).toBeGreaterThanOrEqual(1)
+    await page2.close()
+  } finally {
+    files.set('/sw.js', originalSwBuffer)
+    await context.close()
+  }
 })

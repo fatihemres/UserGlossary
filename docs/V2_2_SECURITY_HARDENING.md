@@ -15,15 +15,17 @@
 
 ### Cloudflare Turnstile Integration
 - **Implementation:** Zero-dependency Managed Mode integration (`src/TurnstileWidget.tsx`, `src/domain/security.ts`) configured solely via public build-time environment variable `VITE_TURNSTILE_SITE_KEY` (separate public site keys for staging and production; omitted in local dev without Cloudflare credentials).
-- **Secret isolation:** `vite.config.ts` rejects any `VITE_*SECRET*` or `VITE_*SERVICE_ROLE*` environment variable at build time and validates `VITE_TURNSTILE_SITE_KEY` syntax. Turnstile Secret Keys live **exclusively** in Supabase Auth (`Authentication → Bot and Abuse Protection`) and must never appear in source control, frontend bundles, `.env.local`, logs, or chat.
+- **Secret & placeholder isolation:** `vite.config.ts` rejects any `VITE_*SECRET*` or `VITE_*SERVICE_ROLE*` environment variable at build time and validates `VITE_TURNSTILE_SITE_KEY` syntax, rejecting placeholders including the exact `.env.example` placeholder (`0x4AAAAAAA_PUBLIC_SITE_KEY`). Turnstile Secret Keys live **exclusively** in Supabase Auth (`Authentication → Bot and Abuse Protection`) and must never appear in source control, frontend bundles, `.env.local`, logs, or chat.
+- **Bounded script loading & late-response isolation:** `loadTurnstileScript()` bounds Cloudflare's explicit-render script load with a 10-second timeout (`TURNSTILE_SCRIPT_LOAD_TIMEOUT_MS`), cancels in-flight loads cleanly via `AbortController` on unmount/offline/retry/resize, removes failed or canceled `<script>` tags with handlers detached, ignores any late responses from canceled attempts, and exposes an accessible **Retry verification** recovery button.
 - **Token lifecycle & privacy:**
-  - Tokens stay strictly in React memory (`useState`), never written to `localStorage`, `sessionStorage`, `IndexedDB`, cookies, URLs, or `Cache Storage`.
-  - Tokens are single-use: cleared immediately upon form submission, unmount, expiry (`expired-callback`), timeout (`timeout-callback`), or failure (`error-callback`).
+  - Tokens stay strictly in React memory (`useState` + live ref), never written to `localStorage`, `sessionStorage`, `IndexedDB`, cookies, URLs, or `Cache Storage`.
+  - Tokens are single-use: cleared immediately upon consumption, unmount, expiry (`expired-callback`), timeout (`timeout-callback`), or failure (`error-callback`).
   - Failed sign-in attempts automatically reset the widget so consumed tokens are never replayed.
-  - Responsive & theme-aware: syncs automatically with Light/Dark theme (`data-theme`), uses `compact` sizing below `380 px` and `flexible` sizing at `>= 380 px`, and provides an explicit **Retry verification** action on expiry/error/load failure.
+  - Responsive & theme-aware: syncs automatically with Light/Dark theme (`data-theme`), uses `ResizeObserver` on the actual `.turnstile-slot` container (plus `resize`/`orientationchange` listeners) to select `compact` (`150 × 140 px`) when container width is `< 300 px` and `flexible` (`>= 300 px × 65 px`) otherwise without clipping or losing form drafts, and provides an explicit **Retry verification** action on expiry/error/load timeout.
 - **Fresh authentication after mandatory password change (`PasswordChangeGate`):**
   - Because Supabase native CAPTCHA protection requires a fresh, unused Turnstile token on every `signInWithPassword` call, `PasswordChangeGate` mounts its own Turnstile widget (`action: 'password_change_reauth'`) when `VITE_TURNSTILE_SITE_KEY` is configured.
-  - Upon password update, the freshly obtained token is passed in `client.auth.signInWithPassword({ email, password, options: { captchaToken } })` so V2.0.1 automatic re-authentication succeeds seamlessly without forcing manual re-login. If automatic re-authentication fails (e.g., expired token or transient outage), local state clears cleanly and returns to Sign-In with a fresh Turnstile challenge.
+  - Submission runs in two explicit phases: Phase 1 calls `completePasswordChange` (`/functions/v1/admin-users`), which does **not** consume the Turnstile token — if Phase 1 fails while the token is still valid, the unused token and form inputs are preserved for immediate retry (resetting only if the token expired/failed while Phase 1 was in flight).
+  - After Phase 1 succeeds, Phase 2 reads the **live** token ref (never a stale pre-await closure) and clears it from memory before calling `onCompleted`. If the token expired while Phase 1 was in flight, Phase 2 passes `null` so an expired token is never sent to GoTrue and the app falls back cleanly to manual Sign-In (`Password updated. Sign in with your new password.`) with a fresh Turnstile widget. When the live token is valid, V2.0.1 automatic fresh sign-in succeeds seamlessly; if GoTrue rejects the consumed token, local state clears cleanly and falls back to manual Sign-In.
 
 ### Authentication Rate Limits Review (Supabase Free Tier)
 - **Built-in Supabase Auth protections:**
@@ -102,9 +104,11 @@ Implemented in `supabase/functions/admin-users/index.ts` and mirrored in `tests/
   - Rejects non-object JSON bodies, unknown actions, and unexpected top-level or grant fields (`ACTION_ALLOWED_KEYS`, `ALLOWED_GRANT_KEYS`).
   - Enforces strict boolean typing for `suspectedCompromise` and `acknowledgeTokenWindow` (eliminating truthy string coercion such as `"false"` bypassing B-5 reactivation checks).
   - Rejects ASCII control characters (`\u0000`–`\u001F`, `\u007F`) in `email`, `displayName`, and `reason`; enforces RFC 5321 `254`-char email cap, `120` code-point display name cap, `240` code-point reason cap, strict string/null grant field types, and duplicate scope-grant rejection.
-- **Standardized sanitized errors & correlation:**
+- **Standardized sanitized errors & accurate upstream status classification:**
   - Every error response returns `{ error, code, requestId }` with `X-Request-Id`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
-  - Upstream GoTrue and PostgreSQL errors pass through explicit allowlist mappers (`mapAuthCreateError`, `mapDbMutationError`) so raw SQL, constraint names, table/column identifiers, and provider internals never leak to clients.
+  - Upstream GoTrue and PostgreSQL/PostgREST errors pass through explicit allowlist mappers (`mapAuthCreateError`, `mapAuthUpdateError`, `mapDbMutationError`) so raw SQL, constraint names, table/column identifiers, and provider internals never leak to clients.
+  - Known client/domain errors map to exact 4xx codes (`400`, `401`, `403`, `404`, `409`, `413`, `415`), while unexpected upstream GoTrue/PostgREST failures (such as `5xx` outages, malformed upstream bodies, `targetQ` lookup failures, or unmapped database errors) map accurately to sanitized `502`/`503` responses (never falsely reported as `400`, `401`, `404`, or `409`).
+  - Directly verified against the exported `handleAdminUsersRequest` Edge Function handler in `tests/unit/v22-security.test.ts`.
 - **Sanitized operational logging:**
   - `logOperational()` emits compact JSON containing only `{ event, requestId, action, status, outcome, actorId, durationMs, errorCode? }`.
   - Passwords, temporary passwords, emails, display names, suspension reasons, JWTs, API keys, CAPTCHA tokens, and customer account/product/glossary text are **never** logged. Frontend source (`src/`) contains zero `console.*` statements.
@@ -141,26 +145,37 @@ Because Cloudflare account configuration and Supabase Auth CAPTCHA settings requ
    - Widget mode: **Managed**
    - Record the **Production Site Key** (public) and keep the **Production Secret Key** private.
 
-### B. Zero-Lockout Activation Sequence (Staging First, Then Production After Approval)
+### B. Staged Activation Procedure (Handling Mixed-Version Tabs & Service Worker Transitions)
 
-> **CRITICAL ORDERING:** Always deploy the Turnstile-enabled frontend **BEFORE** turning on Supabase Auth CAPTCHA enforcement, and disable Supabase Auth CAPTCHA enforcement **BEFORE** rolling back to a non-Turnstile frontend. Inverting this order would lock out sign-ins.
+> **MIXED-VERSION SERVICE WORKER BEHAVIOR (NO ZERO-LOCKOUT GUARANTEE):** User Glossary's Service Worker deliberately does **not** call `skipWaiting()` so unsaved terminology drafts in open tabs are never discarded by a forced reload. When `V2.2` is deployed while a user already has a `v2.1.0` tab or installed PWA window open, the `v2.1.0` shell remains active and displays the waiting update banner (`Update available. Save your work, close all tabs and app windows for User Glossary, then reopen and sign in.`) until **every** open tab and app window for User Glossary on that device is closed and reopened.
+>
+> - Already-signed-in `v2.1.0` tabs keep working and keep unsaved drafts intact until closed.
+> - **However, once Supabase Auth CAPTCHA protection is enabled, any stale un-restarted `v2.1.0` tab attempting a fresh sign-in (or re-authentication after password change or session expiry) will be rejected by Supabase Auth** because the `v2.1.0` shell does not include Turnstile. That user must save any work in open tabs, close **all** User Glossary tabs and PWA windows, and reopen so the waiting `V2.2` Service Worker activates.
+> - Therefore, this procedure minimizes disruption via staged rollout and explicit user-restart coordination rather than claiming zero lockout across stale tabs.
 
 1. **Pre-change encrypted backup** (mandatory before production activation): Run the existing verified backup automation (`prod_backup_daily_runner.sh --force`) and confirm `lastStatus: "SUCCESS"`.
 2. **Deploy updated `admin-users` Edge Function** to the target Supabase project (`--no-verify-jwt --use-api`), keeping existing `ALLOWED_ORIGINS` unchanged.
-3. **Build and deploy Firebase Hosting frontend** with the environment's `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, and `VITE_TURNSTILE_SITE_KEY`, using the narrow Turnstile CSP in `firebase.json`.
-4. **Verify widget rendering & CSP BEFORE enabling enforcement:** Load both `web.app` and `firebaseapp.com`, confirm zero CSP violations, confirm the Managed Mode Turnstile widget renders and verifies in both Light and Dark themes, and verify existing sign-in still succeeds.
-5. **Enable Supabase Auth Native CAPTCHA Protection:**
+3. **Build and deploy Firebase Hosting frontend (`V2.2`)** with the environment's `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, and `VITE_TURNSTILE_SITE_KEY`, using the narrow Turnstile CSP in `firebase.json`. Leave Supabase Auth CAPTCHA protection **OFF** during this step so mixed-version `v2.1.0` and `V2.2` tabs can both authenticate cleanly during the transition.
+4. **Verify fresh shell rendering & `v2.1.0 → V2.2` Service Worker transition BEFORE enabling enforcement:**
+   - Open a fresh window on both `web.app` and `firebaseapp.com`; confirm zero CSP violations, confirm the Managed Mode Turnstile widget renders and verifies in both Light and Dark themes (and resizes cleanly across narrow/wide viewports), and confirm sign-in succeeds.
+   - Verify on an already-open `v2.1.0` tab with an unsaved draft that the waiting `V2.2` update banner appears **without** discarding the unsaved draft, and that closing all tabs/PWA windows and reopening activates the `V2.2` shell and retires the old cache.
+5. **Coordinate tab restart window before enabling CAPTCHA enforcement:** Notify active team members (or use a brief scheduled window) to save any open drafts, close all User Glossary tabs and installed PWA windows, and reopen onto `V2.2`. Confirm no active user is blocked mid-draft before enforcing CAPTCHA.
+6. **Enable Supabase Auth Native CAPTCHA Protection:**
    - Open Supabase Dashboard for the target project (`dnjaupodwqbkurrgexrd` for staging; `cajulfczyzqatcjeulfo` for production).
    - Navigate to **Authentication → Bot and Abuse Protection** (or **Attack Protection**).
    - Enable **CAPTCHA protection**, select **Cloudflare Turnstile**, paste the matching environment's **Secret Key**, and save.
    - Confirm **Authentication → Providers / Sign In** still has `disable_signup = true` and anonymous sign-ins disabled, and confirm **Rate Limits** remain enabled.
-6. **Qualify live enforcement:**
+7. **Qualify live enforcement:**
    - Verify direct `/auth/v1/token` sign-in WITHOUT a `captcha_token` is rejected by Supabase Auth.
    - Verify normal browser sign-in with Turnstile succeeds on both `web.app` and `firebaseapp.com`.
-   - Verify expired/failed challenge recovery, first-login mandatory password change automatic fresh sign-in (and manual sign-in fallback), and `415`/`413`/`400` sanitized responses on `admin-users`.
+   - Verify expired/failed challenge recovery, bounded script-load timeout retry, first-login mandatory password change automatic fresh sign-in (and manual sign-in fallback), and `415`/`413`/`400`/`502` sanitized responses on `admin-users`.
    - Verify `Cache Storage`, `localStorage`, `sessionStorage`, and `IndexedDB` contain zero CAPTCHA tokens or private glossary data.
+   - If any user reports a sign-in rejection from a stale `v2.1.0` tab after enforcement, instruct them to save any open work, close **all** User Glossary browser tabs and installed PWA windows, and reopen (never wipe storage mid-draft).
 
-### C. Zero-Lockout Rollback Procedure
-1. **Step 1 (Immediate):** In Supabase Dashboard (**Authentication → Bot and Abuse Protection**), disable **CAPTCHA protection** and save. Existing users can immediately sign in without Turnstile tokens.
-2. **Step 2:** If rolling back frontend or Edge Function, select the previous verified `v2.1.0` deployment in Firebase Hosting release history and redeploy `admin-users` from tag `v2.1.0` (`--no-verify-jwt --use-api`).
-3. **Step 3:** Keep migrations `001`–`015`, existing users, terminology, and backup automation untouched. Re-verify both hosting domains, PWA cache retirement, and `401`/CORS on `admin-users`.
+### C. Staged Rollback Procedure (Preserving Drafts Across Mixed-Version Tabs)
+1. **Step 1 (Immediate — ALWAYS FIRST):** In Supabase Dashboard (**Authentication → Bot and Abuse Protection**), disable **CAPTCHA protection** and save. Any `v2.1.0` client (or fresh window after Step 2) can immediately sign in without Turnstile tokens.
+2. **Step 2:** Roll back Firebase Hosting to the previous verified `v2.1.0` deployment in release history (and redeploy `admin-users` from tag `v2.1.0` with `--no-verify-jwt --use-api` only if Edge Function rollback is required).
+3. **Step 3 (Mixed-version tabs & draft safety):**
+   - Existing open `V2.2` tabs remain controlled by the `V2.2` Service Worker while the rolled-back `v2.1.0` Service Worker waits (`Update available. Save your work, close all tabs and app windows for User Glossary, then reopen and sign in.`). Unsaved drafts in open tabs are preserved.
+   - **Important for Cloudflare Turnstile outages:** Because the `V2.2` Sign-In UI requires a client-side Turnstile token before enabling Sign In, a still-open un-restarted `V2.2` tab cannot complete Sign In if `challenges.cloudflare.com` is unreachable. Instruct affected users to save any open drafts in other tabs first, close **all** User Glossary tabs and installed PWA windows, and reopen so the rolled-back `v2.1.0` Service Worker activates cleanly without Turnstile.
+4. **Step 4:** Keep migrations `001`–`015`, existing users, terminology, and backup automation untouched. Re-verify both hosting domains, PWA cache retirement after closing all tabs, and `401`/CORS on `admin-users`.

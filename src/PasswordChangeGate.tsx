@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useCallback, useRef, useState, type FormEvent } from 'react'
 import { KeyRound } from 'lucide-react'
 import { completePasswordChange, explain } from './api'
 import { UI_LABELS } from './domain/labels'
@@ -23,9 +23,15 @@ export function PasswordChangeGate({
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [captchaToken, setCaptchaToken] = useState<string | null>(null)
+  const captchaTokenRef = useRef<string | null>(null)
   const [turnstileReset, setTurnstileReset] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
+  const handleTokenChange = useCallback((token: string | null) => {
+    captchaTokenRef.current = token
+    setCaptchaToken(token)
+  }, [])
 
   const strengthError = password ? validatePasswordStrength(password) : null
   const mismatch = confirm.length > 0 && password !== confirm
@@ -43,16 +49,31 @@ export function PasswordChangeGate({
     setBusy(true)
     setError('')
     const nextPassword = password
-    const tokenForReauth = captchaToken
+
+    // Phase 1: Update password via /functions/v1/admin-users (does NOT consume Turnstile token).
     try {
       await completePasswordChange(nextPassword)
-      setPassword('')
-      setConfirm('')
-      setCaptchaToken(null)
-      await onCompleted(nextPassword, tokenForReauth)
     } catch (err) {
       setError(explain(err))
-      if (captchaRequired && !captchaToken) setTurnstileReset((n) => n + 1)
+      // Preserve an unused, still-valid token so the user can retry immediately;
+      // only reset Turnstile if the token expired or failed while Phase 1 was in flight.
+      if (captchaRequired && !captchaTokenRef.current) {
+        setTurnstileReset((n) => n + 1)
+      }
+      setBusy(false)
+      return
+    }
+
+    // Phase 2: Password is updated on the server. Read the LIVE token ref (never a stale
+    // pre-await closure) so a token that expired during Phase 1 is never sent to GoTrue.
+    const liveToken = captchaRequired ? captchaTokenRef.current : null
+    // Single-use token is now handed off for consumption; clear from memory immediately.
+    captchaTokenRef.current = null
+    setCaptchaToken(null)
+    setPassword('')
+    setConfirm('')
+    try {
+      await onCompleted(nextPassword, liveToken)
     } finally {
       setBusy(false)
     }
@@ -105,7 +126,7 @@ export function PasswordChangeGate({
               online={online}
               disabled={busy}
               resetNonce={turnstileReset}
-              onTokenChange={setCaptchaToken}
+              onTokenChange={handleTokenChange}
             />
           )}
           {error && <p role="alert">{error}</p>}

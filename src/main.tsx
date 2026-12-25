@@ -101,7 +101,13 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [online, setOnline] = useState(navigator.onLine)
   const [captchaToken, setCaptchaToken] = useState<string | null>(null)
+  const captchaTokenRef = useRef<string | null>(null)
   const [turnstileReset, setTurnstileReset] = useState(0)
+
+  const handleLoginTokenChange = useCallback((token: string | null) => {
+    captchaTokenRef.current = token
+    setCaptchaToken(token)
+  }, [])
 
   useEffect(() => {
     const syncRoute = () => {
@@ -213,6 +219,7 @@ function App() {
       await client!.auth.signOut({ scope: 'local' }).catch(() => {})
       lastLoadedToken.current = null
       skipProfileLoadUser.current = null
+      captchaTokenRef.current = null
       setCaptchaToken(null)
       setTurnstileReset((n) => n + 1)
       setUser(null)
@@ -270,13 +277,14 @@ function App() {
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!navigator.onLine || busy) return
-    if (turnstileSiteKey && !captchaToken) {
+    const tokenForSubmit = captchaTokenRef.current
+    if (turnstileSiteKey && !tokenForSubmit) {
       setError('Complete the security verification before signing in.')
       return
     }
     const form = new FormData(event.currentTarget)
-    const tokenForSubmit = captchaToken
     // Turnstile tokens are single-use; clear from memory immediately on submission.
+    captchaTokenRef.current = null
     setCaptchaToken(null)
     setBusy(true)
     setError('')
@@ -332,7 +340,7 @@ function App() {
                   online={online}
                   disabled={busy}
                   resetNonce={turnstileReset}
-                  onTokenChange={setCaptchaToken}
+                  onTokenChange={handleLoginTokenChange}
                 />
               )}
               {notice && (

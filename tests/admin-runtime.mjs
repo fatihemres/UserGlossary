@@ -199,26 +199,47 @@ function sanitizeGrants(raw) {
   return out
 }
 
-function mapDbMutationError(rawMessage, fallbackStatus, fallbackCode, fallbackError) {
-  const msg = typeof rawMessage === 'string' ? rawMessage : ''
+function mapDbMutationError(err, fallbackCode, fallbackError) {
+  const msg = typeof err?.message === 'string' ? err.message : ''
+  const pgCode = typeof err?.code === 'string' ? err.code : ''
   if (msg.includes('Last active administrator cannot be removed or suspended')) {
     return {
       status: 409,
       code: 'last_admin_protected',
       error: 'Last active administrator cannot be removed or suspended.',
+      outcome: 'invalid',
+    }
+  }
+  if (msg.includes('Administrators cannot suspend their own active account')) {
+    return {
+      status: 409,
+      code: 'self_suspend_forbidden',
+      error: 'Administrators cannot suspend their own active account.',
+      outcome: 'invalid',
     }
   }
   if (msg.includes('User not found') || msg.includes('Member not found')) {
-    return { status: 404, code: 'not_found', error: 'User not found.' }
+    return { status: 404, code: 'not_found', error: 'User not found.', outcome: 'invalid' }
   }
-  if (msg.includes('Invalid scope') || msg.includes('Account not found') || msg.includes('Product not found')) {
+  if (
+    pgCode === '23503' ||
+    msg.includes('Invalid scope') ||
+    msg.includes('Invalid grants') ||
+    msg.includes('Too many scope grants') ||
+    msg.includes('Account not found') ||
+    msg.includes('Product not found')
+  ) {
     return {
       status: 400,
       code: 'invalid_scope',
       error: 'One or more assigned accounts or products are invalid.',
+      outcome: 'invalid',
     }
   }
-  return { status: fallbackStatus, code: fallbackCode, error: fallbackError }
+  if (msg.includes('Invalid role')) {
+    return { status: 400, code: 'validation_error', error: 'Select a valid role.', outcome: 'invalid' }
+  }
+  return { status: 502, code: fallbackCode, error: fallbackError, outcome: 'error' }
 }
 
 function errRes(status, code, error, requestId, extra) {
@@ -492,12 +513,15 @@ export async function handleLocalAdminUsers({
       } catch (err) {
         await adminQuery('delete from auth.users where id = $1', [userId]).catch(() => {})
         const mapped = mapDbMutationError(
-          err?.message,
-          400,
+          err,
           'provision_failed',
           'Could not provision user.',
         )
-        return finish(errRes(mapped.status, mapped.code, mapped.error, requestId), 'error', mapped.code)
+        return finish(
+          errRes(mapped.status, mapped.code, mapped.error, requestId),
+          mapped.outcome,
+          mapped.code,
+        )
       }
       const created = {
         id: userId,
@@ -573,8 +597,12 @@ export async function handleLocalAdminUsers({
         if (au) au.displayName = displayName
         return finish({ status: 200, headers: { 'X-Request-Id': requestId }, body: { ok: true } }, 'ok')
       } catch (err) {
-        const mapped = mapDbMutationError(err?.message, 400, 'update_failed', 'Could not update user.')
-        return finish(errRes(mapped.status, mapped.code, mapped.error, requestId), 'invalid', mapped.code)
+        const mapped = mapDbMutationError(err, 'update_failed', 'Could not update user.')
+        return finish(
+          errRes(mapped.status, mapped.code, mapped.error, requestId),
+          mapped.outcome,
+          mapped.code,
+        )
       }
     }
 
@@ -626,13 +654,12 @@ export async function handleLocalAdminUsers({
         onRevokeUserSessions?.(userId)
         return finish({ status: 200, headers: { 'X-Request-Id': requestId }, body: { ok: true } }, 'ok')
       } catch (err) {
-        const mapped = mapDbMutationError(
-          err?.message,
-          409,
-          'suspend_failed',
-          'Could not suspend user.',
+        const mapped = mapDbMutationError(err, 'suspend_failed', 'Could not suspend user.')
+        return finish(
+          errRes(mapped.status, mapped.code, mapped.error, requestId),
+          mapped.outcome,
+          mapped.code,
         )
-        return finish(errRes(mapped.status, mapped.code, mapped.error, requestId), 'invalid', mapped.code)
       }
     }
 
@@ -690,13 +717,12 @@ export async function handleLocalAdminUsers({
         ])
         return finish({ status: 200, headers: { 'X-Request-Id': requestId }, body: { ok: true } }, 'ok')
       } catch (err) {
-        const mapped = mapDbMutationError(
-          err?.message,
-          400,
-          'reactivate_failed',
-          'Could not reactivate user.',
+        const mapped = mapDbMutationError(err, 'reactivate_failed', 'Could not reactivate user.')
+        return finish(
+          errRes(mapped.status, mapped.code, mapped.error, requestId),
+          mapped.outcome,
+          mapped.code,
         )
-        return finish(errRes(mapped.status, mapped.code, mapped.error, requestId), 'error', mapped.code)
       }
     }
 
@@ -724,12 +750,15 @@ export async function handleLocalAdminUsers({
         return finish({ status: 200, headers: { 'X-Request-Id': requestId }, body: { ok: true } }, 'ok')
       } catch (err) {
         const mapped = mapDbMutationError(
-          err?.message,
-          500,
+          err,
           'reset_finalize_failed',
           'Password updated, but reset flag failed.',
         )
-        return finish(errRes(mapped.status, mapped.code, mapped.error, requestId), 'error', mapped.code)
+        return finish(
+          errRes(mapped.status, mapped.code, mapped.error, requestId),
+          mapped.outcome,
+          mapped.code,
+        )
       }
     }
 

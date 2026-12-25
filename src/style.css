@@ -1084,7 +1084,11 @@ header + main.welcome {
   min-height: 65px;
   display: flex;
   align-items: center;
-  overflow: hidden;
+  justify-content: flex-start;
+}
+.turnstile-slot[data-turnstile-size='compact'] {
+  min-height: 140px;
+  justify-content: center;
 }
 .turnstile-slot iframe {
   max-width: 100%;

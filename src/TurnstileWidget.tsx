@@ -1,8 +1,13 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { RotateCcw, ShieldCheck } from 'lucide-react'
-import { TURNSTILE_SCRIPT_SRC } from './domain/security'
+import {
+  resolveTurnstileWidgetSize,
+  TURNSTILE_SCRIPT_LOAD_TIMEOUT_MS,
+  TURNSTILE_SCRIPT_SRC,
+} from './domain/security'
 
 type TurnstileTheme = 'light' | 'dark'
+export type TurnstileWidgetSize = 'compact' | 'flexible'
 export type TurnstileStatus = 'loading' | 'ready' | 'verified' | 'expired' | 'error' | 'offline'
 
 type TurnstileRenderOptions = {
@@ -30,52 +35,137 @@ declare global {
   }
 }
 
-let scriptLoadPromise: Promise<TurnstileApi> | null = null
+export class TurnstileScriptLoadError extends Error {
+  code: 'aborted' | 'timeout' | 'load_failed'
 
-function loadTurnstileScript(): Promise<TurnstileApi> {
-  if (typeof window === 'undefined') {
-    return Promise.reject(new Error('Browser environment required.'))
+  constructor(code: 'aborted' | 'timeout' | 'load_failed', message: string) {
+    super(message)
+    this.name = 'TurnstileScriptLoadError'
+    this.code = code
+  }
+}
+
+let scriptAttemptCounter = 0
+
+/**
+ * Loads the Cloudflare Turnstile explicit-render script with a bounded timeout,
+ * AbortSignal cancellation, clean DOM/handler teardown, and strict generation
+ * isolation so late responses from canceled attempts can never settle or render.
+ */
+export function loadTurnstileScript(options: {
+  signal: AbortSignal
+  timeoutMs?: number
+}): Promise<TurnstileApi> {
+  const { signal, timeoutMs = TURNSTILE_SCRIPT_LOAD_TIMEOUT_MS } = options
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.reject(
+      new TurnstileScriptLoadError('load_failed', 'Browser environment required.'),
+    )
+  }
+  if (signal.aborted) {
+    return Promise.reject(
+      new TurnstileScriptLoadError('aborted', 'Turnstile script load was canceled.'),
+    )
   }
   if (window.turnstile && typeof window.turnstile.render === 'function') {
     return Promise.resolve(window.turnstile)
   }
-  if (scriptLoadPromise) return scriptLoadPromise
 
-  scriptLoadPromise = new Promise<TurnstileApi>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>('script[data-ug-turnstile="1"]')
-    if (existing) existing.remove()
+  const attemptId = ++scriptAttemptCounter
 
+  return new Promise<TurnstileApi>((resolve, reject) => {
     const script = document.createElement('script')
     script.src = TURNSTILE_SCRIPT_SRC
     script.async = true
     script.defer = true
     script.referrerPolicy = 'no-referrer'
     script.dataset.ugTurnstile = '1'
-    script.onload = () => {
-      if (window.turnstile && typeof window.turnstile.render === 'function') {
-        resolve(window.turnstile)
-      } else {
-        scriptLoadPromise = null
+    script.dataset.ugTurnstileAttempt = String(attemptId)
+
+    let settled = false
+    let timerId: number | null = null
+
+    const cleanup = (removeElement: boolean) => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId)
+        timerId = null
+      }
+      signal.removeEventListener('abort', onAbort)
+      script.onload = null
+      script.onerror = null
+      if (removeElement && script.parentNode) {
         script.remove()
-        reject(new Error('Turnstile API unavailable after script load.'))
       }
     }
-    script.onerror = () => {
-      scriptLoadPromise = null
-      script.remove()
-      reject(new Error('Failed to load Cloudflare Turnstile script.'))
+
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup(true)
+      reject(new TurnstileScriptLoadError('aborted', 'Turnstile script load was canceled.'))
     }
+
+    signal.addEventListener('abort', onAbort, { once: true })
+
+    timerId = window.setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanup(true)
+      reject(
+        new TurnstileScriptLoadError(
+          'timeout',
+          'Security verification timed out while loading. Check your connection and retry.',
+        ),
+      )
+    }, timeoutMs)
+
+    script.onload = () => {
+      if (settled || signal.aborted) {
+        cleanup(true)
+        return
+      }
+      settled = true
+      if (window.turnstile && typeof window.turnstile.render === 'function') {
+        cleanup(false)
+        resolve(window.turnstile)
+      } else {
+        cleanup(true)
+        reject(
+          new TurnstileScriptLoadError(
+            'load_failed',
+            'Turnstile API unavailable after script load.',
+          ),
+        )
+      }
+    }
+
+    script.onerror = () => {
+      if (settled || signal.aborted) {
+        cleanup(true)
+        return
+      }
+      settled = true
+      cleanup(true)
+      reject(
+        new TurnstileScriptLoadError(
+          'load_failed',
+          'Failed to load Cloudflare Turnstile script.',
+        ),
+      )
+    }
+
     document.head.appendChild(script)
   })
-  return scriptLoadPromise
 }
 
 function activeDocumentTheme(): TurnstileTheme {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
 }
 
-function activeWidgetSize(): 'compact' | 'flexible' {
-  return typeof window !== 'undefined' && window.innerWidth < 380 ? 'compact' : 'flexible'
+function measureSlotSize(el: HTMLElement | null): TurnstileWidgetSize {
+  const rectWidth = el?.getBoundingClientRect().width ?? 0
+  const fallbackWidth = el?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 0)
+  return resolveTurnstileWidgetSize(rectWidth > 0 ? rectWidth : fallbackWidth)
 }
 
 type Props = {
@@ -84,6 +174,7 @@ type Props = {
   online: boolean
   disabled?: boolean
   resetNonce: number
+  scriptLoadTimeoutMs?: number
   onTokenChange: (token: string | null) => void
   onStatusChange?: (status: TurnstileStatus) => void
 }
@@ -92,7 +183,10 @@ type Props = {
  * Managed-mode Cloudflare Turnstile widget for authentication boundaries.
  * - Keeps tokens strictly in memory (never written to storage, caches, or logs).
  * - Syncs Light/Dark theme dynamically with the app theme.
- * - Handles expired tokens, failed/timed-out challenges, offline state, and explicit retry.
+ * - Uses ResizeObserver on the actual widget container to switch between compact (<300px)
+ *   and flexible (>=300px) modes without clipping or losing parent form drafts.
+ * - Bounds script loading with timeout, AbortController cancellation, accessible retry,
+ *   and strict late-response isolation.
  */
 export function TurnstileWidget({
   siteKey,
@@ -100,6 +194,7 @@ export function TurnstileWidget({
   online,
   disabled = false,
   resetNonce,
+  scriptLoadTimeoutMs = TURNSTILE_SCRIPT_LOAD_TIMEOUT_MS,
   onTokenChange,
   onStatusChange,
 }: Props) {
@@ -108,6 +203,7 @@ export function TurnstileWidget({
   const onTokenChangeRef = useRef(onTokenChange)
   const onStatusChangeRef = useRef(onStatusChange)
   const [theme, setTheme] = useState<TurnstileTheme>(() => activeDocumentTheme())
+  const [widgetSize, setWidgetSize] = useState<TurnstileWidgetSize | null>(null)
   const [status, setStatus] = useState<TurnstileStatus>(() => (online ? 'loading' : 'offline'))
   const [message, setMessage] = useState('')
   const [reloadNonce, setReloadNonce] = useState(0)
@@ -125,6 +221,46 @@ export function TurnstileWidget({
       attributeFilter: ['data-theme'],
     })
     return () => observer.disconnect()
+  }, [])
+
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+
+    const syncSize = (widthOverride?: number) => {
+      const next =
+        typeof widthOverride === 'number' && widthOverride > 0
+          ? resolveTurnstileWidgetSize(widthOverride)
+          : measureSlotSize(el)
+      setWidgetSize((prev) => (prev === next ? prev : next))
+    }
+
+    syncSize()
+
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver === 'function') {
+      ro = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1]
+        if (!entry) return
+        const inlineBox = Array.isArray(entry.contentBoxSize)
+          ? entry.contentBoxSize[0]?.inlineSize
+          : (entry.contentBoxSize as unknown as { inlineSize?: number } | undefined)?.inlineSize
+        const width =
+          typeof inlineBox === 'number' && inlineBox > 0 ? inlineBox : entry.contentRect.width
+        syncSize(width)
+      })
+      ro.observe(el)
+    }
+
+    const onViewportChange = () => syncSize()
+    window.addEventListener('resize', onViewportChange)
+    window.addEventListener('orientationchange', onViewportChange)
+
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', onViewportChange)
+      window.removeEventListener('orientationchange', onViewportChange)
+    }
   }, [])
 
   useEffect(() => {
@@ -146,15 +282,20 @@ export function TurnstileWidget({
       }
       return
     }
+    if (!widgetSize) return
 
+    const controller = new AbortController()
     let cancelled = false
     onTokenChangeRef.current(null)
     setStatus('loading')
     setMessage('')
 
-    void loadTurnstileScript()
+    void loadTurnstileScript({
+      signal: controller.signal,
+      timeoutMs: scriptLoadTimeoutMs,
+    })
       .then((api) => {
-        if (cancelled || !containerRef.current) return
+        if (cancelled || controller.signal.aborted || !containerRef.current) return
         if (widgetIdRef.current) {
           try {
             api.remove(widgetIdRef.current)
@@ -168,7 +309,7 @@ export function TurnstileWidget({
           sitekey: siteKey,
           action,
           theme,
-          size: activeWidgetSize(),
+          size: widgetSize,
           appearance: 'always',
           'refresh-expired': 'manual',
           callback: (token: string) => {
@@ -208,17 +349,22 @@ export function TurnstileWidget({
         widgetIdRef.current = id
         setStatus((prev) => (prev === 'loading' ? 'ready' : prev))
       })
-      .catch(() => {
-        if (cancelled) return
+      .catch((err) => {
+        if (cancelled || controller.signal.aborted) return
         onTokenChangeRef.current(null)
         setStatus('error')
+        const timedOut =
+          err instanceof TurnstileScriptLoadError && err.code === 'timeout'
         setMessage(
-          'Security verification could not load. Check your network connection and retry.',
+          timedOut
+            ? 'Security verification timed out while loading. Check your connection and retry.'
+            : 'Security verification could not load. Check your network connection and retry.',
         )
       })
 
     return () => {
       cancelled = true
+      controller.abort()
       onTokenChangeRef.current(null)
       const activeId = widgetIdRef.current
       widgetIdRef.current = null
@@ -230,7 +376,7 @@ export function TurnstileWidget({
         }
       }
     }
-  }, [siteKey, action, theme, online, reloadNonce])
+  }, [siteKey, action, theme, widgetSize, online, reloadNonce, scriptLoadTimeoutMs])
 
   const lastResetRef = useRef(resetNonce)
   useEffect(() => {
@@ -274,6 +420,7 @@ export function TurnstileWidget({
       className="turnstile-block"
       aria-labelledby={headingId}
       data-turnstile-status={status}
+      data-turnstile-size={widgetSize ?? 'flexible'}
     >
       <div className="turnstile-head">
         <span id={headingId} className="turnstile-label">
@@ -289,6 +436,7 @@ export function TurnstileWidget({
       <div
         ref={containerRef}
         className="turnstile-slot"
+        data-turnstile-size={widgetSize ?? 'flexible'}
         aria-busy={status === 'loading'}
       />
       {status === 'loading' && (

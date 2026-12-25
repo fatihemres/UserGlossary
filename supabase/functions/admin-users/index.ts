@@ -15,10 +15,14 @@
  * - Emits strictly sanitized operational logs (never logs passwords, emails, tokens, reasons, or company data).
  */
 
-declare const Deno: {
-  env: { get(key: string): string | undefined }
-  serve(handler: (req: Request) => Response | Promise<Response>): void
-}
+declare const Deno:
+  | {
+      env: { get(key: string): string | undefined }
+      serve(handler: (req: Request) => Response | Promise<Response>): void
+    }
+  | undefined
+
+export type AdminEnv = { get(key: string): string | undefined }
 
 type Role = 'admin' | 'project_manager' | 'translator'
 type GrantInput = {
@@ -133,8 +137,12 @@ function sanitizePermissionMap(
   return out
 }
 
-function corsHeaders(origin: string | null, requestId: string): Record<string, string> {
-  const allowed = (Deno.env.get('ALLOWED_ORIGINS') ?? '')
+function corsHeaders(
+  origin: string | null,
+  requestId: string,
+  env?: AdminEnv,
+): Record<string, string> {
+  const allowed = (env?.get('ALLOWED_ORIGINS') ?? '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
@@ -153,8 +161,17 @@ function corsHeaders(origin: string | null, requestId: string): Record<string, s
   return headers
 }
 
-function json(status: number, body: unknown, origin: string | null, requestId: string) {
-  return new Response(JSON.stringify(body), { status, headers: corsHeaders(origin, requestId) })
+function json(
+  status: number,
+  body: unknown,
+  origin: string | null,
+  requestId: string,
+  env?: AdminEnv,
+) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: corsHeaders(origin, requestId, env),
+  })
 }
 
 function errorJson(
@@ -164,8 +181,9 @@ function errorJson(
   origin: string | null,
   requestId: string,
   extra?: Record<string, unknown>,
+  env?: AdminEnv,
 ) {
-  return json(status, { error, code, requestId, ...(extra ?? {}) }, origin, requestId)
+  return json(status, { error, code, requestId, ...(extra ?? {}) }, origin, requestId, env)
 }
 
 function logOperational(entry: {
@@ -377,12 +395,28 @@ function parsePlainJsonObject(
   return { ok: true, body: parsed }
 }
 
-function mapAuthCreateError(payload: { msg?: unknown; message?: unknown; error_code?: unknown }): {
-  status: number
-  code: string
-  error: string
-} {
-  const combined = `${String(payload.error_code ?? '')} ${String(payload.msg ?? '')} ${String(payload.message ?? '')}`.toLowerCase()
+function mapAuthCreateError(
+  upstreamStatus: number,
+  payload: { msg?: unknown; message?: unknown; error_code?: unknown },
+): { status: number; code: string; error: string; outcome: 'invalid' | 'error' } {
+  if (upstreamStatus >= 500) {
+    return {
+      status: 502,
+      code: 'upstream_auth_error',
+      error: 'Authentication service is temporarily unavailable.',
+      outcome: 'error',
+    }
+  }
+  if (upstreamStatus === 429) {
+    return {
+      status: 503,
+      code: 'upstream_rate_limited',
+      error: 'Authentication service is temporarily busy. Try again shortly.',
+      outcome: 'error',
+    }
+  }
+  const combined =
+    `${String(payload.error_code ?? '')} ${String(payload.msg ?? '')} ${String(payload.message ?? '')}`.toLowerCase()
   if (
     combined.includes('already been registered') ||
     combined.includes('already exists') ||
@@ -392,34 +426,106 @@ function mapAuthCreateError(payload: { msg?: unknown; message?: unknown; error_c
       status: 409,
       code: 'email_exists',
       error: 'A user with this email already exists.',
+      outcome: 'invalid',
     }
   }
-  if (combined.includes('password')) {
+  if (upstreamStatus >= 400 && upstreamStatus < 500) {
+    if (combined.includes('password')) {
+      return {
+        status: 400,
+        code: 'invalid_password',
+        error: 'Password does not meet authentication requirements.',
+        outcome: 'invalid',
+      }
+    }
+    return {
+      status: 400,
+      code: 'auth_create_failed',
+      error: 'Could not create auth user.',
+      outcome: 'invalid',
+    }
+  }
+  return {
+    status: 502,
+    code: 'upstream_auth_error',
+    error: 'Authentication service is temporarily unavailable.',
+    outcome: 'error',
+  }
+}
+
+function mapAuthUpdateError(
+  upstreamStatus: number,
+  payload: { msg?: unknown; message?: unknown; error_code?: unknown },
+  fallbackCode: string,
+  fallbackError: string,
+): { status: number; code: string; error: string; outcome: 'invalid' | 'error' } {
+  if (upstreamStatus === 404) {
+    return {
+      status: 404,
+      code: 'not_found',
+      error: 'User not found.',
+      outcome: 'invalid',
+    }
+  }
+  if (upstreamStatus >= 500) {
+    return {
+      status: 502,
+      code: fallbackCode,
+      error: fallbackError,
+      outcome: 'error',
+    }
+  }
+  if (upstreamStatus === 429) {
+    return {
+      status: 503,
+      code: 'upstream_rate_limited',
+      error: 'Authentication service is temporarily busy. Try again shortly.',
+      outcome: 'error',
+    }
+  }
+  const combined =
+    `${String(payload.error_code ?? '')} ${String(payload.msg ?? '')} ${String(payload.message ?? '')}`.toLowerCase()
+  if (upstreamStatus >= 400 && upstreamStatus < 500 && combined.includes('password')) {
     return {
       status: 400,
       code: 'invalid_password',
       error: 'Password does not meet authentication requirements.',
+      outcome: 'invalid',
     }
   }
   return {
-    status: 400,
-    code: 'auth_create_failed',
-    error: 'Could not create auth user.',
+    status: 502,
+    code: fallbackCode,
+    error: fallbackError,
+    outcome: 'error',
   }
 }
 
 function mapDbMutationError(
-  rawMessage: unknown,
-  fallbackStatus: number,
+  upstreamStatus: number,
+  payload: { message?: unknown; code?: unknown } | null,
   fallbackCode: string,
   fallbackError: string,
-): { status: number; code: string; error: string } {
-  const msg = typeof rawMessage === 'string' ? rawMessage : ''
+): { status: number; code: string; error: string; outcome: 'invalid' | 'error' } {
+  if (upstreamStatus >= 500) {
+    return { status: 502, code: fallbackCode, error: fallbackError, outcome: 'error' }
+  }
+  const msg = typeof payload?.message === 'string' ? payload.message : ''
+  const pgCode = typeof payload?.code === 'string' ? payload.code : ''
   if (msg.includes('Last active administrator cannot be removed or suspended')) {
     return {
       status: 409,
       code: 'last_admin_protected',
       error: 'Last active administrator cannot be removed or suspended.',
+      outcome: 'invalid',
+    }
+  }
+  if (msg.includes('Administrators cannot suspend their own active account')) {
+    return {
+      status: 409,
+      code: 'self_suspend_forbidden',
+      error: 'Administrators cannot suspend their own active account.',
+      outcome: 'invalid',
     }
   }
   if (msg.includes('User not found') || msg.includes('Member not found')) {
@@ -427,24 +533,54 @@ function mapDbMutationError(
       status: 404,
       code: 'not_found',
       error: 'User not found.',
+      outcome: 'invalid',
     }
   }
-  if (msg.includes('Invalid scope') || msg.includes('Account not found') || msg.includes('Product not found')) {
+  if (
+    pgCode === '23503' ||
+    msg.includes('Invalid scope') ||
+    msg.includes('Invalid grants') ||
+    msg.includes('Too many scope grants') ||
+    msg.includes('Account not found') ||
+    msg.includes('Product not found')
+  ) {
     return {
       status: 400,
       code: 'invalid_scope',
       error: 'One or more assigned accounts or products are invalid.',
+      outcome: 'invalid',
     }
   }
-  return { status: fallbackStatus, code: fallbackCode, error: fallbackError }
+  if (msg.includes('Invalid role')) {
+    return {
+      status: 400,
+      code: 'validation_error',
+      error: 'Select a valid role.',
+      outcome: 'invalid',
+    }
+  }
+  // Any other upstream PostgREST/PostgreSQL failure is an unexpected server/upstream failure (5xx).
+  return { status: 502, code: fallbackCode, error: fallbackError, outcome: 'error' }
 }
 
-Deno.serve(async (req: Request) => {
+export async function handleAdminUsersRequest(
+  req: Request,
+  env: AdminEnv | undefined = typeof Deno !== 'undefined' ? Deno.env : undefined,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
   const startedAt = Date.now()
   const requestId = crypto.randomUUID()
   const origin = req.headers.get('origin')
   let actionLabel = 'unknown'
   let actorId: string | null = null
+
+  const okJson = (body: unknown) => json(200, body, origin, requestId, env)
+  const errResp = (
+    status: number,
+    code: string,
+    error: string,
+    extra?: Record<string, unknown>,
+  ) => errorJson(status, code, error, origin, requestId, extra, env)
 
   const respond = (
     status: number,
@@ -466,29 +602,23 @@ Deno.serve(async (req: Request) => {
 
   try {
     if (req.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders(origin, requestId) })
+      return new Response(null, { status: 204, headers: corsHeaders(origin, requestId, env) })
     }
     if (req.method !== 'POST') {
       return respond(
         405,
-        errorJson(405, 'method_not_allowed', 'Method not allowed.', origin, requestId),
+        errResp(405, 'method_not_allowed', 'Method not allowed.'),
         'invalid',
         'method_not_allowed',
       )
     }
 
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')?.replace(/\/+$/, '')
-    const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+    const supabaseUrl = env?.get('SUPABASE_URL')?.replace(/\/+$/, '')
+    const serviceKey = env?.get('SUPABASE_SERVICE_ROLE_KEY')
     if (!supabaseUrl || !serviceKey) {
       return respond(
         500,
-        errorJson(
-          500,
-          'server_misconfigured',
-          'Server administration environment is not configured.',
-          origin,
-          requestId,
-        ),
+        errResp(500, 'server_misconfigured', 'Server administration environment is not configured.'),
         'error',
         'server_misconfigured',
       )
@@ -499,7 +629,7 @@ Deno.serve(async (req: Request) => {
     if (!jwt) {
       return respond(
         401,
-        errorJson(401, 'unauthorized', 'Authentication required.', origin, requestId),
+        errResp(401, 'unauthorized', 'Authentication required.'),
         'denied',
         'unauthorized',
       )
@@ -509,7 +639,7 @@ Deno.serve(async (req: Request) => {
     if (!rawBody.ok) {
       return respond(
         rawBody.status,
-        errorJson(rawBody.status, rawBody.code, rawBody.error, origin, requestId),
+        errResp(rawBody.status, rawBody.code, rawBody.error),
         'invalid',
         rawBody.code,
       )
@@ -525,7 +655,7 @@ Deno.serve(async (req: Request) => {
       path: string,
       init?: RequestInit,
     ): Promise<{ ok: boolean; status: number; data: T | null }> {
-      const res = await fetch(`${supabaseUrl}/rest/v1/${path}`, {
+      const res = await fetchImpl(`${supabaseUrl}/rest/v1/${path}`, {
         ...init,
         headers: { ...serviceHeaders, ...(init?.headers as Record<string, string> | undefined) },
       })
@@ -542,22 +672,53 @@ Deno.serve(async (req: Request) => {
     }
 
     // 1. Live GoTrue session verification (rejects expired, forged, or revoked sessions immediately).
-    const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    const userRes = await fetchImpl(`${supabaseUrl}/auth/v1/user`, {
       headers: { apikey: serviceKey, Authorization: `Bearer ${jwt}` },
     })
     if (!userRes.ok) {
+      if (userRes.status === 401 || userRes.status === 403) {
+        return respond(
+          401,
+          errResp(401, 'session_invalid', 'Session expired or revoked. Sign in again.'),
+          'denied',
+          'session_invalid',
+        )
+      }
+      if (userRes.status === 429) {
+        return respond(
+          503,
+          errResp(
+            503,
+            'upstream_rate_limited',
+            'Authentication service is temporarily busy. Try again shortly.',
+          ),
+          'error',
+          'upstream_rate_limited',
+        )
+      }
       return respond(
-        401,
-        errorJson(401, 'session_invalid', 'Session expired or revoked. Sign in again.', origin, requestId),
-        'denied',
-        'session_invalid',
+        502,
+        errResp(502, 'upstream_auth_error', 'Could not verify session. Try again.'),
+        'error',
+        'upstream_auth_error',
       )
     }
-    const authUser = (await userRes.json()) as { id?: string; is_anonymous?: boolean }
-    if (!authUser?.id || authUser.is_anonymous) {
+    const authUser = (await userRes.json().catch(() => null)) as {
+      id?: string
+      is_anonymous?: boolean
+    } | null
+    if (!authUser) {
+      return respond(
+        502,
+        errResp(502, 'upstream_auth_error', 'Could not verify session. Try again.'),
+        'error',
+        'upstream_auth_error',
+      )
+    }
+    if (!authUser.id || authUser.is_anonymous) {
       return respond(
         403,
-        errorJson(403, 'forbidden', 'Authorized member account required.', origin, requestId),
+        errResp(403, 'forbidden', 'Authorized member account required.'),
         'denied',
         'forbidden',
       )
@@ -579,7 +740,7 @@ Deno.serve(async (req: Request) => {
     if (!memberRes.ok) {
       return respond(
         502,
-        errorJson(502, 'upstream_error', 'Could not verify membership status.', origin, requestId),
+        errResp(502, 'upstream_error', 'Could not verify membership status.'),
         'error',
         'upstream_error',
       )
@@ -588,7 +749,7 @@ Deno.serve(async (req: Request) => {
     if (!caller || !caller.active) {
       return respond(
         403,
-        errorJson(403, 'membership_inactive', 'Access denied. Membership is inactive.', origin, requestId),
+        errResp(403, 'membership_inactive', 'Access denied. Membership is inactive.'),
         'denied',
         'membership_inactive',
       )
@@ -598,7 +759,7 @@ Deno.serve(async (req: Request) => {
     if (!parsedBody.ok) {
       return respond(
         parsedBody.status,
-        errorJson(parsedBody.status, parsedBody.code, parsedBody.error, origin, requestId),
+        errResp(parsedBody.status, parsedBody.code, parsedBody.error),
         'invalid',
         parsedBody.code,
       )
@@ -613,7 +774,7 @@ Deno.serve(async (req: Request) => {
       if (!hasOnlyAllowedKeys(body, ACTION_ALLOWED_KEYS.complete_password_change)) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Unexpected request field.', origin, requestId),
+          errResp(400, 'validation_error', 'Unexpected request field.'),
           'invalid',
           'validation_error',
         )
@@ -622,12 +783,12 @@ Deno.serve(async (req: Request) => {
       if (pwErr) {
         return respond(
           400,
-          errorJson(400, 'invalid_password', pwErr, origin, requestId),
+          errResp(400, 'invalid_password', pwErr),
           'invalid',
           'invalid_password',
         )
       }
-      const updRes = await fetch(
+      const updRes = await fetchImpl(
         `${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(caller.user_id)}`,
         {
           method: 'PUT',
@@ -636,11 +797,22 @@ Deno.serve(async (req: Request) => {
         },
       )
       if (!updRes.ok) {
-        return respond(
-          502,
-          errorJson(502, 'auth_update_failed', 'Could not update password. Try again.', origin, requestId),
-          'error',
+        const updPayload = (await updRes.json().catch(() => ({}))) as {
+          msg?: unknown
+          message?: unknown
+          error_code?: unknown
+        }
+        const mapped = mapAuthUpdateError(
+          updRes.status,
+          updPayload,
           'auth_update_failed',
+          'Could not update password. Try again.',
+        )
+        return respond(
+          mapped.status,
+          errResp(mapped.status, mapped.code, mapped.error),
+          mapped.outcome,
+          mapped.code,
         )
       }
       const clearRes = await pgJson('rpc/admin_complete_password_change', {
@@ -649,26 +821,24 @@ Deno.serve(async (req: Request) => {
       })
       if (!clearRes.ok) {
         return respond(
-          500,
-          errorJson(
-            500,
+          502,
+          errResp(
+            502,
             'profile_finalize_failed',
             'Password updated, but profile state could not be finalized.',
-            origin,
-            requestId,
           ),
           'error',
           'profile_finalize_failed',
         )
       }
-      return respond(200, json(200, { ok: true }, origin, requestId), 'ok')
+      return respond(200, okJson({ ok: true }), 'ok')
     }
 
     // 4. All remaining actions require active Admin who has completed password change.
     if (caller.role !== 'admin' || caller.must_change_password) {
       return respond(
         403,
-        errorJson(403, 'admin_required', 'Administrator permission required.', origin, requestId),
+        errResp(403, 'admin_required', 'Administrator permission required.'),
         'denied',
         'admin_required',
       )
@@ -677,7 +847,7 @@ Deno.serve(async (req: Request) => {
     if (!ALLOWED_ACTIONS.has(rawAction)) {
       return respond(
         400,
-        errorJson(400, 'unknown_action', 'Unknown administration action.', origin, requestId),
+        errResp(400, 'unknown_action', 'Unknown administration action.'),
         'invalid',
         'unknown_action',
       )
@@ -685,7 +855,7 @@ Deno.serve(async (req: Request) => {
     if (!hasOnlyAllowedKeys(body, ACTION_ALLOWED_KEYS[rawAction])) {
       return respond(
         400,
-        errorJson(400, 'validation_error', 'Unexpected request field.', origin, requestId),
+        errResp(400, 'validation_error', 'Unexpected request field.'),
         'invalid',
         'validation_error',
       )
@@ -731,20 +901,28 @@ Deno.serve(async (req: Request) => {
         >(
           'admin_audit_log?select=id,actor_id,target_user_id,action,details,created_at&order=created_at.desc&limit=100',
         ),
-        fetch(`${supabaseUrl}/auth/v1/admin/users?page=1&per_page=1000`, {
+        fetchImpl(`${supabaseUrl}/auth/v1/admin/users?page=1&per_page=1000`, {
           headers: serviceHeaders,
         }),
       ])
       if (!membersQ.ok || !grantsQ.ok || !auditQ.ok || !authListRes.ok) {
         return respond(
           502,
-          errorJson(502, 'upstream_error', 'Could not load user directory.', origin, requestId),
+          errResp(502, 'upstream_error', 'Could not load user directory.'),
           'error',
           'upstream_error',
         )
       }
-      const authPayload = (await authListRes.json()) as {
+      const authPayload = (await authListRes.json().catch(() => null)) as {
         users?: { id: string; email?: string; last_sign_in_at?: string | null }[]
+      } | null
+      if (!authPayload) {
+        return respond(
+          502,
+          errResp(502, 'upstream_error', 'Could not load user directory.'),
+          'error',
+          'upstream_error',
+        )
       }
       const authById = new Map((authPayload.users ?? []).map((u) => [u.id, u]))
       const grantsByUser = new Map<
@@ -802,7 +980,7 @@ Deno.serve(async (req: Request) => {
         details: a.details,
         createdAt: a.created_at,
       }))
-      return respond(200, json(200, { users, auditLog }, origin, requestId), 'ok')
+      return respond(200, okJson({ users, auditLog }), 'ok')
     }
 
     if (rawAction === 'create_user') {
@@ -815,7 +993,7 @@ Deno.serve(async (req: Request) => {
       if (!email) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Enter a valid email address.', origin, requestId),
+          errResp(400, 'validation_error', 'Enter a valid email address.'),
           'invalid',
           'validation_error',
         )
@@ -823,7 +1001,7 @@ Deno.serve(async (req: Request) => {
       if (!displayName) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Enter a full name (1–120 characters).', origin, requestId),
+          errResp(400, 'validation_error', 'Enter a full name (1–120 characters).'),
           'invalid',
           'validation_error',
         )
@@ -831,7 +1009,7 @@ Deno.serve(async (req: Request) => {
       if (!['admin', 'project_manager', 'translator'].includes(role)) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Select a valid role.', origin, requestId),
+          errResp(400, 'validation_error', 'Select a valid role.'),
           'invalid',
           'validation_error',
         )
@@ -839,7 +1017,7 @@ Deno.serve(async (req: Request) => {
       if (pwErr) {
         return respond(
           400,
-          errorJson(400, 'invalid_password', pwErr, origin, requestId),
+          errResp(400, 'invalid_password', pwErr),
           'invalid',
           'invalid_password',
         )
@@ -847,7 +1025,7 @@ Deno.serve(async (req: Request) => {
       if (permissionOverrides === null) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Invalid permission overrides.', origin, requestId),
+          errResp(400, 'validation_error', 'Invalid permission overrides.'),
           'invalid',
           'validation_error',
         )
@@ -855,13 +1033,13 @@ Deno.serve(async (req: Request) => {
       if (grants === null) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Invalid scope assignments.', origin, requestId),
+          errResp(400, 'validation_error', 'Invalid scope assignments.'),
           'invalid',
           'validation_error',
         )
       }
 
-      const createAuthRes = await fetch(`${supabaseUrl}/auth/v1/admin/users`, {
+      const createAuthRes = await fetchImpl(`${supabaseUrl}/auth/v1/admin/users`, {
         method: 'POST',
         headers: serviceHeaders,
         body: JSON.stringify({
@@ -878,16 +1056,16 @@ Deno.serve(async (req: Request) => {
         error_code?: string
       }
       if (!createAuthRes.ok || !createdAuth.id) {
-        const mapped = mapAuthCreateError(createdAuth)
+        const mapped = mapAuthCreateError(createAuthRes.status, createdAuth)
         return respond(
           mapped.status,
-          errorJson(mapped.status, mapped.code, mapped.error, origin, requestId),
-          'invalid',
+          errResp(mapped.status, mapped.code, mapped.error),
+          mapped.outcome,
           mapped.code,
         )
       }
 
-      const dbRes = await pgJson<{ message?: string }>('rpc/admin_upsert_member_v2', {
+      const dbRes = await pgJson<{ message?: string; code?: string }>('rpc/admin_upsert_member_v2', {
         method: 'POST',
         body: JSON.stringify({
           p_actor: caller.user_id,
@@ -901,24 +1079,24 @@ Deno.serve(async (req: Request) => {
         }),
       })
       if (!dbRes.ok) {
-        await fetch(`${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(createdAuth.id)}`, {
+        await fetchImpl(`${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(createdAuth.id)}`, {
           method: 'DELETE',
           headers: serviceHeaders,
         }).catch(() => {})
         const mapped = mapDbMutationError(
-          dbRes.data?.message,
-          400,
+          dbRes.status,
+          dbRes.data,
           'provision_failed',
           'Could not provision user.',
         )
         return respond(
           mapped.status,
-          errorJson(mapped.status, mapped.code, mapped.error, origin, requestId),
-          'error',
+          errResp(mapped.status, mapped.code, mapped.error),
+          mapped.outcome,
           mapped.code,
         )
       }
-      return respond(200, json(200, { ok: true, userId: createdAuth.id }, origin, requestId), 'ok')
+      return respond(200, okJson({ ok: true, userId: createdAuth.id }), 'ok')
     }
 
     if (rawAction === 'update_user') {
@@ -930,7 +1108,7 @@ Deno.serve(async (req: Request) => {
       if (!UUID_RE.test(userId)) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Invalid user ID.', origin, requestId),
+          errResp(400, 'validation_error', 'Invalid user ID.'),
           'invalid',
           'validation_error',
         )
@@ -938,7 +1116,7 @@ Deno.serve(async (req: Request) => {
       if (!displayName) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Enter a full name (1–120 characters).', origin, requestId),
+          errResp(400, 'validation_error', 'Enter a full name (1–120 characters).'),
           'invalid',
           'validation_error',
         )
@@ -946,7 +1124,7 @@ Deno.serve(async (req: Request) => {
       if (!['admin', 'project_manager', 'translator'].includes(role)) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Select a valid role.', origin, requestId),
+          errResp(400, 'validation_error', 'Select a valid role.'),
           'invalid',
           'validation_error',
         )
@@ -954,7 +1132,7 @@ Deno.serve(async (req: Request) => {
       if (permissionOverrides === null) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Invalid permission overrides.', origin, requestId),
+          errResp(400, 'validation_error', 'Invalid permission overrides.'),
           'invalid',
           'validation_error',
         )
@@ -962,13 +1140,13 @@ Deno.serve(async (req: Request) => {
       if (grants === null) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Invalid scope assignments.', origin, requestId),
+          errResp(400, 'validation_error', 'Invalid scope assignments.'),
           'invalid',
           'validation_error',
         )
       }
 
-      const dbRes = await pgJson<{ message?: string }>('rpc/admin_upsert_member_v2', {
+      const dbRes = await pgJson<{ message?: string; code?: string }>('rpc/admin_upsert_member_v2', {
         method: 'POST',
         body: JSON.stringify({
           p_actor: caller.user_id,
@@ -983,19 +1161,19 @@ Deno.serve(async (req: Request) => {
       })
       if (!dbRes.ok) {
         const mapped = mapDbMutationError(
-          dbRes.data?.message,
-          400,
+          dbRes.status,
+          dbRes.data,
           'update_failed',
           'Could not update user.',
         )
         return respond(
           mapped.status,
-          errorJson(mapped.status, mapped.code, mapped.error, origin, requestId),
-          mapped.status >= 500 ? 'error' : 'invalid',
+          errResp(mapped.status, mapped.code, mapped.error),
+          mapped.outcome,
           mapped.code,
         )
       }
-      return respond(200, json(200, { ok: true }, origin, requestId), 'ok')
+      return respond(200, okJson({ ok: true }), 'ok')
     }
 
     if (rawAction === 'suspend_user') {
@@ -1003,7 +1181,7 @@ Deno.serve(async (req: Request) => {
       if (!UUID_RE.test(userId)) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Invalid user ID.', origin, requestId),
+          errResp(400, 'validation_error', 'Invalid user ID.'),
           'invalid',
           'validation_error',
         )
@@ -1014,7 +1192,7 @@ Deno.serve(async (req: Request) => {
       ) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Invalid suspension flag.', origin, requestId),
+          errResp(400, 'validation_error', 'Invalid suspension flag.'),
           'invalid',
           'validation_error',
         )
@@ -1023,13 +1201,7 @@ Deno.serve(async (req: Request) => {
       if (!reasonCheck.ok) {
         return respond(
           400,
-          errorJson(
-            400,
-            'validation_error',
-            'Suspension reason must be plain text up to 240 characters.',
-            origin,
-            requestId,
-          ),
+          errResp(400, 'validation_error', 'Suspension reason must be plain text up to 240 characters.'),
           'invalid',
           'validation_error',
         )
@@ -1037,7 +1209,7 @@ Deno.serve(async (req: Request) => {
       const suspectedCompromise = body.suspectedCompromise === true
       const reason = reasonCheck.value
 
-      const dbRes = await pgJson<{ message?: string }>('rpc/admin_set_status', {
+      const dbRes = await pgJson<{ message?: string; code?: string }>('rpc/admin_set_status', {
         method: 'POST',
         body: JSON.stringify({
           p_actor: caller.user_id,
@@ -1052,26 +1224,26 @@ Deno.serve(async (req: Request) => {
       })
       if (!dbRes.ok) {
         const mapped = mapDbMutationError(
-          dbRes.data?.message,
-          409,
+          dbRes.status,
+          dbRes.data,
           'suspend_failed',
           'Could not suspend user.',
         )
         return respond(
           mapped.status,
-          errorJson(mapped.status, mapped.code, mapped.error, origin, requestId),
-          'invalid',
+          errResp(mapped.status, mapped.code, mapped.error),
+          mapped.outcome,
           mapped.code,
         )
       }
-      await fetch(
+      await fetchImpl(
         `${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(userId)}/logout?scope=global`,
         {
           method: 'POST',
           headers: serviceHeaders,
         },
       ).catch(() => {})
-      return respond(200, json(200, { ok: true }, origin, requestId), 'ok')
+      return respond(200, okJson({ ok: true }), 'ok')
     }
 
     if (rawAction === 'reactivate_user') {
@@ -1079,7 +1251,7 @@ Deno.serve(async (req: Request) => {
       if (!UUID_RE.test(userId)) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Invalid user ID.', origin, requestId),
+          errResp(400, 'validation_error', 'Invalid user ID.'),
           'invalid',
           'validation_error',
         )
@@ -1090,7 +1262,7 @@ Deno.serve(async (req: Request) => {
       ) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Invalid acknowledgement flag.', origin, requestId),
+          errResp(400, 'validation_error', 'Invalid acknowledgement flag.'),
           'invalid',
           'validation_error',
         )
@@ -1100,11 +1272,19 @@ Deno.serve(async (req: Request) => {
       const targetQ = await pgJson<{ suspended_at: string | null; active: boolean }[]>(
         `provisioned_members?user_id=eq.${encodeURIComponent(userId)}&select=suspended_at,active`,
       )
-      const target = targetQ.ok ? targetQ.data?.[0] : undefined
+      if (!targetQ.ok) {
+        return respond(
+          502,
+          errResp(502, 'upstream_error', 'Could not verify user status.'),
+          'error',
+          'upstream_error',
+        )
+      }
+      const target = targetQ.data?.[0]
       if (!target) {
         return respond(
           404,
-          errorJson(404, 'not_found', 'User not found.', origin, requestId),
+          errResp(404, 'not_found', 'User not found.'),
           'invalid',
           'not_found',
         )
@@ -1117,12 +1297,10 @@ Deno.serve(async (req: Request) => {
           ).toISOString()
           return respond(
             409,
-            errorJson(
+            errResp(
               409,
               'token_window_ack_required',
               `Access tokens issued before suspension may remain valid until ${safeAfter}. Confirm the token-expiry acknowledgement before reactivating.`,
-              origin,
-              requestId,
               { requiresTokenWindowAck: true, safeAfter },
             ),
             'invalid',
@@ -1131,7 +1309,7 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      const dbRes = await pgJson<{ message?: string }>('rpc/admin_set_status', {
+      const dbRes = await pgJson<{ message?: string; code?: string }>('rpc/admin_set_status', {
         method: 'POST',
         body: JSON.stringify({
           p_actor: caller.user_id,
@@ -1142,19 +1320,19 @@ Deno.serve(async (req: Request) => {
       })
       if (!dbRes.ok) {
         const mapped = mapDbMutationError(
-          dbRes.data?.message,
-          400,
+          dbRes.status,
+          dbRes.data,
           'reactivate_failed',
           'Could not reactivate user.',
         )
         return respond(
           mapped.status,
-          errorJson(mapped.status, mapped.code, mapped.error, origin, requestId),
-          'error',
+          errResp(mapped.status, mapped.code, mapped.error),
+          mapped.outcome,
           mapped.code,
         )
       }
-      return respond(200, json(200, { ok: true }, origin, requestId), 'ok')
+      return respond(200, okJson({ ok: true }), 'ok')
     }
 
     if (rawAction === 'reset_password') {
@@ -1163,7 +1341,7 @@ Deno.serve(async (req: Request) => {
       if (!UUID_RE.test(userId)) {
         return respond(
           400,
-          errorJson(400, 'validation_error', 'Invalid user ID.', origin, requestId),
+          errResp(400, 'validation_error', 'Invalid user ID.'),
           'invalid',
           'validation_error',
         )
@@ -1171,13 +1349,13 @@ Deno.serve(async (req: Request) => {
       if (pwErr) {
         return respond(
           400,
-          errorJson(400, 'invalid_password', pwErr, origin, requestId),
+          errResp(400, 'invalid_password', pwErr),
           'invalid',
           'invalid_password',
         )
       }
 
-      const updRes = await fetch(
+      const updRes = await fetchImpl(
         `${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(userId)}`,
         {
           method: 'PUT',
@@ -1186,15 +1364,26 @@ Deno.serve(async (req: Request) => {
         },
       )
       if (!updRes.ok) {
-        return respond(
-          502,
-          errorJson(502, 'auth_reset_failed', 'Could not reset user password.', origin, requestId),
-          'error',
+        const updPayload = (await updRes.json().catch(() => ({}))) as {
+          msg?: unknown
+          message?: unknown
+          error_code?: unknown
+        }
+        const mapped = mapAuthUpdateError(
+          updRes.status,
+          updPayload,
           'auth_reset_failed',
+          'Could not reset user password.',
+        )
+        return respond(
+          mapped.status,
+          errResp(mapped.status, mapped.code, mapped.error),
+          mapped.outcome,
+          mapped.code,
         )
       }
 
-      await fetch(
+      await fetchImpl(
         `${supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(userId)}/logout?scope=global`,
         {
           method: 'POST',
@@ -1202,39 +1391,43 @@ Deno.serve(async (req: Request) => {
         },
       ).catch(() => {})
 
-      const dbRes = await pgJson<{ message?: string }>('rpc/admin_mark_password_reset', {
+      const dbRes = await pgJson<{ message?: string; code?: string }>('rpc/admin_mark_password_reset', {
         method: 'POST',
         body: JSON.stringify({ p_actor: caller.user_id, p_user_id: userId }),
       })
       if (!dbRes.ok) {
         const mapped = mapDbMutationError(
-          dbRes.data?.message,
-          500,
+          dbRes.status,
+          dbRes.data,
           'reset_finalize_failed',
           'Password updated, but reset flag failed.',
         )
         return respond(
           mapped.status,
-          errorJson(mapped.status, mapped.code, mapped.error, origin, requestId),
-          'error',
+          errResp(mapped.status, mapped.code, mapped.error),
+          mapped.outcome,
           mapped.code,
         )
       }
-      return respond(200, json(200, { ok: true }, origin, requestId), 'ok')
+      return respond(200, okJson({ ok: true }), 'ok')
     }
 
     return respond(
       400,
-      errorJson(400, 'unknown_action', 'Unknown administration action.', origin, requestId),
+      errResp(400, 'unknown_action', 'Unknown administration action.'),
       'invalid',
       'unknown_action',
     )
   } catch {
     return respond(
       500,
-      errorJson(500, 'internal_error', 'An unexpected server error occurred.', origin, requestId),
+      errResp(500, 'internal_error', 'An unexpected server error occurred.'),
       'error',
       'internal_error',
     )
   }
-})
+}
+
+if (typeof Deno !== 'undefined' && typeof Deno.serve === 'function') {
+  Deno.serve((req: Request) => handleAdminUsersRequest(req, Deno.env))
+}

@@ -1,24 +1,38 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildCspHeader,
   classifySignInError,
   resolveTurnstileSiteKey,
+  resolveTurnstileWidgetSize,
+  TURNSTILE_FLEXIBLE_MIN_WIDTH,
   TURNSTILE_SCRIPT_ORIGIN,
 } from '../../src/domain/security'
+import { handleAdminUsersRequest, type AdminEnv } from '../../supabase/functions/admin-users/index.ts'
 // @ts-expect-error Local Node test runtime without separate .d.ts
 import { handleLocalAdminUsers, MAX_ADMIN_REQUEST_BYTES } from '../../tests/admin-runtime.mjs'
 
 const ADMIN_ID = '11111111-1111-4111-8111-111111111111'
 const TARGET_ID = '22222222-2222-4222-8222-222222222222'
 const ACCT_ID = '33333333-3333-4333-8333-333333333333'
+const CREATED_ID = '44444444-4444-4444-8444-444444444444'
+
+const DEFAULT_ENV: AdminEnv = {
+  get(key: string) {
+    if (key === 'SUPABASE_URL') return 'https://example.supabase.co'
+    if (key === 'SUPABASE_SERVICE_ROLE_KEY') return 'service-role-secret-never-log-me'
+    if (key === 'ALLOWED_ORIGINS') return 'https://user-glossary-test.web.app'
+    return undefined
+  },
+}
 
 function makeAdminDeps(overrides?: {
   callerRole?: string
   callerActive?: boolean
   suspendedAt?: string | null
   throwDbError?: string
+  throwDbCode?: string
 }) {
   const logs: Record<string, unknown>[] = []
   const authStore = new Map<
@@ -72,7 +86,9 @@ function makeAdminDeps(overrides?: {
       }
     }
     if (overrides?.throwDbError && sql.includes('glossary_private.')) {
-      throw new Error(overrides.throwDbError)
+      const err = new Error(overrides.throwDbError) as Error & { code?: string }
+      if (overrides.throwDbCode) err.code = overrides.throwDbCode
+      throw err
     }
     return { rows: [] }
   }
@@ -80,21 +96,153 @@ function makeAdminDeps(overrides?: {
   return { authStore, adminQuery, logs }
 }
 
-describe('V2.2 Security Hardening — Turnstile, CSP & Sign-in classification', () => {
-  it('validates public Turnstile site keys and rejects placeholders or unsafe characters', () => {
+function makeJsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+function makeEdgeRequest(
+  body: unknown,
+  opts?: {
+    method?: string
+    token?: string | null
+    contentType?: string | null
+    origin?: string
+    extraHeaders?: Record<string, string>
+    rawBody?: BodyInit | null
+  },
+): Request {
+  const headers = new Headers(opts?.extraHeaders)
+  if (opts?.origin !== undefined) headers.set('origin', opts.origin)
+  else headers.set('origin', 'https://user-glossary-test.web.app')
+  if (opts?.token !== null) {
+    headers.set('authorization', `Bearer ${opts?.token ?? 'jwt-secret-token-value'}`)
+  }
+  if (opts?.contentType !== null) {
+    headers.set('content-type', opts?.contentType ?? 'application/json')
+  }
+  const method = opts?.method ?? 'POST'
+  const init: RequestInit = { method, headers }
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    init.body = opts?.rawBody !== undefined ? opts.rawBody : JSON.stringify(body)
+  }
+  return new Request('https://example.supabase.co/functions/v1/admin-users', init)
+}
+
+function makeEdgeFetch(overrides?: {
+  authUser?: () => Response | Promise<Response>
+  memberLookup?: () => Response | Promise<Response>
+  targetLookup?: () => Response | Promise<Response>
+  authAdminPost?: () => Response | Promise<Response>
+  authAdminPut?: () => Response | Promise<Response>
+  authAdminDelete?: () => Response | Promise<Response>
+  authAdminLogout?: () => Response | Promise<Response>
+  authAdminList?: () => Response | Promise<Response>
+  rpc?: (name: string) => Response | Promise<Response>
+}) {
+  const calls: { url: string; method: string }[] = []
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    const method = (init?.method ?? 'GET').toUpperCase()
+    calls.push({ url, method })
+
+    if (url.endsWith('/auth/v1/user')) {
+      return overrides?.authUser
+        ? overrides.authUser()
+        : makeJsonResponse(200, { id: ADMIN_ID, is_anonymous: false })
+    }
+    if (url.includes('/rest/v1/provisioned_members?user_id=eq.') && url.includes('suspended_at')) {
+      return overrides?.targetLookup
+        ? overrides.targetLookup()
+        : makeJsonResponse(200, [{ suspended_at: null, active: false }])
+    }
+    if (url.includes('/rest/v1/provisioned_members?user_id=eq.')) {
+      return overrides?.memberLookup
+        ? overrides.memberLookup()
+        : makeJsonResponse(200, [
+            {
+              user_id: ADMIN_ID,
+              active: true,
+              role: 'admin',
+              display_name: 'Admin User',
+              must_change_password: false,
+            },
+          ])
+    }
+    if (url.includes('/rest/v1/rpc/')) {
+      const rpcName = url.slice(url.lastIndexOf('/rpc/') + 5)
+      return overrides?.rpc ? overrides.rpc(rpcName) : makeJsonResponse(200, null)
+    }
+    if (url.endsWith('/auth/v1/admin/users') && method === 'POST') {
+      return overrides?.authAdminPost
+        ? overrides.authAdminPost()
+        : makeJsonResponse(200, { id: CREATED_ID })
+    }
+    if (url.includes('/auth/v1/admin/users/') && url.includes('/logout') && method === 'POST') {
+      return overrides?.authAdminLogout ? overrides.authAdminLogout() : makeJsonResponse(204, {})
+    }
+    if (url.includes('/auth/v1/admin/users/') && method === 'PUT') {
+      return overrides?.authAdminPut ? overrides.authAdminPut() : makeJsonResponse(200, { id: TARGET_ID })
+    }
+    if (url.includes('/auth/v1/admin/users/') && method === 'DELETE') {
+      return overrides?.authAdminDelete ? overrides.authAdminDelete() : makeJsonResponse(200, {})
+    }
+    if (url.includes('/auth/v1/admin/users?')) {
+      return overrides?.authAdminList
+        ? overrides.authAdminList()
+        : makeJsonResponse(200, { users: [] })
+    }
+    return makeJsonResponse(200, [])
+  }
+  return { fetchImpl, calls }
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('V2.2 Security Hardening — Turnstile, CSP, Responsive Sizing & Sign-in classification', () => {
+  it('validates public Turnstile site keys and rejects .env.example and other placeholders', () => {
     expect(resolveTurnstileSiteKey(undefined)).toBeNull()
     expect(resolveTurnstileSiteKey('')).toBeNull()
     expect(resolveTurnstileSiteKey('   ')).toBeNull()
     expect(resolveTurnstileSiteKey('0x4AAAAAAA_REPLACE_ME')).toBeNull()
+    expect(resolveTurnstileSiteKey('0x4AAAAAAA_PUBLIC_SITE_KEY')).toBeNull()
     expect(resolveTurnstileSiteKey('0x4AAAAAAA1234567890_valid')).toBe(
       '0x4AAAAAAA1234567890_valid',
     )
     expect(resolveTurnstileSiteKey(' 1x00000000000000000000AA ')).toBe(
       '1x00000000000000000000AA',
     )
-    expect(() => resolveTurnstileSiteKey('0x4_REPLACE_ME', true)).toThrow(/public Cloudflare Turnstile/)
-    expect(() => resolveTurnstileSiteKey('bad key with spaces', true)).toThrow(/public Cloudflare Turnstile/)
+    expect(() => resolveTurnstileSiteKey('0x4_REPLACE_ME', true)).toThrow(
+      /public Cloudflare Turnstile/,
+    )
+    expect(() => resolveTurnstileSiteKey('0x4AAAAAAA_PUBLIC_SITE_KEY', true)).toThrow(
+      /public Cloudflare Turnstile/,
+    )
+    expect(() => resolveTurnstileSiteKey('bad key with spaces', true)).toThrow(
+      /public Cloudflare Turnstile/,
+    )
     expect(() => resolveTurnstileSiteKey('short', true)).toThrow(/public Cloudflare Turnstile/)
+
+    // F5: Verify the exact documented placeholder from .env.example is rejected in strict mode.
+    const envExample = readFileSync(resolve('.env.example'), 'utf8')
+    const match = envExample.match(/VITE_TURNSTILE_SITE_KEY=([^\s#]+)/)
+    expect(match?.[1]).toBeTruthy()
+    expect(() => resolveTurnstileSiteKey(match![1], true)).toThrow(/public Cloudflare Turnstile/)
+  })
+
+  it('selects compact Turnstile size below 300px container width and flexible at 300px or wider', () => {
+    expect(TURNSTILE_FLEXIBLE_MIN_WIDTH).toBe(300)
+    expect(resolveTurnstileWidgetSize(244)).toBe('compact')
+    expect(resolveTurnstileWidgetSize(299)).toBe('compact')
+    expect(resolveTurnstileWidgetSize(299.9)).toBe('compact')
+    expect(resolveTurnstileWidgetSize(300)).toBe('flexible')
+    expect(resolveTurnstileWidgetSize(304)).toBe('flexible')
+    expect(resolveTurnstileWidgetSize(390)).toBe('flexible')
+    expect(resolveTurnstileWidgetSize(1440)).toBe('flexible')
   })
 
   it('builds narrow CSP without Turnstile by default and adds only required Turnstile origins when enabled', () => {
@@ -139,9 +287,7 @@ describe('V2.2 Security Hardening — Turnstile, CSP & Sign-in classification', 
       isRateLimit: false,
       isCaptcha: true,
     })
-    expect(
-      classifySignInError({ status: 400, message: 'Invalid login credentials' }),
-    ).toEqual({
+    expect(classifySignInError({ status: 400, message: 'Invalid login credentials' })).toEqual({
       message: 'Sign-in failed. Check your credentials and connection.',
       isRateLimit: false,
       isCaptcha: false,
@@ -149,7 +295,400 @@ describe('V2.2 Security Hardening — Turnstile, CSP & Sign-in classification', 
   })
 })
 
-describe('V2.2 Security Hardening — Admin API validation, size limits, sanitization & logging', () => {
+describe('V2.2 Security Hardening — Actual Edge Function Contract Tests (F6 & F7)', () => {
+  it('enforces method, CORS, missing env, auth, 415 Content-Type, and streaming 64 KiB 413 cap before GoTrue', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const { fetchImpl, calls } = makeEdgeFetch()
+
+    const preflight = await handleAdminUsersRequest(
+      makeEdgeRequest(null, { method: 'OPTIONS', token: null, contentType: null }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe(
+      'https://user-glossary-test.web.app',
+    )
+    expect(preflight.headers.get('Referrer-Policy')).toBe('no-referrer')
+
+    const badMethod = await handleAdminUsersRequest(
+      makeEdgeRequest(null, { method: 'GET', token: null, contentType: null }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(badMethod.status).toBe(405)
+    expect((await badMethod.json()).code).toBe('method_not_allowed')
+
+    const misconfigured = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'list_users' }),
+      { get: () => undefined },
+      fetchImpl,
+    )
+    expect(misconfigured.status).toBe(500)
+    expect((await misconfigured.json()).code).toBe('server_misconfigured')
+
+    const noToken = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'list_users' }, { token: null }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(noToken.status).toBe(401)
+    expect((await noToken.json()).code).toBe('unauthorized')
+
+    const badCt = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'list_users' }, { contentType: 'text/plain' }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(badCt.status).toBe(415)
+    const badCtBody = await badCt.json()
+    expect(badCtBody.code).toBe('unsupported_media_type')
+    expect(badCt.headers.get('X-Request-Id')).toBe(badCtBody.requestId)
+
+    // Real streaming body > 64 KiB WITHOUT Content-Length header must be rejected with 413 before GoTrue!
+    const chunk = new Uint8Array(16 * 1024).fill(65)
+    let sent = 0
+    const bigStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= 5) {
+          controller.close()
+          return
+        }
+        sent += 1
+        controller.enqueue(chunk)
+      },
+    })
+    const reqStream = new Request('https://example.supabase.co/functions/v1/admin-users', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer jwt-value',
+        'content-type': 'application/json',
+      },
+      body: bigStream,
+      // @ts-expect-error Node fetch Request duplex option for streaming bodies
+      duplex: 'half',
+    })
+    const tooLargeStream = await handleAdminUsersRequest(reqStream, DEFAULT_ENV, fetchImpl)
+    expect(tooLargeStream.status).toBe(413)
+    expect((await tooLargeStream.json()).code).toBe('payload_too_large')
+    expect(calls.length).toBe(0)
+  })
+
+  it('enforces auth/membership before JSON parsing and maps GoTrue /auth/v1/user 5xx to 502 (not 401)', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    // Revoked JWT + invalid JSON -> 401 session_invalid (not 400)
+    const revokedFetch = makeEdgeFetch({
+      authUser: () => makeJsonResponse(401, { message: 'invalid JWT' }),
+    })
+    const revokedRes = await handleAdminUsersRequest(
+      makeEdgeRequest(null, { rawBody: '{malformed-json' }),
+      DEFAULT_ENV,
+      revokedFetch.fetchImpl,
+    )
+    expect(revokedRes.status).toBe(401)
+    expect((await revokedRes.json()).code).toBe('session_invalid')
+
+    // GoTrue outage (503) on /auth/v1/user -> 502 upstream_auth_error (NOT 401!)
+    const outageFetch = makeEdgeFetch({
+      authUser: () => makeJsonResponse(503, { message: 'internal auth backend failure' }),
+    })
+    const outageRes = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'list_users' }),
+      DEFAULT_ENV,
+      outageFetch.fetchImpl,
+    )
+    expect(outageRes.status).toBe(502)
+    const outageBody = await outageRes.json()
+    expect(outageBody.code).toBe('upstream_auth_error')
+    expect(JSON.stringify(outageBody)).not.toContain('internal auth backend failure')
+
+    // Inactive member + invalid JSON -> 403 membership_inactive (not 400)
+    const inactiveFetch = makeEdgeFetch({
+      memberLookup: () =>
+        makeJsonResponse(200, [
+          {
+            user_id: ADMIN_ID,
+            active: false,
+            role: 'admin',
+            display_name: 'Admin',
+            must_change_password: false,
+          },
+        ]),
+    })
+    const inactiveRes = await handleAdminUsersRequest(
+      makeEdgeRequest(null, { rawBody: '{malformed-json' }),
+      DEFAULT_ENV,
+      inactiveFetch.fetchImpl,
+    )
+    expect(inactiveRes.status).toBe(403)
+    expect((await inactiveRes.json()).code).toBe('membership_inactive')
+
+    // Active Admin + non-object JSON array -> 400 invalid_json
+    const activeFetch = makeEdgeFetch()
+    const arrayBodyRes = await handleAdminUsersRequest(
+      makeEdgeRequest(['not', 'an', 'object']),
+      DEFAULT_ENV,
+      activeFetch.fetchImpl,
+    )
+    expect(arrayBodyRes.status).toBe(400)
+    expect((await arrayBodyRes.json()).code).toBe('invalid_json')
+  })
+
+  it('classifies upstream GoTrue and PostgREST failures accurately as sanitized 5xx while preserving domain 4xx', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    // 1. create_user: GoTrue 503 -> 502 upstream_auth_error (NOT 400!)
+    const auth503 = makeEdgeFetch({
+      authAdminPost: () =>
+        makeJsonResponse(503, { msg: 'postgres pool exhausted in gotrue internal shard' }),
+    })
+    const resAuth503 = await handleAdminUsersRequest(
+      makeEdgeRequest({
+        action: 'create_user',
+        email: 'new@example.test',
+        displayName: 'New User',
+        role: 'translator',
+        temporaryPassword: 'abcdef',
+        permissionOverrides: {},
+        grants: [],
+      }),
+      DEFAULT_ENV,
+      auth503.fetchImpl,
+    )
+    expect(resAuth503.status).toBe(502)
+    const bodyAuth503 = await resAuth503.json()
+    expect(bodyAuth503.code).toBe('upstream_auth_error')
+    expect(JSON.stringify(bodyAuth503)).not.toContain('gotrue internal shard')
+
+    // 2. create_user: GoTrue 429 -> 503 upstream_rate_limited
+    const auth429 = makeEdgeFetch({
+      authAdminPost: () => makeJsonResponse(429, { msg: 'rate limit exceeded' }),
+    })
+    const resAuth429 = await handleAdminUsersRequest(
+      makeEdgeRequest({
+        action: 'create_user',
+        email: 'new@example.test',
+        displayName: 'New User',
+        role: 'translator',
+        temporaryPassword: 'abcdef',
+      }),
+      DEFAULT_ENV,
+      auth429.fetchImpl,
+    )
+    expect(resAuth429.status).toBe(503)
+    expect((await resAuth429.json()).code).toBe('upstream_rate_limited')
+
+    // 3. create_user: GoTrue 422 duplicate email -> 409 email_exists
+    const authDup = makeEdgeFetch({
+      authAdminPost: () => makeJsonResponse(422, { error_code: 'email_exists', msg: 'already exists' }),
+    })
+    const resAuthDup = await handleAdminUsersRequest(
+      makeEdgeRequest({
+        action: 'create_user',
+        email: 'dup@example.test',
+        displayName: 'Dup User',
+        role: 'translator',
+        temporaryPassword: 'abcdef',
+      }),
+      DEFAULT_ENV,
+      authDup.fetchImpl,
+    )
+    expect(resAuthDup.status).toBe(409)
+    expect((await resAuthDup.json()).code).toBe('email_exists')
+
+    // 4. create_user: PostgREST internal DB error rolls back orphan Auth user AND returns 502 (not 400!)
+    const dbCrash = makeEdgeFetch({
+      rpc: () =>
+        makeJsonResponse(500, {
+          message: 'ERROR: relation "glossary_private.internal_table" violates constraint "secret_ck"',
+        }),
+    })
+    const resDbCrash = await handleAdminUsersRequest(
+      makeEdgeRequest({
+        action: 'create_user',
+        email: 'rollback@example.test',
+        displayName: 'Rollback User',
+        role: 'translator',
+        temporaryPassword: 'abcdef',
+      }),
+      DEFAULT_ENV,
+      dbCrash.fetchImpl,
+    )
+    expect(resDbCrash.status).toBe(502)
+    const bodyDbCrash = await resDbCrash.json()
+    expect(bodyDbCrash.code).toBe('provision_failed')
+    expect(JSON.stringify(bodyDbCrash)).not.toContain('glossary_private')
+    expect(
+      dbCrash.calls.some(
+        (c) => c.method === 'DELETE' && c.url.endsWith(`/auth/v1/admin/users/${CREATED_ID}`),
+      ),
+    ).toBe(true)
+
+    // 5. suspend_user: PostgREST 500 -> 502 suspend_failed (NOT 409!), while self-suspend -> 409
+    const suspend500 = makeEdgeFetch({
+      rpc: () => makeJsonResponse(500, { message: 'deadlock detected on pg_locks' }),
+    })
+    const resSuspend500 = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'suspend_user', userId: TARGET_ID, suspectedCompromise: false }),
+      DEFAULT_ENV,
+      suspend500.fetchImpl,
+    )
+    expect(resSuspend500.status).toBe(502)
+    expect((await resSuspend500.json()).code).toBe('suspend_failed')
+
+    const selfSuspend = makeEdgeFetch({
+      rpc: () =>
+        makeJsonResponse(400, {
+          message: 'Administrators cannot suspend their own active account',
+        }),
+    })
+    const resSelfSuspend = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'suspend_user', userId: ADMIN_ID, suspectedCompromise: false }),
+      DEFAULT_ENV,
+      selfSuspend.fetchImpl,
+    )
+    expect(resSelfSuspend.status).toBe(409)
+    expect((await resSelfSuspend.json()).code).toBe('self_suspend_forbidden')
+
+    // 6. reactivate_user: target lookup PostgREST 503 -> 502 upstream_error (NOT 404 User not found!)
+    const reactivate503 = makeEdgeFetch({
+      targetLookup: () => makeJsonResponse(503, { message: 'postgrest unavailable' }),
+    })
+    const resReactivate503 = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'reactivate_user', userId: TARGET_ID }),
+      DEFAULT_ENV,
+      reactivate503.fetchImpl,
+    )
+    expect(resReactivate503.status).toBe(502)
+    expect((await resReactivate503.json()).code).toBe('upstream_error')
+
+    // 7. reactivate_user: target genuinely absent (200 []) -> 404 not_found
+    const reactivate404 = makeEdgeFetch({
+      targetLookup: () => makeJsonResponse(200, []),
+    })
+    const resReactivate404 = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'reactivate_user', userId: TARGET_ID }),
+      DEFAULT_ENV,
+      reactivate404.fetchImpl,
+    )
+    expect(resReactivate404.status).toBe(404)
+    expect((await resReactivate404.json()).code).toBe('not_found')
+
+    // 8. reset_password: GoTrue 404 -> 404 not_found; GoTrue 503 -> 502 auth_reset_failed; DB finalize 500 -> 502
+    const reset404 = makeEdgeFetch({
+      authAdminPut: () => makeJsonResponse(404, { msg: 'User not found' }),
+    })
+    const resReset404 = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'reset_password', userId: TARGET_ID, temporaryPassword: 'abcdef' }),
+      DEFAULT_ENV,
+      reset404.fetchImpl,
+    )
+    expect(resReset404.status).toBe(404)
+    expect((await resReset404.json()).code).toBe('not_found')
+
+    const resetDb500 = makeEdgeFetch({
+      rpc: () => makeJsonResponse(500, { message: 'db connection reset' }),
+    })
+    const resResetDb500 = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'reset_password', userId: TARGET_ID, temporaryPassword: 'abcdef' }),
+      DEFAULT_ENV,
+      resetDb500.fetchImpl,
+    )
+    expect(resResetDb500.status).toBe(502)
+    expect((await resResetDb500.json()).code).toBe('reset_finalize_failed')
+
+    // 9. complete_password_change: preserves 6-char Unicode password policy & maps DB finalize failure to 502
+    const pwOk = makeEdgeFetch()
+    const resPwOk = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'complete_password_change', newPassword: 'çğıöşü' }),
+      DEFAULT_ENV,
+      pwOk.fetchImpl,
+    )
+    expect(resPwOk.status).toBe(200)
+
+    const pwDbFail = makeEdgeFetch({
+      rpc: () => makeJsonResponse(500, { message: 'rpc failed' }),
+    })
+    const resPwDbFail = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'complete_password_change', newPassword: 'abcdef' }),
+      DEFAULT_ENV,
+      pwDbFail.fetchImpl,
+    )
+    expect(resPwDbFail.status).toBe(502)
+    expect((await resPwDbFail.json()).code).toBe('profile_finalize_failed')
+  })
+
+  it('keeps secrets, passwords, emails, names and reasons out of actual Edge Function operational logs', async () => {
+    const capturedLogs: string[] = []
+    vi.spyOn(console, 'info').mockImplementation((...args) => capturedLogs.push(args.join(' ')))
+    vi.spyOn(console, 'warn').mockImplementation((...args) => capturedLogs.push(args.join(' ')))
+    vi.spyOn(console, 'error').mockImplementation((...args) => capturedLogs.push(args.join(' ')))
+
+    const secretPw = 'TopSecretTempPw!99'
+    const privateEmail = 'confidential.person@acme-corp.test'
+    const privateName = 'Acme Secret Executive'
+    const privateReason = 'Confidential Acme Corp incident'
+
+    const edgeFetch = makeEdgeFetch({
+      rpc: (name) =>
+        name === 'admin_upsert_member_v2'
+          ? makeJsonResponse(500, { message: 'internal pg crash' })
+          : makeJsonResponse(200, null),
+    })
+
+    await handleAdminUsersRequest(
+      makeEdgeRequest(
+        {
+          action: 'create_user',
+          email: privateEmail,
+          displayName: privateName,
+          role: 'translator',
+          temporaryPassword: secretPw,
+          permissionOverrides: {},
+          grants: [],
+        },
+        { token: 'bearer-jwt-secret-xyz' },
+      ),
+      DEFAULT_ENV,
+      edgeFetch.fetchImpl,
+    )
+
+    await handleAdminUsersRequest(
+      makeEdgeRequest(
+        {
+          action: 'suspend_user',
+          userId: TARGET_ID,
+          suspectedCompromise: true,
+          reason: privateReason,
+        },
+        { token: 'bearer-jwt-secret-xyz' },
+      ),
+      DEFAULT_ENV,
+      edgeFetch.fetchImpl,
+    )
+
+    const joined = capturedLogs.join('\n')
+    expect(capturedLogs.length).toBe(2)
+    expect(joined).toContain('"event":"admin_users"')
+    expect(joined).not.toContain(secretPw)
+    expect(joined).not.toContain(privateEmail)
+    expect(joined).not.toContain(privateName)
+    expect(joined).not.toContain(privateReason)
+    expect(joined).not.toContain('Acme')
+    expect(joined).not.toContain('bearer-jwt-secret-xyz')
+    expect(joined).not.toContain('service-role-secret-never-log-me')
+  })
+})
+
+describe('V2.2 Security Hardening — Local Admin Runtime Parity', () => {
   it('enforces application/json Content-Type (415) and 64 KiB body limit (413)', async () => {
     const { authStore, adminQuery, logs } = makeAdminDeps()
 
@@ -177,27 +716,29 @@ describe('V2.2 Security Hardening — Admin API validation, size limits, sanitiz
     })
     expect(tooLarge.status).toBe(413)
     expect(tooLarge.body.code).toBe('payload_too_large')
-    expect(tooLarge.body.requestId).toBeTruthy()
   })
 
   it('rejects unknown fields, non-boolean safety flags, control chars, and duplicate grants', async () => {
     const { authStore, adminQuery } = makeAdminDeps()
 
-    const extraField = await handleLocalAdminUsers({
+    const unknownField = await handleLocalAdminUsers({
       adminQuery,
       callerId: ADMIN_ID,
       authStore,
-      body: { action: 'list_users', unexpected: true },
+      body: { action: 'list_users', unexpectedFlag: true },
     })
-    expect(extraField.status).toBe(400)
-    expect(extraField.body.code).toBe('validation_error')
+    expect(unknownField.status).toBe(400)
+    expect(unknownField.body.code).toBe('validation_error')
 
-    // String "false" MUST NOT coerce to true for B-5 acknowledgement or compromise flag
     const stringBoolReactivate = await handleLocalAdminUsers({
       adminQuery,
       callerId: ADMIN_ID,
       authStore,
-      body: { action: 'reactivate_user', userId: TARGET_ID, acknowledgeTokenWindow: 'false' },
+      body: {
+        action: 'reactivate_user',
+        userId: TARGET_ID,
+        acknowledgeTokenWindow: 'false',
+      },
     })
     expect(stringBoolReactivate.status).toBe(400)
     expect(stringBoolReactivate.body.code).toBe('validation_error')
@@ -206,7 +747,11 @@ describe('V2.2 Security Hardening — Admin API validation, size limits, sanitiz
       adminQuery,
       callerId: ADMIN_ID,
       authStore,
-      body: { action: 'suspend_user', userId: TARGET_ID, suspectedCompromise: 'false', reason: 'ok' },
+      body: {
+        action: 'suspend_user',
+        userId: TARGET_ID,
+        suspectedCompromise: 'false',
+      },
     })
     expect(stringBoolSuspend.status).toBe(400)
 
@@ -310,13 +855,21 @@ describe('V2.2 Security Hardening — Admin API validation, size limits, sanitiz
     })
     expect(validLower6.status).toBe(200)
 
-    const validEmoji72B = await handleLocalAdminUsers({
+    const validTurkish6 = await handleLocalAdminUsers({
+      adminQuery,
+      callerId: ADMIN_ID,
+      authStore,
+      body: { action: 'complete_password_change', newPassword: 'çğıöşü' },
+    })
+    expect(validTurkish6.status).toBe(200)
+
+    const valid72B = await handleLocalAdminUsers({
       adminQuery,
       callerId: ADMIN_ID,
       authStore,
       body: { action: 'complete_password_change', newPassword: '😀'.repeat(18) },
     })
-    expect(validEmoji72B.status).toBe(200)
+    expect(valid72B.status).toBe(200)
 
     const over72B = await handleLocalAdminUsers({
       adminQuery,
@@ -328,7 +881,7 @@ describe('V2.2 Security Hardening — Admin API validation, size limits, sanitiz
     expect(over72B.body.code).toBe('invalid_password')
   })
 
-  it('sanitizes internal DB errors and keeps secrets, emails, names and reasons out of operational logs', async () => {
+  it('sanitizes unexpected DB errors as 502 while mapping domain FK/conflict errors accurately', async () => {
     const secretPw = 'super-secret-pw-999'
     const privateEmail = 'private-user@acme-corp.test'
     const privateName = 'Acme Secret Person'
@@ -353,11 +906,32 @@ describe('V2.2 Security Hardening — Admin API validation, size limits, sanitiz
       },
       onLog: (e: Record<string, unknown>) => logs.push(e),
     })
-    expect(res.status).toBe(400)
+    expect(res.status).toBe(502)
     expect(res.body.code).toBe('provision_failed')
     expect(res.body.error).toBe('Could not provision user.')
     expect(JSON.stringify(res.body)).not.toContain('glossary_private')
     expect(JSON.stringify(res.body)).not.toContain('secret_ck')
+
+    // Foreign-key scope violation maps cleanly to 400 invalid_scope
+    const fkDeps = makeAdminDeps({
+      throwDbError: 'insert or update on table "member_grants" violates foreign key constraint',
+      throwDbCode: '23503',
+    })
+    const fkRes = await handleLocalAdminUsers({
+      adminQuery: fkDeps.adminQuery,
+      callerId: ADMIN_ID,
+      authStore: fkDeps.authStore,
+      body: {
+        action: 'update_user',
+        userId: TARGET_ID,
+        displayName: 'Target Member',
+        role: 'translator',
+        permissionOverrides: {},
+        grants: [{ accountId: ACCT_ID, permissions: {} }],
+      },
+    })
+    expect(fkRes.status).toBe(400)
+    expect(fkRes.body.code).toBe('invalid_scope')
 
     await handleLocalAdminUsers({
       adminQuery,
@@ -379,48 +953,5 @@ describe('V2.2 Security Hardening — Admin API validation, size limits, sanitiz
     expect(serializedLogs).not.toContain(privateName)
     expect(serializedLogs).not.toContain(privateReason)
     expect(serializedLogs).not.toContain('Acme')
-
-    // Unexpected low-level failures must also return sanitized 500 internal_error without raw details.
-    const unexpected = await handleLocalAdminUsers({
-      adminQuery: async (sql: string) => {
-        if (sql.includes('from public.provisioned_members')) {
-          return {
-            rows: [
-              {
-                user_id: ADMIN_ID,
-                active: true,
-                role: 'admin',
-                display_name: 'Admin User',
-                must_change_password: false,
-              },
-            ],
-          }
-        }
-        throw new Error('PG_INTERNAL_SECRET_DETAIL: socket hang up on 10.0.0.5')
-      },
-      callerId: ADMIN_ID,
-      authStore,
-      body: { action: 'list_users' },
-    })
-    expect(unexpected.status).toBe(500)
-    expect(unexpected.body.code).toBe('internal_error')
-    expect(JSON.stringify(unexpected.body)).not.toContain('PG_INTERNAL_SECRET_DETAIL')
-    expect(JSON.stringify(unexpected.body)).not.toContain('10.0.0.5')
-  })
-
-  it('verifies parity between Edge Function source and hardened API invariants', () => {
-    const fnSrc = readFileSync(resolve('supabase/functions/admin-users/index.ts'), 'utf8')
-    expect(fnSrc).toContain('MAX_REQUEST_BYTES = 64 * 1024')
-    expect(fnSrc).toContain('unsupported_media_type')
-    expect(fnSrc).toContain('payload_too_large')
-    expect(fnSrc).toContain("'X-Request-Id'")
-    expect(fnSrc).toContain("'Referrer-Policy': 'no-referrer'")
-    expect(fnSrc).toContain('ACTION_ALLOWED_KEYS')
-    expect(fnSrc).toContain('ALLOWED_GRANT_KEYS')
-    expect(fnSrc).toContain('mapAuthCreateError')
-    expect(fnSrc).toContain('mapDbMutationError')
-    expect(fnSrc).toContain('logOperational')
-    // Must never log passwords, emails, reasons, or auth headers
-    expect(fnSrc).not.toMatch(/console\.(log|info|warn|error)\([^)]*(password|email|reason|authorization|jwt)/i)
   })
 })

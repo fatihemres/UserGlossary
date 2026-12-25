@@ -1,18 +1,32 @@
 export const TURNSTILE_SCRIPT_ORIGIN = 'https://challenges.cloudflare.com'
 export const TURNSTILE_SCRIPT_SRC =
   'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+export const TURNSTILE_SCRIPT_LOAD_TIMEOUT_MS = 10_000
+/** Cloudflare Turnstile flexible/normal widgets require at least 300px of container width. */
+export const TURNSTILE_FLEXIBLE_MIN_WIDTH = 300
 
 const SITE_KEY_RE = /^[0-9A-Za-z_-]{10,128}$/
+const SITE_KEY_PLACEHOLDER_RE =
+  /(REPLACE_ME|PUBLIC_SITE_KEY|YOUR_SITE_KEY|PLACEHOLDER|CHANGEME|EXAMPLE_SITE_KEY)/i
+
+export function resolveTurnstileWidgetSize(containerWidth: number): 'compact' | 'flexible' {
+  return Number.isFinite(containerWidth) &&
+    containerWidth > 0 &&
+    containerWidth < TURNSTILE_FLEXIBLE_MIN_WIDTH
+    ? 'compact'
+    : 'flexible'
+}
 
 /**
  * Validates and normalizes a public Cloudflare Turnstile site key.
  * Returns null when Turnstile is intentionally unconfigured (e.g. local dev without credentials).
- * Throws when a malformed or placeholder value is supplied during build validation.
+ * Throws when a malformed or placeholder value (including the .env.example placeholder) is supplied
+ * during build validation.
  */
 export function resolveTurnstileSiteKey(raw: string | undefined, strict = false): string | null {
   const value = typeof raw === 'string' ? raw.trim() : ''
   if (!value) return null
-  if (value.endsWith('REPLACE_ME') || !SITE_KEY_RE.test(value)) {
+  if (SITE_KEY_PLACEHOLDER_RE.test(value) || !SITE_KEY_RE.test(value)) {
     if (strict) {
       throw new Error('Use a valid public Cloudflare Turnstile site key only.')
     }
