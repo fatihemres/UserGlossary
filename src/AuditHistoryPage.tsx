@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
+import { IconButton } from './Tooltip'
 import { accessAuditPage, explain, listAdminUsers } from './api'
 import { UI_LABELS } from './domain/labels'
 import type { AdminAuditRecord, AdminUserRecord, MemberRole, PaginatedResult } from './domain/model'
@@ -122,26 +123,25 @@ export function AuditHistoryPage({ online }: Props) {
               Reset filters
             </button>
           )}
-          <button
-            type="button"
-            className="icon"
-            title="Refresh audit history"
-            aria-label="Refresh audit history"
+          <IconButton
+            tooltip="Refresh administrator log"
+            ariaLabel="Refresh administrator log"
+            align="end"
             disabled={loading || !online}
             onClick={() => void loadPage()}
           >
             <RefreshCw aria-hidden="true" />
-          </button>
+          </IconButton>
         </div>
       </div>
 
-      {!online && <p role="alert">Offline. Reconnect to inspect audit history.</p>}
+      {!online && <p role="alert">Offline. Reconnect to inspect administrator log records.</p>}
       {error && <p role="alert">{error}</p>}
 
       <section className="card admin-page-card">
         <div className="term-audit-filters">
           <input
-            aria-label="Search audit history"
+            aria-label="Search administrator log"
             placeholder="Search actor, target, role, reason…"
             value={query}
             onChange={(e) => {
@@ -150,7 +150,7 @@ export function AuditHistoryPage({ online }: Props) {
             }}
           />
           <select
-            aria-label="Filter access audit by user"
+            aria-label="Filter administrator log by user"
             value={userId}
             onChange={(e) => {
               setUserId(e.target.value)
@@ -165,7 +165,7 @@ export function AuditHistoryPage({ online }: Props) {
             ))}
           </select>
           <select
-            aria-label="Filter access audit by action"
+            aria-label="Filter administrator log by action"
             value={action}
             onChange={(e) => {
               setAction(e.target.value)
@@ -183,7 +183,7 @@ export function AuditHistoryPage({ online }: Props) {
           <div className="audit-date-pair">
             <input
               type="date"
-              aria-label="Filter access audit from date"
+              aria-label="Filter administrator log from date"
               value={dateFrom}
               onChange={(e) => {
                 setDateFrom(e.target.value)
@@ -192,7 +192,7 @@ export function AuditHistoryPage({ online }: Props) {
             />
             <input
               type="date"
-              aria-label="Filter access audit to date"
+              aria-label="Filter administrator log to date"
               value={dateTo}
               onChange={(e) => {
                 setDateTo(e.target.value)
@@ -203,7 +203,7 @@ export function AuditHistoryPage({ online }: Props) {
         </div>
 
         {loading ? (
-          <p role="status">Loading audit history…</p>
+          <p role="status">Loading administrator log…</p>
         ) : result.items.length === 0 ? (
           <p>No user administration activity matches the current filters.</p>
         ) : (
@@ -279,7 +279,7 @@ export function AuditHistoryPage({ online }: Props) {
           </small>
           <div className="actions">
             <select
-              aria-label="Access audit items per page"
+              aria-label="Administrator log items per page"
               value={pageSize}
               onChange={(e) => {
                 setPageSize(Number(e.target.value))

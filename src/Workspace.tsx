@@ -55,8 +55,9 @@ import {
 } from './domain/permissions'
 import { Management, type Mode } from './Management'
 import { ExportDialog } from './ExportDialog'
-import { History, Tag, Upload, Trash2 } from 'lucide-react'
+import { History, Upload, Trash2 } from 'lucide-react'
 import { CategoriesDialog } from './CategoriesDialog'
+import { IconButton, PosBadge } from './Tooltip'
 import { writeClipboardText } from './platform/clipboard'
 import { isApplePlatform, isSearchChord } from './platform/shortcuts'
 import { readPreference, writePreference } from './platform/storage'
@@ -127,14 +128,15 @@ function Picker({
         </select>
       </div>
       {canManage && (
-        <button
-          className="icon"
+        <IconButton
+          tooltip={active ? 'Edit ' + kind : 'Add ' + kind}
+          ariaLabel={active ? 'Edit ' + kind : 'Add ' + kind}
+          align="end"
           disabled={disabled}
-          title={active ? 'Edit ' + kind : 'Add ' + kind}
           onClick={() => edit({ kind, row: active })}
         >
-          {active ? <Pencil aria-hidden="true" /> : <Plus />}
-        </button>
+          {active ? <Pencil aria-hidden="true" /> : <Plus aria-hidden="true" />}
+        </IconButton>
       )}
     </div>
   )
@@ -155,12 +157,14 @@ export function Workspace({
   const [scope, setScope] = useState(() => preferences(prefKey))
   const [data, setData] = useState<Snapshot>()
   const [exportData, setExportData] = useState<Snapshot | null>(null)
+  const [latestRevision, setLatestRevision] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [stale, setStale] = useState(false)
   const [changed, setChanged] = useState(false)
   const [online, setOnline] = useState(navigator.onLine)
   const [dialog, setDialog] = useState<Edit | 'languages' | 'export' | 'categories' | null>(null)
+  const [editorSessionId, setEditorSessionId] = useState(0)
   const [query, setQuery] = useState('')
   const [options, setOptions] = useState<SearchOptions>({ field: 'source' })
   const [sort, setSort] = useState<{ field: 'source' | 'target'; dir: number }>({
@@ -176,12 +180,25 @@ export function Workspace({
   const [count, setCount] = useState(100)
   const search = useRef<HTMLInputElement>(null)
   const requests = useRef({ sequence: 0, disconnects: 0 })
+  const editorSessionRef = useRef(0)
+  const categoriesMutatedRef = useRef(false)
+  const scopeRef = useRef(scope)
+  scopeRef.current = scope
+  const dialogRef = useRef(dialog)
+  dialogRef.current = dialog
   const profileRef = useRef(profile)
   const refreshProfileRef = useRef(onRefreshProfile)
   useEffect(() => {
     profileRef.current = profile
     refreshProfileRef.current = onRefreshProfile
   }, [profile, onRefreshProfile])
+
+  const openEditor = useCallback((nextEdit: Edit) => {
+    const nextSession = ++editorSessionRef.current
+    categoriesMutatedRef.current = false
+    setEditorSessionId(nextSession)
+    setDialog(nextEdit)
+  }, [])
 
   const load = useCallback(
     async (
@@ -198,6 +215,7 @@ export function Workspace({
         return
       }
       const request = ++requests.current.sequence
+      editorSessionRef.current++
       const { disconnects } = requests.current
       setLoading(true)
       setError('')
@@ -256,16 +274,16 @@ export function Workspace({
         }
         setStale(false)
         setChanged(false)
+        setLatestRevision((prev) => (prev === null ? result.revision : Math.max(prev, result.revision)))
         if (background) {
           const visible = new Set(filterTerms(result.entries, updated as Scope).map((t) => t.id))
           setChecks((ids) => ids.filter((id) => visible.has(id)))
           setExpanded((ids) => ids.filter((id) => visible.has(id)))
         }
         if (exporting) {
+          // Keep export snapshots strictly independent from workspace snapshots:
+          // never advance data.revision without adopting its corresponding full workspace data.
           setExportData(result)
-          setData((prev) =>
-            prev ? (prev.revision === result.revision ? prev : { ...prev, revision: result.revision }) : result,
-          )
         } else {
           setScope(updated)
           setData(result)
@@ -281,12 +299,16 @@ export function Workspace({
             checks.length
         ) {
           setChecks([])
+          setExportData(null)
           setError('Selection changed or includes entries without export permission. Select again before exporting.')
           return
         }
         if (exporting && next.accountId === updated.accountId && next.productId === updated.productId)
           setDialog('export')
-        else if (exporting) setError('Scope changed. Check your selection before exporting.')
+        else if (exporting) {
+          setExportData(null)
+          setError('Scope changed. Check your selection before exporting.')
+        }
       } catch (err) {
         if (request !== requests.current.sequence) return
         if (exporting) refreshProfileRef.current?.()
@@ -321,7 +343,10 @@ export function Workspace({
     }
   })
   const reconcile = useEffectEvent((latest: number) => {
-    if (latest === data?.revision && !changed) {
+    setLatestRevision((prev) => (prev === null ? latest : Math.max(prev, latest)))
+    const activeRevision =
+      dialog === 'export' && exportData ? exportData.revision : data?.revision
+    if (latest === activeRevision && !changed) {
       if (stale) setError('')
       setStale(false)
     } else if (dialog || manage || manual) {
@@ -335,6 +360,7 @@ export function Workspace({
   })
   useEffect(() => {
     const active = requests.current
+    const sessionRef = editorSessionRef
     void load(preferences(prefKey))
     let timer: number
     const soon = () => {
@@ -369,6 +395,7 @@ export function Workspace({
     window.addEventListener('keydown', shortcut)
     return () => {
       active.sequence++
+      sessionRef.current++
       window.clearTimeout(timer)
       window.clearInterval(interval)
       window.removeEventListener('focus', soon)
@@ -399,10 +426,13 @@ export function Workspace({
   async function current() {
     if (disabled || !navigator.onLine) return false
     const seq = requests.current.sequence
+    const expectedRevision =
+      dialog === 'export' && exportData ? exportData.revision : data?.revision
     try {
       const latest = await revision()
       if (seq !== requests.current.sequence || !navigator.onLine) return false
-      if (latest === data?.revision) return true
+      setLatestRevision((prev) => (prev === null ? latest : Math.max(prev, latest)))
+      if (latest === expectedRevision) return true
       setChanged(true)
     } catch {
       if (seq !== requests.current.sequence) return false
@@ -526,11 +556,18 @@ export function Workspace({
   const account = data?.accounts.find((a) => a.id === scope.accountId)
   const close = () => {
     requests.current.sequence++
+    editorSessionRef.current++
+    const needsSyncAfterClose =
+      changed ||
+      categoriesMutatedRef.current ||
+      Boolean(exportData && data && exportData.revision !== data.revision) ||
+      Boolean(latestRevision !== null && data && latestRevision > data.revision)
+    categoriesMutatedRef.current = false
     setDialog(null)
     setExportData(null)
     setManage(undefined)
     setCopied('')
-    if (changed && navigator.onLine) void load(scope, false, [], true)
+    if (needsSyncAfterClose && navigator.onLine) void load(scope, false, [], true)
   }
   const disabled = loading || !online || stale
   let notice = ''
@@ -555,34 +592,25 @@ export function Workspace({
           </small>
         </div>
         <div className="actions">
-          <button
-            title="Refresh glossary"
-            className="icon"
+          <IconButton
+            tooltip={UI_LABELS.refreshGlossary}
+            ariaLabel={UI_LABELS.refreshGlossary}
+            align="end"
             disabled={loading || !online}
             onClick={() => load(scope, false, [], false, true)}
           >
-            <RefreshCw />
-          </button>
-          {data && canCats && (
-            <button
-              className="icon"
-              disabled={disabled}
-              title="Categories"
-              aria-label="Categories"
-              onClick={() => setDialog('categories')}
-            >
-              <Tag />
-            </button>
-          )}
+            <RefreshCw aria-hidden="true" />
+          </IconButton>
           {data && canTrash && (
-            <button
-              className="icon"
+            <IconButton
+              tooltip={UI_LABELS.recycleBin}
+              ariaLabel={UI_LABELS.recycleBin}
+              align="end"
               disabled={disabled}
-              title="Recycle bin"
               onClick={() => setManage('trash')}
             >
-              <Trash2 />
-            </button>
+              <Trash2 aria-hidden="true" />
+            </IconButton>
           )}
           {account && (
             <>
@@ -602,7 +630,7 @@ export function Workspace({
                 <button
                   className="primary"
                   disabled={disabled}
-                  onClick={() => setDialog({ kind: 'term' })}
+                  onClick={() => openEditor({ kind: 'term' })}
                 >
                   <Plus />
                   Add term
@@ -629,7 +657,7 @@ export function Workspace({
                     <button
                       disabled={disabled}
                       className="primary"
-                      onClick={() => setDialog({ kind: 'account' })}
+                      onClick={() => openEditor({ kind: 'account' })}
                     >
                       <Plus />
                       Add account
@@ -656,7 +684,7 @@ export function Workspace({
                       kind="account"
                       id={scope.accountId}
                       items={data.accounts}
-                      edit={setDialog}
+                      edit={openEditor}
                       choose={(accountId) => change({ ...scope, accountId, productId: null })}
                     />
                   </div>
@@ -668,7 +696,7 @@ export function Workspace({
                       kind="product"
                       id={scope.productId}
                       items={data.products}
-                      edit={setDialog}
+                      edit={openEditor}
                       choose={selectProduct}
                     />
                   </div>
@@ -710,15 +738,16 @@ export function Workspace({
                         </select>
                       </div>
                       {canPairs && (
-                        <button
-                          className="icon"
-                          disabled={disabled}
+                        <IconButton
+                          tooltip={UI_LABELS.addLanguagePair}
                           title="Change languages"
-                          aria-label={UI_LABELS.addLanguagePair}
+                          ariaLabel={UI_LABELS.addLanguagePair}
+                          align="end"
+                          disabled={disabled}
                           onClick={() => setDialog('languages')}
                         >
                           <Plus aria-hidden="true" />
-                        </button>
+                        </IconButton>
                       )}
                     </div>
                   </div>
@@ -737,18 +766,28 @@ export function Workspace({
                           setQuery(e.target.value)
                           setCount(100)
                         }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape' && query) {
+                            e.preventDefault()
+                            setQuery('')
+                            setCount(100)
+                          }
+                        }}
                       />
                       {query ? (
-                        <button
-                          className="icon"
-                          title="Clear search"
+                        <IconButton
+                          tooltip="Clear search"
+                          ariaLabel="Clear search"
+                          align="end"
+                          className="search-clear"
                           onClick={() => {
                             setQuery('')
                             setCount(100)
+                            search.current?.focus()
                           }}
                         >
-                          <X />
-                        </button>
+                          <X aria-hidden="true" />
+                        </IconButton>
                       ) : (
                         <kbd>{apple ? '⌘' : 'Ctrl'} K</kbd>
                       )}
@@ -873,64 +912,43 @@ export function Workspace({
                                     }
                                   />
                                 </td>
-                                <td>
+                                <td className="col-source">
                                   <div className="source-cell">
-                                    <button
+                                    <IconButton
                                       id={'expand-' + t.id}
-                                      type="button"
-                                      className="icon chevron"
-                                      aria-expanded={isOpen}
-                                      aria-controls={'details-' + t.id}
-                                      aria-label={
+                                      tooltip={isOpen ? 'Collapse details' : 'Expand details'}
+                                      ariaLabel={
                                         (isOpen ? 'Collapse' : 'Expand') +
                                         ' details for ' +
                                         t.source
                                       }
-                                      title={isOpen ? 'Collapse details' : 'Expand details'}
+                                      position="top"
+                                      align="start"
+                                      className="chevron"
+                                      aria-expanded={isOpen}
+                                      aria-controls={'details-' + t.id}
                                       onClick={(e) => {
                                         e.stopPropagation()
                                         toggleExpanded(t.id)
                                       }}
                                     >
                                       <ChevronRight aria-hidden="true" />
-                                    </button>
-                                    <span dir="auto" lang={t.sourceLocale}>
+                                    </IconButton>
+                                    <span dir="auto" lang={t.sourceLocale} className="source-text">
                                       {t.source}
                                     </span>
-                                    {pos && (
-                                      <span className="pos-wrap" data-no-accordion="true">
-                                        <button
-                                          type="button"
-                                          className="pos-badge"
-                                          aria-describedby={'pos-tip-' + t.id}
-                                          aria-label={'Part of speech: ' + pos.label}
-                                          onClick={(e) => e.stopPropagation()}
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Escape') e.currentTarget.blur()
-                                          }}
-                                        >
-                                          {pos.abbrev}
-                                        </button>
-                                        <span
-                                          id={'pos-tip-' + t.id}
-                                          role="tooltip"
-                                          className="pos-tooltip"
-                                        >
-                                          {pos.label}
-                                        </span>
-                                      </span>
-                                    )}
+                                    {pos && <PosBadge abbrev={pos.abbrev} label={pos.label} />}
                                   </div>
                                 </td>
-                                <td>
+                                <td className="col-target">
                                   <div className="target">
-                                    <span dir="auto" lang={t.targetLocale}>
+                                    <span dir="auto" lang={t.targetLocale} className="target-text">
                                       {t.target}
                                     </span>
-                                    <button
+                                    <IconButton
+                                      tooltip={copied === t.id ? 'Copied' : 'Copy target'}
                                       title="Copy target"
-                                      disabled={disabled}
-                                      aria-label={
+                                      ariaLabel={
                                         'Copy target for ' +
                                         t.source +
                                         ' · ' +
@@ -938,7 +956,10 @@ export function Workspace({
                                         ' · ' +
                                         prodText
                                       }
-                                      className="icon"
+                                      position="top"
+                                      align="end"
+                                      className={copied === t.id ? 'copied-btn' : undefined}
+                                      disabled={disabled}
                                       onClick={(e) => {
                                         e.stopPropagation()
                                         void copy(t.target, t.id)
@@ -949,29 +970,29 @@ export function Workspace({
                                       ) : (
                                         <Copy aria-hidden="true" />
                                       )}
-                                    </button>
+                                    </IconButton>
                                   </div>
                                 </td>
-                                <td>
+                                <td className="col-category">
                                   <span className="chip category">
                                     <bdi>{catText}</bdi>
                                   </span>
                                 </td>
-                                <td>
+                                <td className="col-product">
                                   <span className={t.productId ? 'chip' : 'chip general'}>
                                     {!t.productId && <Globe2 aria-hidden="true" />}
                                     <bdi>{prodText}</bdi>
                                   </span>
                                 </td>
                                 {showAccountColumn && (
-                                  <td dir="auto">
+                                  <td dir="auto" className="col-account">
                                     {data.accounts.find((a) => a.id === t.accountId)?.name ?? ''}
                                   </td>
                                 )}
                                 <td className="row-actions">
-                                  <button
-                                    title="Term history"
-                                    aria-label={
+                                  <IconButton
+                                    tooltip="Term history"
+                                    ariaLabel={
                                       'Term history for ' +
                                       t.source +
                                       ' · ' +
@@ -979,8 +1000,9 @@ export function Workspace({
                                       ' · ' +
                                       prodText
                                     }
+                                    position="top"
+                                    align="end"
                                     disabled={disabled}
-                                    className="icon"
                                     onClick={(e) => {
                                       e.stopPropagation()
                                       setEntry(t)
@@ -988,11 +1010,11 @@ export function Workspace({
                                     }}
                                   >
                                     <History aria-hidden="true" />
-                                  </button>
+                                  </IconButton>
                                   {canEditEntry(profile, t) && (
-                                    <button
-                                      title="Edit term"
-                                      aria-label={
+                                    <IconButton
+                                      tooltip="Edit term"
+                                      ariaLabel={
                                         'Edit term for ' +
                                         t.source +
                                         ' · ' +
@@ -1000,15 +1022,16 @@ export function Workspace({
                                         ' · ' +
                                         prodText
                                       }
+                                      position="top"
+                                      align="end"
                                       disabled={disabled}
-                                      className="icon"
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        setDialog({ kind: 'term', row: t })
+                                        openEditor({ kind: 'term', row: t })
                                       }}
                                     >
                                       <Pencil aria-hidden="true" />
-                                    </button>
+                                    </IconButton>
                                   )}
                                 </td>
                               </tr>
@@ -1205,6 +1228,9 @@ export function Workspace({
                     <span>
                       {Math.min(rows.length, count)} of {rows.length}{' '}
                       {rows.length === 1 ? 'term' : 'terms'}
+                      {query.trim() && terms.length !== rows.length
+                        ? ` (${terms.length} in scope)`
+                        : ''}
                     </span>
                     {rows.length > count && (
                       <button onClick={() => setCount(count + 100)}>Show more</button>
@@ -1221,6 +1247,8 @@ export function Workspace({
             <SyncNotice.Provider value={manual ? '' : notice}>
               {dialog && typeof dialog === 'object' && (
                 <Editor
+                  key={editorSessionId}
+                  sessionId={editorSessionId}
                   edit={dialog}
                   profile={profile}
                   data={data}
@@ -1228,6 +1256,63 @@ export function Workspace({
                   close={close}
                   saved={saved}
                   online={!disabled}
+                  networkOnline={online && !loading}
+                  workspaceChanged={stale || changed}
+                  latestServerRevision={latestRevision}
+                  onRevisionObserved={(rev) => {
+                    setLatestRevision((prev) => (prev === null ? rev : Math.max(prev, rev)))
+                  }}
+                  onCategoriesUpdated={(sessionId, reqScope, categories, archivedCategories) => {
+                    // Guard against late async responses from a closed editor or another scope.
+                    // Never advance data.revision here: reviewedRevision must remain bound
+                    // to the exact terminology snapshot the user reviewed.
+                    if (
+                      sessionId !== editorSessionRef.current ||
+                      !dialogRef.current ||
+                      typeof dialogRef.current !== 'object' ||
+                      reqScope.sourceLocale !== scopeRef.current.sourceLocale ||
+                      reqScope.targetLocale !== scopeRef.current.targetLocale
+                    ) {
+                      return
+                    }
+                    categoriesMutatedRef.current = true
+                    setData((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            categories,
+                            archivedCategories: archivedCategories ?? prev.archivedCategories,
+                          }
+                        : prev,
+                    )
+                  }}
+                  onAdoptSnapshot={(sessionId, reqScope, fresh) => {
+                    if (
+                      sessionId !== editorSessionRef.current ||
+                      !dialogRef.current ||
+                      typeof dialogRef.current !== 'object' ||
+                      reqScope.accountId !== scopeRef.current.accountId ||
+                      reqScope.sourceLocale !== scopeRef.current.sourceLocale ||
+                      reqScope.targetLocale !== scopeRef.current.targetLocale ||
+                      fresh.accountId !== scopeRef.current.accountId
+                    ) {
+                      return
+                    }
+                    requests.current.sequence++
+                    setData(fresh)
+                    setLatestRevision((prev) =>
+                      prev === null ? fresh.revision : Math.max(prev, fresh.revision),
+                    )
+                    if (
+                      scopeRef.current.productId &&
+                      !fresh.products.some((p) => p.id === scopeRef.current.productId)
+                    ) {
+                      setScope((prev) => ({ ...prev, productId: null }))
+                    }
+                    setStale(false)
+                    setChanged(false)
+                    setError('')
+                  }}
                 />
               )}
               {dialog === 'languages' && canPairs && (
@@ -1273,6 +1358,14 @@ export function Workspace({
                   setImportActive={(active) => {
                     importActive.current = active
                   }}
+                  onOpenCategories={
+                    canCats
+                      ? () => {
+                          setManage(undefined)
+                          setDialog('categories')
+                        }
+                      : undefined
+                  }
                   close={close}
                   refresh={() => load(scope)}
                 />
@@ -1329,6 +1422,13 @@ function LanguageDialog({
   const [targetVal, setTargetVal] = useState(scope.targetLocale)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   async function applyPair(srcRaw: string, tgtRaw: string) {
     if (disabled || busy) return
@@ -1349,12 +1449,15 @@ function LanguageDialog({
           targetLocale,
         })
       } catch (err) {
+        if (!mountedRef.current) return
         setError(explain(err))
         setBusy(false)
         return
       }
+      if (!mountedRef.current) return
       setBusy(false)
     }
+    if (!mountedRef.current) return
     change({ ...scope, sourceLocale, targetLocale })
   }
 

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { Dialog } from './Editor'
 import { LocaleCombobox } from './LocaleCombobox'
+import { IconButton } from './Tooltip'
 import {
   AdminApiError,
   createAdminUser,
@@ -566,7 +567,8 @@ export function UsersPage({ currentUserId, online }: Props) {
           <strong>Administrator permissions (immutable)</strong>
           <small className="field-hint">
             Administrators always retain full glossary, catalog, user administration, permission
-            assignment, terminology audit, and permanent deletion privileges.
+            assignment, {UI_LABELS.terminologyAuditTab}, {UI_LABELS.accessAuditTab}, and permanent
+            deletion privileges.
           </small>
         </section>
       )
@@ -833,26 +835,26 @@ export function UsersPage({ currentUserId, online }: Props) {
                     </div>
                   </div>
                   <div className="actions">
-                    <button
-                      type="button"
-                      className="icon"
-                      title="Edit scope permissions"
-                      aria-label={`Edit scope assignment ${idx + 1}`}
+                    <IconButton
+                      tooltip="Edit scope permissions"
+                      ariaLabel={`Edit scope assignment ${idx + 1}`}
+                      position="top"
+                      align="end"
                       disabled={busy}
                       onClick={() => startEditGrant(idx)}
                     >
                       <Pencil aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon"
-                      title="Remove scope assignment"
-                      aria-label={`Remove scope assignment ${idx + 1}`}
+                    </IconButton>
+                    <IconButton
+                      tooltip="Remove scope assignment"
+                      ariaLabel={`Remove scope assignment ${idx + 1}`}
+                      position="top"
+                      align="end"
                       disabled={busy}
                       onClick={() => removeGrantRow(idx)}
                     >
                       <Trash2 aria-hidden="true" />
-                    </button>
+                    </IconButton>
                   </div>
                 </li>
               )
@@ -892,16 +894,27 @@ export function UsersPage({ currentUserId, online }: Props) {
           </small>
         </div>
         <div className="actions">
-          <button
-            type="button"
-            className="icon"
-            title="Refresh users"
-            aria-label="Refresh users"
+          {(search || statusFilter !== 'all' || roleFilter !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('')
+                setStatusFilter('all')
+                setRoleFilter('all')
+              }}
+            >
+              Reset filters
+            </button>
+          )}
+          <IconButton
+            tooltip="Refresh users"
+            ariaLabel="Refresh users"
+            align="end"
             disabled={loading || !online}
             onClick={() => void loadDirectory()}
           >
             <RefreshCw aria-hidden="true" />
-          </button>
+          </IconButton>
           <button type="button" className="primary" disabled={!online} onClick={openCreate}>
             <UserPlus aria-hidden="true" />
             {UI_LABELS.addUser}
@@ -981,48 +994,48 @@ export function UsersPage({ currentUserId, online }: Props) {
                       </small>
                     </div>
                     <div className="actions">
-                      <button
-                        type="button"
-                        className="icon"
-                        title={`Edit ${u.displayName}`}
-                        aria-label={`Edit user ${u.displayName}`}
+                      <IconButton
+                        tooltip="Edit user"
+                        ariaLabel={`Edit user ${u.displayName}`}
+                        position="top"
+                        align="end"
                         disabled={!online}
                         onClick={() => openEdit(u)}
                       >
                         <Pencil aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon"
-                        title={`Reset password for ${u.displayName}`}
-                        aria-label={`Reset password for ${u.displayName}`}
+                      </IconButton>
+                      <IconButton
+                        tooltip="Reset password"
+                        ariaLabel={`Reset password for ${u.displayName}`}
+                        position="top"
+                        align="end"
                         disabled={!online}
                         onClick={() => openReset(u)}
                       >
                         <KeyRound aria-hidden="true" />
-                      </button>
+                      </IconButton>
                       {u.active ? (
-                        <button
-                          type="button"
-                          className="icon"
-                          title={`Suspend ${u.displayName}`}
-                          aria-label={`Suspend user ${u.displayName}`}
+                        <IconButton
+                          tooltip={isSelf ? 'Cannot suspend own account' : 'Suspend user'}
+                          ariaLabel={`Suspend user ${u.displayName}`}
+                          position="top"
+                          align="end"
                           disabled={!online || isSelf}
                           onClick={() => openSuspend(u)}
                         >
                           <ShieldAlert aria-hidden="true" />
-                        </button>
+                        </IconButton>
                       ) : (
-                        <button
-                          type="button"
-                          className="icon"
-                          title={`Reactivate ${u.displayName}`}
-                          aria-label={`Reactivate user ${u.displayName}`}
+                        <IconButton
+                          tooltip="Reactivate user"
+                          ariaLabel={`Reactivate user ${u.displayName}`}
+                          position="top"
+                          align="end"
                           disabled={!online}
                           onClick={() => openReactivate(u)}
                         >
                           <ShieldCheck aria-hidden="true" />
-                        </button>
+                        </IconButton>
                       )}
                     </div>
                   </div>
@@ -1115,20 +1128,24 @@ export function UsersPage({ currentUserId, online }: Props) {
                         >
                           Generate
                         </button>
-                        <button
-                          type="button"
-                          className="icon"
+                        <IconButton
+                          tooltip={copiedPw ? 'Copied' : 'Copy temporary password'}
                           title="Copy temporary password"
-                          aria-label="Copy temporary password"
+                          ariaLabel="Copy temporary password"
+                          position="top"
+                          align="end"
+                          className={copiedPw ? 'copied-btn' : undefined}
                           onClick={() => void copyTempPassword()}
                         >
                           {copiedPw ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-                        </button>
+                        </IconButton>
                       </div>
                     </label>
                     <small className="field-hint">
-                      Minimum 12 characters with uppercase, lowercase, and a number or symbol. The
-                      backend blocks workspace access until the user sets a new password.
+                      Minimum 6 characters (up to 72 UTF-8 bytes; non-ASCII characters count as more
+                      than 1 byte). Automatically generated temporary passwords remain strong by
+                      default. The backend blocks workspace access until the user sets a new
+                      password.
                     </small>
                   </div>
                 )}
@@ -1161,17 +1178,23 @@ export function UsersPage({ currentUserId, online }: Props) {
                     >
                       Generate
                     </button>
-                    <button
-                      type="button"
-                      className="icon"
+                    <IconButton
+                      tooltip={copiedPw ? 'Copied' : 'Copy temporary password'}
                       title="Copy temporary password"
-                      aria-label="Copy temporary password"
+                      ariaLabel="Copy temporary password"
+                      position="top"
+                      align="end"
+                      className={copiedPw ? 'copied-btn' : undefined}
                       onClick={() => void copyTempPassword()}
                     >
                       {copiedPw ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-                    </button>
+                    </IconButton>
                   </div>
                 </label>
+                <small className="field-hint">
+                  Minimum 6 characters (up to 72 UTF-8 bytes; non-ASCII characters count as more than
+                  1 byte). Generated temporary passwords remain strong by default.
+                </small>
               </div>
             )}
 

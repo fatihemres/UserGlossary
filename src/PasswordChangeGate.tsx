@@ -63,7 +63,8 @@ export function PasswordChangeGate({ displayName, online, onCompleted, onSignOut
             />
           </label>
           <small className="field-hint">
-            Use at least 12 characters with uppercase, lowercase, and a number or symbol.
+            Use at least 6 characters (up to 72 UTF-8 bytes; non-ASCII characters count as more than
+            1 byte).
           </small>
           {strengthError && <p role="alert">{strengthError}</p>}
           <label>

@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Archive, Pencil, Plus } from 'lucide-react'
 import { Dialog } from './Editor'
+import { IconButton } from './Tooltip'
 import { explain, write } from './api'
 import { validField } from './domain/glossary'
 import type { Category } from './domain/model'
@@ -26,6 +27,13 @@ export function CategoriesDialog({ categories, online, close, refresh }: Props) 
   const [confirmReassign, setConfirmReassign] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   function resetList() {
     setView({ mode: 'list' })
@@ -69,8 +77,10 @@ export function CategoriesDialog({ categories, online, close, refresh }: Props) 
           reassignToGeneral: confirmReassign,
         })
       }
+      if (!mountedRef.current) return
       refresh()
     } catch (err) {
+      if (!mountedRef.current) return
       const msg = (err as { message?: unknown })?.message
       if (view.mode === 'archive' && msg === 'Active dependents' && !needsReassign) {
         setNeedsReassign(true)
@@ -135,11 +145,11 @@ export function CategoriesDialog({ categories, online, close, refresh }: Props) 
                     </div>
                     {!c.isDefault && (
                       <div className="actions">
-                        <button
-                          type="button"
-                          className="icon"
-                          title={'Edit ' + c.name}
-                          aria-label={'Edit category ' + c.name}
+                        <IconButton
+                          tooltip="Edit category"
+                          ariaLabel={'Edit category ' + c.name}
+                          position="top"
+                          align="end"
                           disabled={!online}
                           onClick={() => {
                             setName(c.name)
@@ -149,12 +159,12 @@ export function CategoriesDialog({ categories, online, close, refresh }: Props) 
                           }}
                         >
                           <Pencil aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          className="icon"
-                          title={'Archive ' + c.name}
-                          aria-label={'Archive category ' + c.name}
+                        </IconButton>
+                        <IconButton
+                          tooltip="Archive category"
+                          ariaLabel={'Archive category ' + c.name}
+                          position="top"
+                          align="end"
                           disabled={!online}
                           onClick={() => {
                             setNeedsReassign(false)
@@ -164,7 +174,7 @@ export function CategoriesDialog({ categories, online, close, refresh }: Props) 
                           }}
                         >
                           <Archive aria-hidden="true" />
-                        </button>
+                        </IconButton>
                       </div>
                     )}
                   </div>

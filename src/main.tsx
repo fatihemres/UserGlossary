@@ -16,6 +16,7 @@ import type { MemberProfile } from './domain/model'
 import { isAdmin, ROLE_LABELS } from './domain/permissions'
 import { isAdminRoute, navigateTo, parseRoute, ROUTE_HASH, type AppRoute } from './domain/routes'
 import { PasswordChangeGate } from './PasswordChangeGate'
+import { IconButton } from './Tooltip'
 import { Workspace } from './Workspace'
 import { UsersPage } from './UsersPage'
 import { TerminologyAuditPage } from './TerminologyAuditPage'
@@ -380,9 +381,9 @@ function App() {
               <span className={`chip role-${profile.role}`}>{ROLE_LABELS[profile.role]}</span>
             )}
             <ThemePicker />
-            <button className="icon" title="Sign out" onClick={signOutManually}>
-              <LogOut />
-            </button>
+            <IconButton tooltip="Sign out" align="end" onClick={signOutManually}>
+              <LogOut aria-hidden="true" />
+            </IconButton>
           </div>
         </div>
       </header>

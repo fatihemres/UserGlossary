@@ -819,12 +819,23 @@ export function canPromoteEntryToCustomer(
   )
 }
 
+const utf8Encoder = new TextEncoder()
+export const PASSWORD_MIN_CODE_POINTS = 6
+export const PASSWORD_MAX_UTF8_BYTES = 72
+
+/**
+ * Simplified V2.1 password policy aligned with verified Supabase GoTrue limits:
+ * - Minimum 6 Unicode code points (matches GoTrue utf8.RuneCountInString).
+ * - Maximum 72 UTF-8 bytes (matches GoTrue / bcrypt hard byte limit).
+ * - No mandatory character-class requirements (uppercase/lowercase/digit/symbol).
+ * Auto-generated temporary passwords remain strong via generateTemporaryPassword().
+ */
 export function validatePasswordStrength(password: string): string | null {
   if (!password) return 'Password is required.'
-  if (password.length < 12 || password.length > 128)
-    return 'Use between 12 and 128 characters.'
-  if (!/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9\W_]/.test(password))
-    return 'Include uppercase, lowercase, and at least one number or symbol.'
+  if (Array.from(password).length < PASSWORD_MIN_CODE_POINTS)
+    return 'Password must be at least 6 characters.'
+  if (utf8Encoder.encode(password).length > PASSWORD_MAX_UTF8_BYTES)
+    return 'Password must be 72 UTF-8 bytes or fewer (up to 72 ASCII characters; fewer for multi-byte characters).'
   return null
 }
 

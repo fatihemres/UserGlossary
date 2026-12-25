@@ -66,6 +66,7 @@ type Props = {
   entries: Entry[]
   online: boolean
   setImportActive?: (active: boolean) => void
+  onOpenCategories?: () => void
   close: () => void
   refresh: () => void
 }
@@ -121,6 +122,7 @@ export function Management({
   entries,
   online,
   setImportActive,
+  onOpenCategories,
   close,
   refresh,
 }: Props) {
@@ -936,7 +938,7 @@ export function Management({
               <p>
                 This action is Admin-only and cannot be undone. The active and archived glossary
                 record will be permanently removed, while an independent permanent-deletion audit
-                record is preserved in Terminology Audit History.
+                record is preserved in {UI_LABELS.terminologyAuditTab}.
               </p>
               <label className="checkbox-inline">
                 <input
@@ -972,17 +974,27 @@ export function Management({
             </footer>
           </section>
         )}
-        {mode === 'trash' && account && !history && !restore && !permDelete && canTrashTerms && canTrashCatalog && (
-          <button
-            disabled={!online}
-            onClick={() => {
-              setCatalog(!catalog)
-              setList(undefined)
-              setError('')
-            }}
-          >
-            {catalog ? 'Archived terms' : 'Archived accounts, products and categories'}
-          </button>
+        {mode === 'trash' && !history && !restore && !permDelete && (
+          <div className="actions trash-actions">
+            {account && canTrashTerms && canTrashCatalog && (
+              <button
+                type="button"
+                disabled={!online}
+                onClick={() => {
+                  setCatalog(!catalog)
+                  setList(undefined)
+                  setError('')
+                }}
+              >
+                {catalog ? 'Archived terms' : 'Archived accounts, products and categories'}
+              </button>
+            )}
+            {canCreateCats && onOpenCategories && (
+              <button type="button" disabled={!online} onClick={onOpenCategories}>
+                {UI_LABELS.manageCategories}
+              </button>
+            )}
+          </div>
         )}
         {mode === 'import' && (
           <>

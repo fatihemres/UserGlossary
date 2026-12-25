@@ -40,12 +40,13 @@ function sanitizePermissionMap(raw, scopeOnly) {
   return out
 }
 
+const utf8Encoder = new TextEncoder()
+
 function validatePassword(pw) {
-  if (typeof pw !== 'string') return 'Password is required.'
-  if (pw.length < 12 || pw.length > 128) return 'Password must be between 12 and 128 characters.'
-  if (!/[a-z]/.test(pw) || !/[A-Z]/.test(pw) || !/[0-9\W_]/.test(pw)) {
-    return 'Password must include uppercase, lowercase, and at least one number or symbol.'
-  }
+  if (typeof pw !== 'string' || !pw) return 'Password is required.'
+  if (Array.from(pw).length < 6) return 'Password must be at least 6 characters.'
+  if (utf8Encoder.encode(pw).length > 72)
+    return 'Password must be 72 UTF-8 bytes or fewer (up to 72 ASCII characters; fewer for multi-byte characters).'
   return null
 }
 

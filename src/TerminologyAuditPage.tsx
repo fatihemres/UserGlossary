@@ -9,6 +9,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Dialog } from './Editor'
+import { IconButton } from './Tooltip'
 import {
   explain,
   listAdminUsers,
@@ -486,21 +487,20 @@ export function TerminologyAuditPage({ online }: Props) {
               Reset filters
             </button>
           )}
-          <button
-            type="button"
-            className="icon"
-            title="Refresh terminology audit"
-            aria-label="Refresh terminology audit"
+          <IconButton
+            tooltip="Refresh terminology log"
+            ariaLabel="Refresh terminology log"
+            align="end"
             disabled={loading || !online}
             onClick={() => void loadPage()}
           >
             <RefreshCw aria-hidden="true" />
-          </button>
+          </IconButton>
         </div>
       </div>
 
       {!online && (
-        <p role="alert">Offline. Reconnect to inspect terminology audit records.</p>
+        <p role="alert">Offline. Reconnect to inspect terminology log records.</p>
       )}
       {banner && <p role="status">{banner}</p>}
       {error && <p role="alert">{error}</p>}
@@ -508,7 +508,7 @@ export function TerminologyAuditPage({ online }: Props) {
       <section className="card admin-page-card">
         <div className="term-audit-filters">
           <input
-            aria-label="Search terminology audit"
+            aria-label="Search terminology log"
             placeholder="Search source, target, notes, actor…"
             value={query}
             onChange={(e) => {
@@ -517,7 +517,7 @@ export function TerminologyAuditPage({ online }: Props) {
             }}
           />
           <select
-            aria-label="Filter audit by user"
+            aria-label="Filter terminology log by user"
             value={userId}
             onChange={(e) => {
               setUserId(e.target.value)
@@ -532,7 +532,7 @@ export function TerminologyAuditPage({ online }: Props) {
             ))}
           </select>
           <select
-            aria-label="Filter audit by action"
+            aria-label="Filter terminology log by action"
             value={action}
             onChange={(e) => {
               setAction(e.target.value)
@@ -547,7 +547,7 @@ export function TerminologyAuditPage({ online }: Props) {
             <option value="permanent_delete">Permanently deleted</option>
           </select>
           <select
-            aria-label="Filter audit by operation"
+            aria-label="Filter terminology log by operation"
             value={operationSource}
             onChange={(e) => {
               setOperationSource(e.target.value)
@@ -564,7 +564,7 @@ export function TerminologyAuditPage({ online }: Props) {
             <option value="category_reassign">Category reassignments</option>
           </select>
           <select
-            aria-label="Filter audit by account"
+            aria-label="Filter terminology log by account"
             value={accountId}
             onChange={(e) => {
               setAccountId(e.target.value)
@@ -581,7 +581,7 @@ export function TerminologyAuditPage({ online }: Props) {
           <div className="audit-date-pair">
             <input
               type="date"
-              aria-label="Filter audit from date"
+              aria-label="Filter terminology log from date"
               value={dateFrom}
               onChange={(e) => {
                 setDateFrom(e.target.value)
@@ -590,7 +590,7 @@ export function TerminologyAuditPage({ online }: Props) {
             />
             <input
               type="date"
-              aria-label="Filter audit to date"
+              aria-label="Filter terminology log to date"
               value={dateTo}
               onChange={(e) => {
                 setDateTo(e.target.value)
@@ -601,7 +601,7 @@ export function TerminologyAuditPage({ online }: Props) {
         </div>
 
         {loading ? (
-          <p role="status">Loading terminology audit…</p>
+          <p role="status">Loading terminology log…</p>
         ) : result.items.length === 0 ? (
           <p>No terminology activity matches the current filters.</p>
         ) : (
@@ -619,7 +619,7 @@ export function TerminologyAuditPage({ online }: Props) {
           </small>
           <div className="actions">
             <select
-              aria-label="Audit items per page"
+              aria-label="Terminology log items per page"
               value={pageSize}
               onChange={(e) => {
                 setPageSize(Number(e.target.value))
@@ -673,7 +673,7 @@ export function TerminologyAuditPage({ online }: Props) {
               <p>
                 This action is Admin-only and cannot be undone. The glossary record will be
                 permanently removed while an independent permanent-deletion audit record and full
-                historical snapshot are preserved in Terminology Audit.
+                historical snapshot are preserved in {UI_LABELS.terminologyAuditTab}.
               </p>
               <label className="checkbox-inline">
                 <input

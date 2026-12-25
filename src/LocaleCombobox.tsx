@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
+import { suppressNextDialogCancel } from './Tooltip'
 import { describeLocale, filterLocaleOptions, type LocaleOption } from './domain/locales'
 import { locale } from './domain/model'
 
@@ -142,6 +143,7 @@ export function LocaleCombobox({
             } else if (e.key === 'Escape' && open) {
               e.preventDefault()
               e.stopPropagation()
+              suppressNextDialogCancel()
               setOpen(false)
               setTyping(false)
             } else if (e.key === 'Tab') {

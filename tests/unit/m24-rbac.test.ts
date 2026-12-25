@@ -151,13 +151,40 @@ describe('M2.4 RBAC permissions & password helpers', () => {
     ).toBe(true)
   })
 
-  it('validates and generates strong temporary passwords and formats grant summaries', () => {
-    expect(validatePasswordStrength('short1A')).toContain('12')
-    expect(validatePasswordStrength('alllowercase1234')).toContain('uppercase')
-    expect(validatePasswordStrength('ALLUPPERCASE1234')).toContain('lowercase')
-    expect(validatePasswordStrength('NoNumbersOrSymbols')).toContain('number or symbol')
+  it('validates simplified 6-code-point / 72-UTF-8-byte password policy, generates strong temporary passwords, and formats grant summaries', () => {
+    // Minimum 6 Unicode code points (ASCII, Turkish, Arabic, Emoji)
+    expect(validatePasswordStrength('')).toContain('required')
+    expect(validatePasswordStrength('12345')).toContain('6')
+    expect(validatePasswordStrength('çğıöş')).toContain('6')
+    expect(validatePasswordStrength('مرحبا')).toContain('6')
+    // 3 emoji = 3 code points, JS .length === 6, 12 UTF-8 bytes -> rejected!
+    expect(validatePasswordStrength('😀😀😀')).toContain('6')
+    expect(validatePasswordStrength('😀😀😀😀😀')).toContain('6')
+
+    expect(validatePasswordStrength('abcdef')).toBeNull()
+    expect(validatePasswordStrength('123456')).toBeNull()
+    expect(validatePasswordStrength('ALLUPPERCASE')).toBeNull()
+    expect(validatePasswordStrength('çğıöşü')).toBeNull()
+    expect(validatePasswordStrength('مرحباا')).toBeNull()
+    expect(validatePasswordStrength('😀😀😀😀😀😀')).toBeNull()
+
+    // Maximum 72 UTF-8 bytes (exact boundary & overflow across ASCII, Turkish, Arabic, Emoji)
+    expect(validatePasswordStrength('a'.repeat(72))).toBeNull()
+    expect(validatePasswordStrength('a'.repeat(73))).toContain('72')
+    expect(validatePasswordStrength('ü'.repeat(36))).toBeNull() // 72 UTF-8 bytes
+    expect(validatePasswordStrength('ü'.repeat(37))).toContain('72') // 74 UTF-8 bytes
+    expect(validatePasswordStrength('م'.repeat(36))).toBeNull() // 72 UTF-8 bytes
+    expect(validatePasswordStrength('م'.repeat(37))).toContain('72') // 74 UTF-8 bytes
+    expect(validatePasswordStrength('😀'.repeat(18))).toBeNull() // 72 UTF-8 bytes
+    expect(validatePasswordStrength('😀'.repeat(19))).toContain('72') // 76 UTF-8 bytes
+
     const generated = generateTemporaryPassword()
-    expect(generated.length).toBeGreaterThanOrEqual(16)
+    expect(Array.from(generated).length).toBeGreaterThanOrEqual(16)
+    expect(new TextEncoder().encode(generated).length).toBeLessThanOrEqual(72)
+    expect(/[A-Z]/.test(generated)).toBe(true)
+    expect(/[a-z]/.test(generated)).toBe(true)
+    expect(/[0-9]/.test(generated)).toBe(true)
+    expect(/[^A-Za-z0-9]/.test(generated)).toBe(true)
     expect(validatePasswordStrength(generated)).toBeNull()
 
     const summary = describeGrants(
