@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { RotateCcw, ShieldCheck } from 'lucide-react'
 import {
   resolveTurnstileWidgetSize,
@@ -29,6 +29,11 @@ type TurnstileApi = {
   remove: (widgetId?: string) => void
 }
 
+type MountedWidget = {
+  id: string
+  api: TurnstileApi
+}
+
 declare global {
   interface Window {
     turnstile?: TurnstileApi
@@ -43,6 +48,16 @@ export class TurnstileScriptLoadError extends Error {
     this.name = 'TurnstileScriptLoadError'
     this.code = code
   }
+}
+
+function isValidTurnstileApi(value: unknown): value is TurnstileApi {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Partial<TurnstileApi>
+  return (
+    typeof candidate.render === 'function' &&
+    typeof candidate.reset === 'function' &&
+    typeof candidate.remove === 'function'
+  )
 }
 
 let scriptAttemptCounter = 0
@@ -67,7 +82,7 @@ export function loadTurnstileScript(options: {
       new TurnstileScriptLoadError('aborted', 'Turnstile script load was canceled.'),
     )
   }
-  if (window.turnstile && typeof window.turnstile.render === 'function') {
+  if (isValidTurnstileApi(window.turnstile)) {
     return Promise.resolve(window.turnstile)
   }
 
@@ -75,7 +90,10 @@ export function loadTurnstileScript(options: {
 
   return new Promise<TurnstileApi>((resolve, reject) => {
     const script = document.createElement('script')
-    script.src = TURNSTILE_SCRIPT_SRC
+    // Keep initial load on the canonical URL; bust in-flight Blink/MemoryCache coalescing on retries
+    // so a stalled prior request cannot block a fresh retry attempt.
+    script.src =
+      attemptId === 1 ? TURNSTILE_SCRIPT_SRC : `${TURNSTILE_SCRIPT_SRC}&retry=${attemptId}`
     script.async = true
     script.defer = true
     script.referrerPolicy = 'no-referrer'
@@ -125,7 +143,7 @@ export function loadTurnstileScript(options: {
         return
       }
       settled = true
-      if (window.turnstile && typeof window.turnstile.render === 'function') {
+      if (isValidTurnstileApi(window.turnstile)) {
         cleanup(false)
         resolve(window.turnstile)
       } else {
@@ -185,8 +203,8 @@ type Props = {
  * - Syncs Light/Dark theme dynamically with the app theme.
  * - Uses ResizeObserver on the actual widget container to switch between compact (<300px)
  *   and flexible (>=300px) modes without clipping or losing parent form drafts.
- * - Bounds script loading with timeout, AbortController cancellation, accessible retry,
- *   and strict late-response isolation.
+ * - Retains the exact Turnstile API instance that created each widget for reset and removal,
+ *   isolates delayed script execution, and safely remounts if ownership becomes inconsistent.
  */
 export function TurnstileWidget({
   siteKey,
@@ -199,7 +217,7 @@ export function TurnstileWidget({
   onStatusChange,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const widgetIdRef = useRef<string | null>(null)
+  const mountedWidgetRef = useRef<MountedWidget | null>(null)
   const onTokenChangeRef = useRef(onTokenChange)
   const onStatusChangeRef = useRef(onStatusChange)
   const [theme, setTheme] = useState<TurnstileTheme>(() => activeDocumentTheme())
@@ -211,6 +229,49 @@ export function TurnstileWidget({
 
   onTokenChangeRef.current = onTokenChange
   onStatusChangeRef.current = onStatusChange
+
+  const removeMountedWidget = useCallback(() => {
+    const mounted = mountedWidgetRef.current
+    mountedWidgetRef.current = null
+    if (mounted) {
+      try {
+        mounted.api.remove(mounted.id)
+      } catch {
+        // Ignore teardown errors if the provider already detached the widget.
+      }
+    }
+    containerRef.current?.replaceChildren()
+  }, [])
+
+  const resetOrRemount = useCallback(() => {
+    onTokenChangeRef.current(null)
+    if (!online) return
+    const mounted = mountedWidgetRef.current
+    const container = containerRef.current
+    const ownershipConsistent =
+      mounted !== null &&
+      isValidTurnstileApi(mounted.api) &&
+      mounted.api === window.turnstile &&
+      Boolean(container && container.childElementCount > 0)
+
+    if (mounted && ownershipConsistent) {
+      try {
+        setStatus('ready')
+        setMessage('')
+        mounted.api.reset(mounted.id)
+        return
+      } catch {
+        // Fall through to safe creator-owned teardown and clean remount.
+      }
+    }
+
+    // Widget ownership is inconsistent (e.g., delayed script replaced window.turnstile),
+    // container DOM was cleared, or reset failed: remove via exact creator API and remount.
+    removeMountedWidget()
+    setStatus('loading')
+    setMessage('')
+    setReloadNonce((n) => n + 1)
+  }, [online, removeMountedWidget])
 
   useEffect(() => {
     const observer = new MutationObserver(() => {
@@ -272,14 +333,7 @@ export function TurnstileWidget({
       onTokenChangeRef.current(null)
       setStatus('offline')
       setMessage('')
-      if (widgetIdRef.current && window.turnstile) {
-        try {
-          window.turnstile.remove(widgetIdRef.current)
-        } catch {
-          // Ignore teardown errors if the widget was already detached.
-        }
-        widgetIdRef.current = null
-      }
+      removeMountedWidget()
       return
     }
     if (!widgetSize) return
@@ -296,15 +350,14 @@ export function TurnstileWidget({
     })
       .then((api) => {
         if (cancelled || controller.signal.aborted || !containerRef.current) return
-        if (widgetIdRef.current) {
-          try {
-            api.remove(widgetIdRef.current)
-          } catch {
-            // Ignore cleanup errors.
-          }
-          widgetIdRef.current = null
-        }
-        containerRef.current.replaceChildren()
+        removeMountedWidget()
+        let renderedId: string | null = null
+        const isActiveWidget = () =>
+          !cancelled &&
+          (renderedId === null ||
+            (mountedWidgetRef.current?.id === renderedId &&
+              mountedWidgetRef.current?.api === api))
+
         const id = api.render(containerRef.current, {
           sitekey: siteKey,
           action,
@@ -313,7 +366,7 @@ export function TurnstileWidget({
           appearance: 'always',
           'refresh-expired': 'manual',
           callback: (token: string) => {
-            if (cancelled) return
+            if (!isActiveWidget()) return
             const clean = typeof token === 'string' ? token.trim() : ''
             if (!clean) {
               onTokenChangeRef.current(null)
@@ -326,19 +379,19 @@ export function TurnstileWidget({
             setMessage('')
           },
           'expired-callback': () => {
-            if (cancelled) return
+            if (!isActiveWidget()) return
             onTokenChangeRef.current(null)
             setStatus('expired')
             setMessage('Security check expired. Complete the verification below and try again.')
           },
           'timeout-callback': () => {
-            if (cancelled) return
+            if (!isActiveWidget()) return
             onTokenChangeRef.current(null)
             setStatus('expired')
             setMessage('Security check timed out. Retry the verification and try again.')
           },
           'error-callback': () => {
-            if (cancelled) return
+            if (!isActiveWidget()) return
             onTokenChangeRef.current(null)
             setStatus('error')
             setMessage(
@@ -346,11 +399,19 @@ export function TurnstileWidget({
             )
           },
         })
-        widgetIdRef.current = id
+        if (typeof id !== 'string' || !id) {
+          throw new TurnstileScriptLoadError(
+            'load_failed',
+            'Turnstile widget failed to initialize.',
+          )
+        }
+        renderedId = id
+        mountedWidgetRef.current = { id, api }
         setStatus((prev) => (prev === 'loading' ? 'ready' : prev))
       })
       .catch((err) => {
         if (cancelled || controller.signal.aborted) return
+        removeMountedWidget()
         onTokenChangeRef.current(null)
         setStatus('error')
         const timedOut =
@@ -366,53 +427,29 @@ export function TurnstileWidget({
       cancelled = true
       controller.abort()
       onTokenChangeRef.current(null)
-      const activeId = widgetIdRef.current
-      widgetIdRef.current = null
-      if (activeId && window.turnstile) {
-        try {
-          window.turnstile.remove(activeId)
-        } catch {
-          // Ignore teardown errors during unmount.
-        }
-      }
+      removeMountedWidget()
     }
-  }, [siteKey, action, theme, widgetSize, online, reloadNonce, scriptLoadTimeoutMs])
+  }, [
+    siteKey,
+    action,
+    theme,
+    widgetSize,
+    online,
+    reloadNonce,
+    scriptLoadTimeoutMs,
+    removeMountedWidget,
+  ])
 
   const lastResetRef = useRef(resetNonce)
   useEffect(() => {
     if (resetNonce === lastResetRef.current) return
     lastResetRef.current = resetNonce
-    onTokenChangeRef.current(null)
-    if (!online) return
-    const activeId = widgetIdRef.current
-    if (activeId && window.turnstile) {
-      try {
-        setStatus('ready')
-        setMessage('')
-        window.turnstile.reset(activeId)
-        return
-      } catch {
-        // Fall back to full re-render below if reset failed.
-      }
-    }
-    setReloadNonce((n) => n + 1)
-  }, [resetNonce, online])
+    resetOrRemount()
+  }, [resetNonce, resetOrRemount])
 
   function retry() {
     if (!online || disabled) return
-    onTokenChangeRef.current(null)
-    const activeId = widgetIdRef.current
-    if (activeId && window.turnstile) {
-      try {
-        setStatus('ready')
-        setMessage('')
-        window.turnstile.reset(activeId)
-        return
-      } catch {
-        // Fall back to clean re-mount if Turnstile script/widget failed.
-      }
-    }
-    setReloadNonce((n) => n + 1)
+    resetOrRemount()
   }
 
   return (

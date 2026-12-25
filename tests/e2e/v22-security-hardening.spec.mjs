@@ -25,42 +25,50 @@ let nextAdminPwChangeHook = null // optional async ({ req, res }) => boolean
 let seenCaptchaTokens = []
 let usedCaptchaTokens = new Set()
 
-// Mock Turnstile API using Cloudflare's real widget dimensions:
+// Factory for complete mock Turnstile provider scripts with isolated widget registries,
+// strict ownership tracking (detecting any foreign reset/remove calls), and real dimensions:
 // - compact: 150px x 140px
 // - flexible: min-width 300px, width 100%, height 65px
-const mockTurnstileScript = `
+function makeMockTurnstileProviderScript(providerTag = 'default') {
+  const tag = JSON.stringify(providerTag)
+  return `
 (() => {
+  const providerTag = ${tag};
   let seq = 0;
   const widgets = new Map();
-  window.__mockTurnstile = {
+  const state = {
+    providerTag,
     renders: [],
     resets: [],
     removes: [],
+    foreignCalls: [],
+    api: null,
     emitToken(token, widgetId) {
       const target = widgetId ? widgets.get(widgetId) : Array.from(widgets.values()).at(-1);
-      if (!target) throw new Error('No Turnstile widget mounted');
+      if (!target) throw new Error('No Turnstile widget mounted on ' + providerTag);
       target.options.callback?.(token);
     },
     emitExpired(widgetId) {
       const target = widgetId ? widgets.get(widgetId) : Array.from(widgets.values()).at(-1);
-      if (!target) throw new Error('No Turnstile widget mounted');
+      if (!target) throw new Error('No Turnstile widget mounted on ' + providerTag);
       target.options['expired-callback']?.();
     },
     emitError(widgetId) {
       const target = widgetId ? widgets.get(widgetId) : Array.from(widgets.values()).at(-1);
-      if (!target) throw new Error('No Turnstile widget mounted');
+      if (!target) throw new Error('No Turnstile widget mounted on ' + providerTag);
       target.options['error-callback']?.('600010');
     },
     activeCount() {
       return widgets.size;
     },
   };
-  window.turnstile = {
+  const api = {
     render(container, options) {
-      const id = 'ts-widget-' + (++seq);
+      const id = providerTag + '-w' + (++seq);
       const isCompact = options.size === 'compact';
       const box = document.createElement('div');
       box.dataset.mockTurnstileId = id;
+      box.dataset.provider = providerTag;
       box.dataset.theme = options.theme || 'light';
       box.dataset.size = options.size || 'flexible';
       box.dataset.action = options.action || '';
@@ -77,7 +85,7 @@ const mockTurnstileScript = `
       box.textContent = 'Turnstile Managed (' + (options.theme || 'light') + ' · ' + (options.size || 'flexible') + ')';
       container.replaceChildren(box);
       widgets.set(id, { container, options });
-      window.__mockTurnstile.renders.push({
+      state.renders.push({
         id,
         sitekey: options.sitekey,
         action: options.action,
@@ -87,17 +95,33 @@ const mockTurnstileScript = `
       return id;
     },
     reset(id) {
-      window.__mockTurnstile.resets.push(id);
+      if (!widgets.has(id)) {
+        state.foreignCalls.push({ op: 'reset', id });
+        return;
+      }
+      state.resets.push(id);
     },
     remove(id) {
-      window.__mockTurnstile.removes.push(id);
+      if (!widgets.has(id)) {
+        state.foreignCalls.push({ op: 'remove', id });
+        return;
+      }
+      state.removes.push(id);
       const w = widgets.get(id);
       if (w?.container) w.container.replaceChildren();
       widgets.delete(id);
     },
   };
+  state.api = api;
+  window.__mockTurnstileProviders = window.__mockTurnstileProviders || {};
+  window.__mockTurnstileProviders[providerTag] = state;
+  window.__mockTurnstile = state;
+  window.turnstile = api;
 })();
 `
+}
+
+const mockTurnstileScript = makeMockTurnstileProviderScript('ts-widget')
 
 test.beforeAll(async () => {
   test.setTimeout(120000)
@@ -670,6 +694,171 @@ test('V2.2 F2: bounded Turnstile script-loading timeout, accessible retry, offli
   await page.evaluate(() => window.__mockTurnstile.emitToken('ts-tok-recovered-after-timeout'))
   await button(page, 'Sign in').click()
   await expect(page.getByRole('heading', { name: 'Glossary' })).toBeVisible()
+})
+
+test('V2.2 F2 delayed provider: complete delayed script arriving after replacement widget triggers exact creator teardown, safe remount, renewal and sign-in without losing drafts', async ({
+  page,
+}) => {
+  test.setTimeout(90000)
+  await page.addInitScript(() => {
+    const sw = navigator.serviceWorker
+    const register = sw.register.bind(sw)
+    sw.register = (url, options) => register(url, { ...options, scope: '/transport-test/' })
+  })
+  await page.clock.install()
+
+  let scriptAttempt = 0
+  let releaseAttempt1Started = null
+  const attempt1Started = new Promise((resolve) => {
+    releaseAttempt1Started = resolve
+  })
+  let fulfillDelayedAttempt1 = null
+
+  await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js**', async (route) => {
+    scriptAttempt += 1
+    if (scriptAttempt === 1) {
+      releaseAttempt1Started?.()
+      // Hold the complete Attempt #1 provider script until AFTER Attempt #2 has rendered its replacement widget!
+      await new Promise((resolve) => {
+        fulfillDelayedAttempt1 = resolve
+      })
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/javascript',
+        body: makeMockTurnstileProviderScript('attempt-1'),
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/javascript',
+      body: makeMockTurnstileProviderScript('attempt-2'),
+    })
+  })
+
+  await page.goto(origin)
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await attempt1Started
+
+  // Fill form drafts before timeout & delayed-script recovery
+  await page.getByLabel('Email', { exact: true }).fill('alex@example.test')
+  await page.getByLabel('Password', { exact: true }).fill('abcdef')
+
+  // 1. Attempt #1 hits the 10s bounded timeout -> clean error + accessible Retry button
+  await page.clock.fastForward(10000)
+  await expect(page.locator('.turnstile-block')).toHaveAttribute('data-turnstile-status', 'error')
+  const retryBtn = button(page, 'Retry verification')
+  await expect(retryBtn).toBeVisible()
+
+  // 2. Retry loads Attempt #2 provider and renders replacement widget attempt-2-w1
+  await retryBtn.click()
+  const activeWidget = page.locator('[data-mock-turnstile-id]')
+  await expect(activeWidget).toHaveCount(1)
+  await expect(activeWidget).toHaveAttribute('data-provider', 'attempt-2')
+  await expect(activeWidget).toHaveAttribute('data-mock-turnstile-id', 'attempt-2-w1')
+  await expect(page.getByLabel('Email', { exact: true })).toHaveValue('alex@example.test')
+  await expect(page.getByLabel('Password', { exact: true })).toHaveValue('abcdef')
+
+  // 3. NOW deliver Attempt #1's complete delayed provider script AFTER replacement widget attempt-2-w1 rendered!
+  fulfillDelayedAttempt1?.()
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const p1 = window.__mockTurnstileProviders?.['attempt-1']
+        return Boolean(p1 && window.turnstile === p1.api)
+      }),
+    )
+    .toBe(true)
+
+  // Delayed provider script must NOT interfere with active replacement widget attempt-2-w1 or drafts!
+  await expect(activeWidget).toHaveCount(1)
+  await expect(activeWidget).toHaveAttribute('data-provider', 'attempt-2')
+  await expect(activeWidget).toHaveAttribute('data-mock-turnstile-id', 'attempt-2-w1')
+  const afterDelayedArrival = await page.evaluate(() => ({
+    p1Renders: window.__mockTurnstileProviders['attempt-1'].renders.length,
+    p1Foreign: window.__mockTurnstileProviders['attempt-1'].foreignCalls,
+    p2Active: window.__mockTurnstileProviders['attempt-2'].activeCount(),
+  }))
+  expect(afterDelayedArrival).toEqual({ p1Renders: 0, p1Foreign: [], p2Active: 1 })
+  await expect(page.getByLabel('Email', { exact: true })).toHaveValue('alex@example.test')
+  await expect(page.getByLabel('Password', { exact: true })).toHaveValue('abcdef')
+
+  // 4. Replacement widget expires -> Retry detects ownership mismatch (attempt-2 !== window.turnstile),
+  //    removes attempt-2-w1 via its EXACT creator attempt-2 (zero foreign calls on attempt-1),
+  //    and safely remounts a fresh widget on active provider attempt-1!
+  await page.evaluate(() => window.__mockTurnstileProviders['attempt-2'].emitExpired('attempt-2-w1'))
+  await expect(page.locator('.turnstile-block')).toHaveAttribute('data-turnstile-status', 'expired')
+  await expect(button(page, 'Sign in')).toBeDisabled()
+  await button(page, 'Retry verification').click()
+
+  await expect(activeWidget).toHaveCount(1)
+  await expect(activeWidget).toHaveAttribute('data-provider', 'attempt-1')
+  await expect(activeWidget).toHaveAttribute('data-mock-turnstile-id', 'attempt-1-w1')
+  const afterRemount = await page.evaluate(() => ({
+    p2Removes: window.__mockTurnstileProviders['attempt-2'].removes,
+    p2Resets: window.__mockTurnstileProviders['attempt-2'].resets,
+    p2Active: window.__mockTurnstileProviders['attempt-2'].activeCount(),
+    p1Renders: window.__mockTurnstileProviders['attempt-1'].renders.length,
+    p1Resets: window.__mockTurnstileProviders['attempt-1'].resets,
+    p1Removes: window.__mockTurnstileProviders['attempt-1'].removes,
+    p1Foreign: window.__mockTurnstileProviders['attempt-1'].foreignCalls,
+    p1Active: window.__mockTurnstileProviders['attempt-1'].activeCount(),
+  }))
+  expect(afterRemount).toEqual({
+    p2Removes: ['attempt-2-w1'],
+    p2Resets: [],
+    p2Active: 0,
+    p1Renders: 1,
+    p1Resets: [],
+    p1Removes: [],
+    p1Foreign: [],
+    p1Active: 1,
+  })
+  await expect(page.getByLabel('Email', { exact: true })).toHaveValue('alex@example.test')
+  await expect(page.getByLabel('Password', { exact: true })).toHaveValue('abcdef')
+
+  // 5. Consistent ownership on attempt-1-w1: expiration + Retry calls attempt-1.reset directly (no remount),
+  //    token renewal enables Sign-In, drafts remain intact, and Sign-In succeeds!
+  await page.evaluate(() => window.__mockTurnstileProviders['attempt-1'].emitExpired('attempt-1-w1'))
+  await expect(page.locator('.turnstile-block')).toHaveAttribute('data-turnstile-status', 'expired')
+  await button(page, 'Retry verification').click()
+
+  const afterConsistentReset = await page.evaluate(() => ({
+    p1Renders: window.__mockTurnstileProviders['attempt-1'].renders.length,
+    p1Resets: window.__mockTurnstileProviders['attempt-1'].resets,
+    p1Foreign: window.__mockTurnstileProviders['attempt-1'].foreignCalls,
+  }))
+  expect(afterConsistentReset).toEqual({
+    p1Renders: 1,
+    p1Resets: ['attempt-1-w1'],
+    p1Foreign: [],
+  })
+
+  await page.evaluate(() =>
+    window.__mockTurnstileProviders['attempt-1'].emitToken(
+      'ts-tok-renewed-after-delayed-provider',
+      'attempt-1-w1',
+    ),
+  )
+  await expect(button(page, 'Sign in')).toBeEnabled()
+  await expect(page.getByLabel('Email', { exact: true })).toHaveValue('alex@example.test')
+  await expect(page.getByLabel('Password', { exact: true })).toHaveValue('abcdef')
+
+  await button(page, 'Sign in').click()
+  await expect(page.getByRole('heading', { name: 'Glossary' })).toBeVisible()
+  expect(seenCaptchaTokens).toEqual(['ts-tok-renewed-after-delayed-provider'])
+
+  // Clean teardown on Sign-In unmount removed attempt-1-w1 via its exact creator without foreign calls
+  const afterUnmount = await page.evaluate(() => ({
+    p1Removes: window.__mockTurnstileProviders['attempt-1'].removes,
+    p1Foreign: window.__mockTurnstileProviders['attempt-1'].foreignCalls,
+    p2Foreign: window.__mockTurnstileProviders['attempt-2'].foreignCalls,
+  }))
+  expect(afterUnmount).toEqual({
+    p1Removes: ['attempt-1-w1'],
+    p1Foreign: [],
+    p2Foreign: [],
+  })
 })
 
 test('V2.2 F4: mandatory password change preserves unused tokens on server failure, skips expired in-flight tokens, and preserves V2.0.1 auto-reauth & manual fallback', async ({
