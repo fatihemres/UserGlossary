@@ -43,7 +43,7 @@ File parsing stays in the browser. A shared grid feeds mapping, validation, prev
 
 The quality workflow runs Node 24 with the lockfile on Ubuntu, Windows and macOS. Each job runs actual database integration and restore tests. The Playwright preview uses a synthetic loopback URL and intercepts Supabase HTTP requests. RPC calls run real SQL in isolated clusters. The tests do not contact production. The standalone smoke file also runs in the full matrix. Layout checks measure geometry at fixed widths and preserve platform font differences. Reviewers inspect rendered screenshots separately.
 
-Read-only verification and npm auditing are separate from CodeQL analysis. Only CodeQL receives security event upload permission. It analyzes source without running the project build. Action pins, failure artifact limits, advisory coverage and operator checks are documented in the [CI report](CI_QUALITY_GATE_REPORT.md). No deployment workflow is configured.
+Read-only verification and npm auditing are separate from CodeQL analysis. Only CodeQL receives security event upload permission. It analyzes source without running the project build. The [manual release gate](RELEASE.md#ci-and-release-candidate-qualification-gate) defines the four native targets, toolchain, artifact limits and operator checks. No deployment workflow is configured.
 
 ## M3A synchronization and privacy
 

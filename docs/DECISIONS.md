@@ -31,3 +31,4 @@ Record new material decisions here with rationale, status, and date. Do not trea
 | D022 | 2026-12-18 | Use build-time integrity hashes and a static-only service worker. Keep session and glossary data in memory. Generate Pages policy from the same validated origin. | M3A review |
 | D023 | 2026-12-18 | Use native theme selection and CSS tokens. Shorten only oversized export labels while preserving checksums and full locales. | M3A review |
 | D024 | 2026-12-18 | Retain current indexes pending measured archive or parent lookup pressure. Test separate SQL recovery in addition to custom-format recovery. | M3A review |
+| D025 | 2026-12-25 | Supersede the automatic PR triggers and three-OS gate in D019–D020. Keep local verification and PR review. Require [one manual qualification](RELEASE.md#ci-and-release-candidate-qualification-gate) on four native targets with npm audit and CodeQL before release. | PR #11 and release policy |

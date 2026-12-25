@@ -1,6 +1,6 @@
 # User Glossary
 
-Private shared terminology for localization teams. M1 Rev1 was approved. M2 Rev2 passed independent verification and was merged in [PR #1](https://github.com/fatihemres/UserGlossary/pull/1). The [CI foundation](docs/CI_QUALITY_GATE_REPORT.md) was accepted and merged in [PR #2](https://github.com/fatihemres/UserGlossary/pull/2). [M3A](docs/M3A_IMPLEMENTATION_REPORT.md) prepares the application for technical review. See the [M3B release checklist](docs/RELEASE.md). Production remains unauthorized. Public source includes synthetic fixtures only. The app uses React, TypeScript, Vite and the Supabase JS SDK. All active members share every account. Accounts separate terminology, not user permissions.
+Private shared terminology for localization teams. [V2.0.1 is live](docs/RELEASE.md#v201-production-release). V2.1.0 awaits [manual release qualification](docs/RELEASE.md#ci-and-release-candidate-qualification-gate). Use synthetic data only in this public repository.
 
 [Rev2 remediation and migration](docs/M2_REV2_REMEDIATION_REPORT.md) · [M2 remediation report](docs/M2_REMEDIATION_REPORT.md) · [M2 implementation report](docs/M2_IMPLEMENTATION_REPORT.md) · [Formats and workflow](docs/FORMATS.md) · [Recovery](docs/BACKUP_RESTORE.md)
 
@@ -8,24 +8,27 @@ Private shared terminology for localization teams. M1 Rev1 was approved. M2 Rev2
 
 ## Run locally without credentials
 
-Use Node.js 24 LTS with npm in the extracted project folder. The same commands apply in PowerShell and macOS Terminal. Keep npm optional dependencies enabled. The database tests use a temporary PostgreSQL 17 cluster with a generated password, loopback TCP and a fresh data directory. They require a non-root user, permission to start local processes and access to shared memory. No Docker, global database installation or cloud account is needed for these checks.
+Use the exact [Node.js version](.node-version) and its bundled npm. Keep optional dependencies enabled. Install PostgreSQL 17 client tools (`pg_dump`, `pg_restore`, `psql`) on PATH for the recovery test. The synthetic suites start disposable PostgreSQL 17 clusters on loopback with fresh data directories and generated passwords. Use a non-root user with local process and shared memory access. No cloud credentials are required.
 
 ```sh
-npm ci
-npx playwright install chromium webkit
+npm ci --no-audit
+npm audit --audit-level=high --registry=https://registry.npmjs.org
+node node_modules/@playwright/test/cli.js install-deps chromium webkit
+node node_modules/@playwright/test/cli.js install chromium webkit
 npm run lint
 npm run typecheck
 npm test
 npm run test:db
+npm run test:backup
 npm run test:smoke
 npm run test:e2e
 npm run build
 npm run dev
 ```
 
-The smoke command runs one complete synthetic lifecycle in each engine. The full browser suite includes those cases, so CI invokes the full suite once. Inspect the generated PNGs in test-results/local before handoff. On Linux use `npx playwright install --with-deps chromium webkit`. The hosted Windows job sets `UG_PG_BIN` to the trusted PostgreSQL 17 tools directory to run a disposable cluster with initdb and pg_ctl. No existing service or database is used. See [the quality gates](AGENTS.md#permanent-definition-of-done).
+The smoke command runs one complete synthetic lifecycle in each engine. The full browser suite includes those cases, so CI invokes the full suite once. Inspect the generated PNGs in test-results/local before handoff. On Linux the dependency step may require elevated privileges. On Windows set `UG_PG_BIN` to the trusted PostgreSQL 17 tools directory to run a disposable cluster with initdb and pg_ctl. No existing service or database is used. See [the quality gates](AGENTS.md#permanent-definition-of-done).
 
-For a separate recovery drill install PostgreSQL 17 client tools (pg_dump, pg_restore and psql) on PATH and run `npm run test:backup`. The ordinary suite only needs the temporary database package. A fresh install downloads SheetJS CE from the official SheetJS CDN.
+A fresh install downloads SheetJS CE from the official SheetJS CDN.
 
 Open the local address printed by Vite. Without configuration the app displays setup instructions. No sample credentials or demo storage exist in the app. Playwright runs a separate production build on 127.0.0.1 port 4183 with test-only synthetic data. It intercepts the SDK's Auth and RPC HTTP requests and runs the real SQL through test connections. To watch it interact, run `npm run test:e2e -- --headed --workers=1`. Stop the development server with Ctrl+C. Run `npm run preview` after building to inspect the ordinary production bundle locally.
 

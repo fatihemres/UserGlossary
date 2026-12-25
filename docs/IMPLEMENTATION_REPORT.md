@@ -1,6 +1,6 @@
 # User Glossary · M1 implementation report
 
-See [M3A Rev1 verification](M3A_REV1_REMEDIATION_REPORT.md) and the [original M3A results](M3A_IMPLEMENTATION_REPORT.md) for the current commands, results and outstanding checks. The report below records the M1 baseline.
+For current instructions see [local verification](../README.md#run-locally-without-credentials) and the [release gate](RELEASE.md#ci-and-release-candidate-qualification-gate). The chronological record below starts with the M1 baseline.
 
 > **Rev1 update.** The original results below describe the first M1 delivery. See [the remediation report](M1_REMEDIATION_REPORT.md) for the revised filename convention, notes, offline handling and verification commands.
 
@@ -111,3 +111,34 @@ Local verification passed with `npm ci --no-audit --offline`, `npm run lint`, `n
 ## V2.0.1 deployment
 
 The release used a clean detached checkout of `e566e57de090104f8b481e6c7e15e18f0cf4b25c`, Node 24, `npm ci --offline --no-audit` and `npm run build`. The Firebase CLI deployed only Hosting with `--only hosting --project user-glossary-prod`. The [release record](RELEASE.md#v201-production-release) describes the live checks and the synthetic authentication boundary. The push preserved prior tags and the remote annotated tag `v2.0.1` resolves to the deployed commit.
+
+## Release qualification audit
+
+2026-12-25 · Reviewed `c8d97a4ebec3292f4d7828a7e68c992fd662870d` after PR #15. V2.0.1 remains live. V2.1.0 is unqualified.
+
+| Evidence | Failure boundary and disposition |
+| --- | --- |
+| [51777314562, Apple Silicon](https://github.com/fatihemres/UserGlossary/actions/runs/51777314562/job/160068362313) | GitHub reported hosted runner acquisition failure and ARM64 capacity constraints. The job had no runner or executed steps over 15m02s. Linux passed 86 E2E tests, CodeQL and npm audit succeeded separately. Windows and Intel had no final result in the captured snapshot. |
+| [51589145938](https://github.com/fatihemres/UserGlossary/actions/runs/51589145938), [51529354070](https://github.com/fatihemres/UserGlossary/actions/runs/51529354070), [50318365614](https://github.com/fatihemres/UserGlossary/actions/runs/50318365614) | Earlier macOS cancellations also lacked an assigned runner, including three attempts on the first run. The precise service-side cause of each earlier cancellation is unknown. |
+| [51601118874](https://github.com/fatihemres/UserGlossary/actions/runs/51601118874) | Intel reached Homebrew dependency compilation and exhausted 30 minutes. ARM had no runner. Retain the pinned universal PostgreSQL archive from [#12](https://github.com/fatihemres/UserGlossary/pull/12). |
+| [51742018044](https://github.com/fatihemres/UserGlossary/actions/runs/51742018044/job/159954899823) | Both Intel engines timed out in the 5s fixture transfer for `large.txt` (16 MiB + 1 byte). Retain the on-disk file and import assertions from [#13](https://github.com/fatihemres/UserGlossary/pull/13). |
+| [50138692946](https://github.com/fatihemres/UserGlossary/actions/runs/50138692946), [51528337996](https://github.com/fatihemres/UserGlossary/actions/runs/51528337996) | Windows embedded startup rejected without details and WebKit clicked before the refreshed row was ready. Commit `5aefbd0` introduced pg_ctl and synchronized the row. Later WebKit setup failed with loopback ECONNREFUSED before import assertions. [#9](https://github.com/fatihemres/UserGlossary/pull/9) addressed bootstrap and stale handles. The logs do not prove a port collision. |
+| [50144043738](https://github.com/fatihemres/UserGlossary/actions/runs/50144043738), [51528698423](https://github.com/fatihemres/UserGlossary/actions/runs/51528698423), [51529386864](https://github.com/fatihemres/UserGlossary/actions/runs/51529386864) | TypeScript 7 proposals conflicted with typescript-eslint peers at clean install. Retain the compatible lockfile and verify peer ranges together before updates. |
+| [51579146339, attempt 1](https://github.com/fatihemres/UserGlossary/actions/runs/51579146339/attempts/1) | Ubuntu spent over 22 minutes in apt transfers during browser setup and exhausted the former 25-minute job. Separate OS packages and browser downloads for diagnosis. |
+| [51745216748](https://github.com/fatihemres/UserGlossary/actions/runs/51745216748) | V2.0.1 passed on all targets. Intel took about 13 minutes and used Node 24.19.0/npm 11.17.0 versus 24.24.0/11.21.3 elsewhere. Pin the runtime to remove variability. There is no evidence this drift caused a prior failure or that the 30-minute budget needs increasing. |
+
+**Repository findings.** Linux logged two concurrent-query warnings. Local deprecation tracing identified concurrent synthetic admin reads on a single pg client. Serialize those requests per page, preserve independent role connections, clear suite state, restore Vite environment and await shell server shutdown. Restrict startup recovery to connection refusal, port contention, server readiness or an undiagnosed early exit. Installation, authentication, version and cleanup failures surface directly. Verify the live server and recovery clients are major 17.
+
+The tooltip sampler could exhaust its samples before hover. It now observes three visible frames. The responsive loop previously retained expanded state across widths. Exercising both states exposed an ambiguous row-center click at 768 px in Chromium. Use named expand and collapse controls for geometry checks. M2.2 retains direct row click tests.
+
+**Governance.** The main protection snapshot required PRs and conversation resolution and disabled force pushes. Required approvals were zero, administrator enforcement was off and required status checks were unset. No additional branch rules were returned. The operator must enforce review and exact-SHA release evidence. Settings were left unchanged. Dependabot continues to propose updates without triggering this workflow.
+
+### Local validation of the CI changes
+
+On macOS ARM64 with Node 24.24.0, npm 11.21.3, PostgreSQL 17.12 and Playwright 1.66.0, using synthetic data only:
+
+- `npm ci --offline --no-audit`, `npm run lint`, `npm run typecheck`, `npm test` (7 Node and 75 Vitest), `npm run build` and `npm audit --audit-level=high --registry=https://registry.npmjs.org` passed. The registry reported zero vulnerabilities. Existing npm install-script notices and Vite chunk-size advisories remain.
+- `npm run test:db` passed all 34 tests. `npm run test:backup` passed with embedded PostgreSQL and again with `UG_PG_BIN` pointing to local PostgreSQL 17 tools. Dummy pg_ctl failures verified shutdown after a failed start and retention of the data directory on failed shutdown.
+- `npm run test:smoke` passed both engines. After the tablet correction, four targeted layout cases passed. A clean `CI=true NODE_OPTIONS=--trace-deprecation UG_CAPTURE_V21=1 npm run test:e2e` passed 43 Chromium and 43 WebKit tests in 4.4 minutes without pg concurrency warnings. The process exit-hook notice remains visible. No disposable cluster directories remained in the test temp directory. Reviewed expanded synthetic screenshots at 320, 768 and 1440 px. Long terms wrapped within the card and table and controls remained separate.
+- actionlint 1.7.12 passed with the verified Ubuntu 26.04 label supplied to the local linter. Checked YAML triggers, targets, pins, permissions, shell syntax and rejection of mismatched SHA, native target and runner architecture. PowerShell fixtures exercised Windows tool discovery with default, changed-major, absent and incomplete installations. The macOS archive matched its digest. All three recovery clients reported 17.12 under ARM64 and translated x64.
+- `git diff --check` and changed local document links passed. PowerShell simulation and translated binaries cannot qualify native Windows or Intel. Hosted images, fresh network installs and CodeQL execution for these changes remain unverified. No Actions workflow was initiated.

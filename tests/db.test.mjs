@@ -794,4 +794,23 @@ test('test database bootstrap allocates free loopback ports, retries early exits
   const disposable = await startDatabase()
   await disposable.stop()
   await disposable.stop()
+  await assert.rejects(disposable.connect(member), /has been stopped/)
+})
+
+test('database bootstrap fails immediately on installation, authentication and cleanup errors', async () => {
+  for (const failure of [
+    new Error('initdb: missing executable'),
+    new Error('password authentication failed'),
+    new AggregateError([new Error('could not stop cluster')], 'cleanup failed after ECONNREFUSED'),
+  ]) {
+    let attempts = 0
+    await assert.rejects(
+      withStartupRetry(async () => {
+        attempts++
+        throw failure
+      }),
+      (error) => error === failure,
+    )
+    assert.equal(attempts, 1)
+  }
 })

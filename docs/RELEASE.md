@@ -22,19 +22,31 @@ If rollback is authorized, select the previous verified V2.0.0 Hosting deploymen
 
 ## CI and release candidate qualification gate
 
-- **Single manual workflow (`Release qualification`, `.github/workflows/release-qualification.yml`):**
-  - Triggered exclusively via `workflow_dispatch` for explicit new release candidates prior to production deployment.
-  - No automatic GitHub Actions CI runs are configured for ordinary pull requests, commits, `main` pushes, or Dependabot pull requests.
-  - Runs the full existing verification suite (`npm ci`, `lint`, `typecheck`, unit tests, PostgreSQL 17 integration, `pg_dump`/`pg_restore` backup/restore, Chromium + WebKit Playwright E2E, and production build) on exactly four approved latest stable GitHub-hosted platforms:
-    - Windows x64: `windows-2025`
-    - Linux x64: `ubuntu-26.04`
-    - macOS Apple Silicon: `macos-26`
-    - macOS Intel: `macos-26-intel`
-  - Runs `npm audit` (`--audit-level=high`) and `CodeQL (JS and TS)` once per release qualification run (on `ubuntu-26.04`).
-  - Older operating system images are not tested.
-- **Branch protection and promotion rule:**
-  - `main` retains pull request protection, conversation resolution, and force-push/deletion blocks without obsolete automatic PR status-check requirements.
-  - Production deployment requires a passing four-platform `Release qualification` run (including `npm audit` and `CodeQL`) on the exact release candidate SHA plus explicit Product Owner approval.
+1. Open a PR, run the [local checks](../README.md#run-locally-without-credentials) with synthetic data and resolve review conversations. Preserve branch protection and all applicable checks. Pushes, PRs and Dependabot updates have no automatic Actions workflow. Human review of dependencies is essential. A merge alone does not qualify a release.
+2. After approval to qualify a candidate, record its full merged SHA. In Actions select [Release qualification](../.github/workflows/release-qualification.yml) and the intended ref, normally `main`. Confirm its tip before a single manual dispatch. The optional version label is for display only. Compare the run SHA to the recorded candidate, including after any intervening push. Avoid duplicate dispatches. Concurrency is grouped by ref.
+3. Require all four Verify jobs, npm audit and CodeQL to succeed for that exact SHA in the same workflow run. Record the URL, SHA and any attempts. Independently review code scanning alerts, dependency advisories and [SheetJS coverage](CI_QUALITY_GATE_REPORT.md#sheetjs-supplementary-review). A completed scan alone cannot establish the absence of findings.
+4. The Technical PM verifies the evidence. Obtain separate Product Owner approval for production and deploy only the qualified commit. Keep existing release tags immutable. Any candidate change requires new qualification. This workflow has no deployment step or production credentials.
+
+### Platform and toolchain contract
+
+Use the four standard [GitHub-hosted images](https://github.com/actions/runner-images#available-images) below. Review new stable image generations explicitly, including native Node, browser and PostgreSQL support. Fixed labels still receive image updates.
+
+| Image | Native Node target | Disposable PostgreSQL 17 server and recovery tools |
+| --- | --- | --- |
+| `ubuntu-26.04` | `linux-x64` | Embedded server, versioned apt clients with PGDG fallback |
+| `windows-2025` | `win32-x64` | Runner installation via `PGBIN` or the versioned Program Files directory, isolated initdb and pg_ctl |
+| `macos-26` | `darwin-arm64` | Embedded server, checksum-verified universal Postgres.app clients |
+| `macos-26-intel` | `darwin-x64` | Embedded server, same native universal clients |
+
+Each 30-minute job checks the checkout, runtime and architecture, installs from the lockfile with optional dependencies, then runs lint, typecheck, unit tests, real PostgreSQL integration, custom and SQL recovery, Chromium and WebKit including smoke, and the production build. One worker per job isolates the loopback fixture. Browser retries are disabled. Matrix jobs continue independently. Only npm downloads are cached through setup-node. Keep browser binaries tied to the installed Playwright CLI.
+
+Review [Node](../.node-version), lockfile, SHA-pinned actions and the macOS download digest when upgrading. Verify the replacement archive and both architectures. On Ubuntu, npm audit uses the public registry at the high threshold (5 minutes). CodeQL analyzes JS/TS without building (20 minutes). Only CodeQL receives security-event write access. Failure artifacts contain synthetic screenshots only and expire after three days.
+
+### Handling incomplete or failed qualification
+
+- **No runner assigned.** Check the job annotation and runner identity. An acquisition failure before checkout cannot be repaired by a longer test timeout. Keep the release blocked, retain the job URL and report repeated shortages to GitHub. When capacity returns, an explicitly authorized operator can [re-run the affected job](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) on the original SHA and ref. If unavailable, obtain approval for a fresh full qualification. Never substitute an older image, another architecture or a local pass.
+- **Runner assigned.** Identify the first failed step. Distinguish package transfer failures from peer conflicts, PostgreSQL startup from SQL assertions, and system package installation from browser downloads and test failures. Record versions, elapsed time and sanitized diagnostics. Resolve deterministic errors in a PR and qualify the resulting SHA. Never override peers, skip engines or retry test assertions into a pass.
+- **Cancelled, missing or timed out.** Treat the gate as incomplete. Never combine results across commits. No automated retries, polling or scheduled dispatches. See the [incident evidence](IMPLEMENTATION_REPORT.md#release-qualification-audit).
 
 ## Historical V1 Supabase cutover checklist
 

@@ -49,6 +49,8 @@ export function registerDatabase() {
   test.afterAll(async () => {
     const current = db
     db = undefined
+    activeTokens.clear()
+    authStore.clear()
     await current?.stop()
   })
 }
@@ -58,13 +60,15 @@ export const modal = (page) => page.getByRole('dialog')
 export const field = (page, name) => page.getByLabel(name, { exact: true })
 
 export async function installRoutes(page, fixedUserId = null) {
+  // A late request from a closing page must never connect to the next suite's cluster.
+  const database = db
   const clientCache = new Map()
   const clientQueues = new Map()
   function queryFor(uid, sql, params) {
     const run = async () => {
       let client = clientCache.get(uid)
       if (!client) {
-        client = await db.connect(uid)
+        client = await database.connect(uid)
         clientCache.set(uid, client)
       }
       return client.query(sql, params)
@@ -144,7 +148,9 @@ export async function installRoutes(page, fixedUserId = null) {
     if (!callerId) return route.fulfill({ status: 401, json: { error: 'Session expired.' } })
     const body = req.postData() ? req.postDataJSON() : {}
     const res = await handleLocalAdminUsers({
-      adminQuery: (sql, params) => db.admin.query(sql, params),
+      // The local admin handler issues concurrent reads. Use the same per-client
+      // queue as the RPC transport, with a separate connection for its admin role.
+      adminQuery: (sql, params) => queryFor(undefined, sql, params),
       callerId,
       authStore,
       body,

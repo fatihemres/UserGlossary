@@ -1,9 +1,10 @@
 name: Release qualification
+run-name: Release qualification · ${{ inputs.release_candidate || github.ref_name }} · ${{ github.sha }}
 on:
   workflow_dispatch:
     inputs:
       release_candidate:
-        description: 'Release candidate label (e.g. v2.0.1)'
+        description: 'Display label only (e.g. v2.1.0). The selected ref determines the commit.'
         required: false
         default: ''
         type: string
@@ -23,15 +24,34 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, windows-2025, macos-26, macos-26-intel]
+        include:
+          - { os: ubuntu-26.04, target: linux-x64 }
+          - { os: windows-2025, target: win32-x64 }
+          - { os: macos-26, target: darwin-arm64 }
+          - { os: macos-26-intel, target: darwin-x64 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version-file: .node-version
           cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Verify candidate and native runtime
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          actual=$(node -p "process.platform + '-' + process.arch")
+          head=$(git rev-parse HEAD)
+          echo "Commit $head, target $TARGET, actual $actual, runner $RUNNER_OS/$RUNNER_ARCH"
+          echo "Node $(node --version), npm $(npm --version)"
+          test "$head" = "$GITHUB_SHA"
+          test "$actual" = "$TARGET"
+          test "$(node -p 'process.arch.toUpperCase()')" = "$RUNNER_ARCH"
+          test "$(node -p 'process.versions.node')" = "$(tr -d '\r\n' < .node-version)"
       - name: Clean install
         run: npm ci --no-audit
       - name: Lint
@@ -42,10 +62,20 @@ jobs:
         run: npm test
       - name: PostgreSQL 17 tools (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          if (!$env:PGBIN) { throw 'Missing runner PostgreSQL clients' }
-          $env:PGBIN >> $env:GITHUB_PATH
-          "UG_PG_BIN=$env:PGBIN" >> $env:GITHUB_ENV
+          # PGBIN can move to a newer default major as hosted images roll.
+          $dirs = @($env:PGBIN, "$env:ProgramFiles\PostgreSQL\17\bin")
+          $bin = $dirs | Where-Object {
+            $_ -and (Test-Path "$_\postgres.exe") -and
+              ((& "$_\postgres.exe" --version) -match 'PostgreSQL\) 17\.')
+          } | Select-Object -First 1
+          if (!$bin) { throw 'PostgreSQL 17 server missing from Windows runner' }
+          foreach ($tool in 'initdb','pg_ctl','pg_dump','pg_restore','psql') {
+            if (!(Test-Path "$bin\$tool.exe")) { throw "Missing $tool in $bin" }
+          }
+          $bin >> $env:GITHUB_PATH
+          "UG_PG_BIN=$bin" >> $env:GITHUB_ENV
       - name: PostgreSQL integration
         run: npm run test:db
       - name: PostgreSQL 17 clients (Ubuntu)
@@ -81,11 +111,17 @@ jobs:
         shell: bash
         run: |
           set -eo pipefail
-          pg_dump --version | grep -E 'PostgreSQL\) 17\.'
-          pg_restore --version | grep -E 'PostgreSQL\) 17\.'
+          for client in pg_dump pg_restore psql; do
+            command -v "$client"
+            "$client" --version | grep -E 'PostgreSQL\) 17\.'
+          done
           npm run test:backup
-      - name: Install browser engines
-        run: npx playwright install --with-deps chromium webkit
+      - name: Install Playwright system dependencies
+        run: |
+          node node_modules/@playwright/test/cli.js --version
+          node node_modules/@playwright/test/cli.js install-deps chromium webkit
+      - name: Install locked browser engines
+        run: node node_modules/@playwright/test/cli.js install chromium webkit
       - name: Smoke and regression tests (Chromium and WebKit)
         run: npm run test:e2e
       - name: Production build
@@ -94,7 +130,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-failure-${{ matrix.os }}
+          name: release-failure-${{ matrix.os }}-attempt-${{ github.run_attempt }}
           path: test-results/local/**/test-failed-*.png
           if-no-files-found: ignore
           retention-days: 3
@@ -109,7 +145,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version-file: .node-version
           package-manager-cache: false
       - run: npm audit --audit-level=high --registry=https://registry.npmjs.org
 

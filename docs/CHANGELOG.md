@@ -68,3 +68,6 @@ After a mandatory password change, User Glossary now signs in with a fresh sessi
 - Added complete-scope Markdown download and copy with UTC metadata and stable locale filenames.
 - Made Windows 10/11 and macOS browser and PWA acceptance mandatory for V1. Added PostgreSQL integration and Playwright Chromium/WebKit tests alongside the starter and Vitest coverage.
 - Added setup instructions and review evidence. No external resources created or deployments made.
+## Unreleased
+
+- Pin the Node runtime for manual release qualification and verify candidate, native architecture and PostgreSQL versions. Isolate synthetic database requests and shell tests, tighten startup recovery and check tooltip frames and accordion states across responsive widths. See the [release runbook](RELEASE.md#ci-and-release-candidate-qualification-gate).

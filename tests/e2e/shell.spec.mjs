@@ -139,17 +139,34 @@ test.beforeAll(async () => {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   origin = 'http://127.0.0.1:' + server.address().port
-  process.env.VITE_SUPABASE_URL = origin
-  process.env.VITE_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_synthetic'
-  v1 = await bundle('v1')
-  v2 = await bundle('v2')
+  const previous = {
+    VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+    VITE_SUPABASE_PUBLISHABLE_KEY: process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+  }
+  try {
+    process.env.VITE_SUPABASE_URL = origin
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_synthetic'
+    v1 = await bundle('v1')
+    v2 = await bundle('v2')
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
   for (const part of ['excel', 'pdf', 'workbook.worker']) {
     const path = [...v1.files.keys()].find((x) => x.startsWith('/assets/' + part + '-'))
     expect(path).toBeTruthy()
     expect(v2.files.has(path)).toBe(false)
   }
 })
-test.afterAll(() => server?.close())
+test.afterAll(async () => {
+  if (server?.listening) {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()))
+    })
+  }
+})
 test.beforeEach(() => {
   current = v1
   fault = ''
