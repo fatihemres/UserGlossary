@@ -1,5 +1,17 @@
 # Changelog
 
+## [V2.1.0](RELEASE.md#v210-production-release) — 2026-12-25
+
+Published to production Firebase Hosting (`user-glossary-prod`) and Supabase Edge Function `admin-users` (`version: 2`) from qualified commit `91f1b8602f517e560462cd818d2edbc1474ced0e` ([Release qualification 51783603446](https://github.com/fatihemres/UserGlossary/actions/runs/51783603446)).
+
+- Accessible first-frame viewport-clamped tooltips on `Recycle bin`, `Refresh glossary`, icon-only buttons, and `PosBadge` with capture-phase first-`Escape` dialog protection.
+- Inline category creation inside Add Term and Edit Term with auto-selection, draft preservation, unfinished-creation blocking, revision-safe recovery, account-switch cancellation safety, and persisted-category archival recovery.
+- Export/workspace snapshot and revision isolation and request-lifecycle cancellation guards.
+- Admin navigation and heading renaming (`Terminology Log` and `Administrator Log`) preserving existing routes and audit guarantees.
+- Comprehensive Light/Dark visual polish and `320–1920 px` responsive adaptation including mobile cards, dialogs, administration pages, and RTL layouts.
+- Simplified 6-code-point / 72-UTF-8-byte password policy aligned across frontend, `admin-users` Edge Function, and hosted Supabase Auth.
+- Pinned Node runtime and stabilized manual four-platform release qualification (`ubuntu-26.04`, `windows-2025`, `macos-26`, `macos-26-intel`).
+
 ## [V2.0.1](RELEASE.md#v201-production-release) — 2026-12-25
 
 After a mandatory password change, User Glossary now signs in with a fresh session before loading the profile. If that step fails, the app prompts the user to sign in with the new password. This frontend release leaves accounts, data and backend services unchanged.
@@ -68,6 +80,4 @@ After a mandatory password change, User Glossary now signs in with a fresh sessi
 - Added complete-scope Markdown download and copy with UTC metadata and stable locale filenames.
 - Made Windows 10/11 and macOS browser and PWA acceptance mandatory for V1. Added PostgreSQL integration and Playwright Chromium/WebKit tests alongside the starter and Vitest coverage.
 - Added setup instructions and review evidence. No external resources created or deployments made.
-## Unreleased
 
-- Pin the Node runtime for manual release qualification and verify candidate, native architecture and PostgreSQL versions. Isolate synthetic database requests and shell tests, tighten startup recovery and check tooltip frames and accordion states across responsive widths. See the [release runbook](RELEASE.md#ci-and-release-candidate-qualification-gate).
