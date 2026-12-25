@@ -61,9 +61,22 @@ jobs:
           echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
       - name: PostgreSQL 17 clients (macOS)
         if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 5
         run: |
-          brew install libpq@17
-          echo "$(brew --prefix libpq@17)/bin" >> "$GITHUB_PATH"
+          # Postgres.app ships universal binaries. Homebrew builds from source on Intel.
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            -o postgres.dmg https://github.com/PostgresApp/PostgresApp/releases/download/v2.9.7/Postgres-2.9.7-17.dmg
+          echo 'e1f45cf63f2dfc4120e9ef3caae7ffe70dade56d54b9f0e00235dce347f847c9  postgres.dmg' | shasum -a 256 -c -
+          mkdir pg-mount
+          hdiutil attach -readonly -nobrowse -mountpoint "$PWD/pg-mount" postgres.dmg
+          trap 'hdiutil detach "$PWD/pg-mount"' EXIT
+          cp -R pg-mount/Postgres.app/Contents/Versions/17 pg17
+          for client in pg_dump pg_restore psql; do
+            "pg17/bin/$client" --version | grep -E 'PostgreSQL\) 17\.'
+          done
+          echo "$PWD/pg17/bin" >> "$GITHUB_PATH"
       - name: Backup and restore
         shell: bash
         run: |
