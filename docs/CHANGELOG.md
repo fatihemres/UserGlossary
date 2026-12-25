@@ -1,6 +1,7 @@
 # Changelog
 
 ### 2026-12-25 — Release qualification
+- The oversized import test passes a temporary file to the picker and checks the exact 16 MiB rejection message.
 - Both macOS jobs use checksum-pinned PostgreSQL 17 clients to avoid Homebrew source builds on Intel.
 
 ## Unreleased — V1.0.0
