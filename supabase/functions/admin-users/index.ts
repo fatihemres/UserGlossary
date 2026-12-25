@@ -90,10 +90,13 @@ function json(status: number, body: unknown, origin: string | null) {
   return new Response(JSON.stringify(body), { status, headers: corsHeaders(origin) })
 }
 
+const utf8Encoder = new TextEncoder()
+
 function validatePassword(pw: unknown): string | null {
   if (typeof pw !== 'string' || !pw) return 'Password is required.'
-  if (pw.length < 6) return 'Password must be at least 6 characters.'
-  if (pw.length > 128) return 'Password must be 128 characters or fewer.'
+  if (Array.from(pw).length < 6) return 'Password must be at least 6 characters.'
+  if (utf8Encoder.encode(pw).length > 72)
+    return 'Password must be 72 UTF-8 bytes or fewer (up to 72 ASCII characters; fewer for multi-byte characters).'
   return null
 }
 

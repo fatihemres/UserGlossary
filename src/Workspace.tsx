@@ -57,7 +57,7 @@ import { Management, type Mode } from './Management'
 import { ExportDialog } from './ExportDialog'
 import { History, Upload, Trash2 } from 'lucide-react'
 import { CategoriesDialog } from './CategoriesDialog'
-import { IconButton } from './Tooltip'
+import { IconButton, PosBadge } from './Tooltip'
 import { writeClipboardText } from './platform/clipboard'
 import { isApplePlatform, isSearchChord } from './platform/shortcuts'
 import { readPreference, writePreference } from './platform/storage'
@@ -902,29 +902,7 @@ export function Workspace({
                                     <span dir="auto" lang={t.sourceLocale} className="source-text">
                                       {t.source}
                                     </span>
-                                    {pos && (
-                                      <span className="pos-wrap" data-no-accordion="true">
-                                        <button
-                                          type="button"
-                                          className="pos-badge"
-                                          aria-describedby={'pos-tip-' + t.id}
-                                          aria-label={'Part of speech: ' + pos.label}
-                                          onClick={(e) => e.stopPropagation()}
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Escape') e.currentTarget.blur()
-                                          }}
-                                        >
-                                          {pos.abbrev}
-                                        </button>
-                                        <span
-                                          id={'pos-tip-' + t.id}
-                                          role="tooltip"
-                                          className="pos-tooltip"
-                                        >
-                                          {pos.label}
-                                        </span>
-                                      </span>
-                                    )}
+                                    {pos && <PosBadge abbrev={pos.abbrev} label={pos.label} />}
                                   </div>
                                 </td>
                                 <td className="col-target">
@@ -1241,17 +1219,29 @@ export function Workspace({
                   close={close}
                   saved={saved}
                   online={!disabled}
-                  onCategoriesUpdated={(categories, archivedCategories, nextRev) => {
+                  canRecover={online && !loading}
+                  workspaceChanged={stale || changed}
+                  onCategoriesUpdated={(categories, archivedCategories) => {
+                    // Never advance data.revision here: reviewedRevision must remain bound
+                    // to the exact terminology snapshot the user reviewed.
                     setData((prev) =>
                       prev
                         ? {
                             ...prev,
                             categories,
                             archivedCategories: archivedCategories ?? prev.archivedCategories,
-                            revision: Math.max(prev.revision, nextRev),
                           }
                         : prev,
                     )
+                  }}
+                  onAdoptSnapshot={(fresh) => {
+                    if (fresh.accountId === scope.accountId) {
+                      requests.current.sequence++
+                      setData(fresh)
+                      setStale(false)
+                      setChanged(false)
+                      setError('')
+                    }
                   }}
                 />
               )}

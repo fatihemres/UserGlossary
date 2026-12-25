@@ -286,50 +286,59 @@ svg {
     transform 0.12s ease,
     visibility 0.12s ease;
 }
-.ui-tooltip.tip-bottom {
+.ui-tooltip.tip-bottom,
+.pos-tooltip.tip-bottom {
   top: calc(100% + 7px);
+  bottom: auto;
 }
-.ui-tooltip.tip-top {
+.ui-tooltip.tip-top,
+.pos-tooltip.tip-top {
   bottom: calc(100% + 7px);
+  top: auto;
 }
-.ui-tooltip.tip-align-center {
+.ui-tooltip.tip-align-center,
+.pos-tooltip.tip-align-center {
   left: 50%;
-  transform: translateX(-50%) translateY(0);
+  transform: translateX(calc(-50% + var(--tip-shift-x, 0px))) translateY(0);
 }
-.ui-tooltip.tip-bottom.tip-align-center {
-  transform: translateX(-50%) translateY(-2px);
+.ui-tooltip.tip-bottom.tip-align-center,
+.pos-tooltip.tip-bottom.tip-align-center {
+  transform: translateX(calc(-50% + var(--tip-shift-x, 0px))) translateY(-2px);
 }
-.ui-tooltip.tip-top.tip-align-center {
-  transform: translateX(-50%) translateY(2px);
+.ui-tooltip.tip-top.tip-align-center,
+.pos-tooltip.tip-top.tip-align-center {
+  transform: translateX(calc(-50% + var(--tip-shift-x, 0px))) translateY(2px);
 }
 .ui-tooltip.tip-align-start {
   left: 0;
 }
 .ui-tooltip.tip-bottom.tip-align-start {
-  transform: translateY(-2px);
+  transform: translateX(var(--tip-shift-x, 0px)) translateY(-2px);
 }
 .ui-tooltip.tip-top.tip-align-start {
-  transform: translateY(2px);
+  transform: translateX(var(--tip-shift-x, 0px)) translateY(2px);
 }
 .ui-tooltip.tip-align-end {
   right: 0;
 }
 .ui-tooltip.tip-bottom.tip-align-end {
-  transform: translateY(-2px);
+  transform: translateX(var(--tip-shift-x, 0px)) translateY(-2px);
 }
 .ui-tooltip.tip-top.tip-align-end {
-  transform: translateY(2px);
+  transform: translateX(var(--tip-shift-x, 0px)) translateY(2px);
 }
-.tip-wrap.tip-open > .ui-tooltip {
+.tip-wrap.tip-open > .ui-tooltip,
+.pos-wrap.tip-open > .pos-tooltip {
   opacity: 1;
   visibility: visible;
 }
-.tip-wrap.tip-open > .ui-tooltip.tip-align-center {
-  transform: translateX(-50%) translateY(0);
+.tip-wrap.tip-open > .ui-tooltip.tip-align-center,
+.pos-wrap.tip-open > .pos-tooltip.tip-align-center {
+  transform: translateX(calc(-50% + var(--tip-shift-x, 0px))) translateY(0);
 }
 .tip-wrap.tip-open > .ui-tooltip.tip-align-start,
 .tip-wrap.tip-open > .ui-tooltip.tip-align-end {
-  transform: translateY(0);
+  transform: translateX(var(--tip-shift-x, 0px)) translateY(0);
 }
 @media (hover: none), (pointer: coarse) {
   .icon {
@@ -728,10 +737,18 @@ tbody tr.term-row.expanded {
   background: var(--tint);
 }
 .source-cell {
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px 6px;
+  padding-left: 32px;
+  min-height: 28px;
+}
+.source-cell > .tip-wrap:first-child {
+  position: absolute;
+  left: 0;
+  top: 0;
 }
 .icon.chevron {
   width: 28px;
@@ -752,8 +769,12 @@ tbody tr.term-row.expanded {
   gap: 8px;
   justify-content: space-between;
 }
+.source-text,
 .target-text {
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.target-text {
   flex: 1;
 }
 .pos-wrap {
@@ -782,26 +803,26 @@ tbody tr.term-row.expanded {
 }
 .pos-tooltip {
   position: absolute;
-  left: calc(100% + 6px);
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 4px 8px;
+  padding: 5px 9px;
   border-radius: 6px;
   background: var(--ink);
   color: var(--surface);
   font-size: 12px;
   font-weight: 550;
+  line-height: 1.3;
   white-space: nowrap;
+  max-width: min(240px, calc(100vw - 16px));
+  overflow: hidden;
+  text-overflow: ellipsis;
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
-  z-index: 40;
+  z-index: 60;
   box-shadow: var(--shadow-tip);
-}
-.pos-wrap:hover .pos-tooltip,
-.pos-wrap:focus-within .pos-tooltip {
-  opacity: 1;
-  visibility: visible;
+  transition:
+    opacity 0.12s ease,
+    transform 0.12s ease,
+    visibility 0.12s ease;
 }
 
 /* Chips & Badges */
@@ -815,13 +836,15 @@ tbody tr.term-row.expanded {
   color: var(--chip-text);
   gap: 5px;
   max-width: 100%;
+  min-width: 0;
   line-height: 1.35;
+  white-space: normal;
   overflow-wrap: break-word;
   word-break: normal;
 }
 .chip bdi {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .chip.general,
 .chip.customer,
@@ -1272,6 +1295,29 @@ label + .field-hint {
   font-weight: 560;
   color: var(--accent);
 }
+.recovery-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-radius: 9px;
+  background: var(--tint);
+  font-size: 13px;
+  color: var(--ink);
+}
+.recovery-bar > span {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.recovery-bar button {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
 input[readonly] {
   background: var(--subtle);
   color: var(--muted);
@@ -1396,6 +1442,8 @@ dialog label.checkbox-inline input {
   color: var(--muted);
   cursor: pointer;
   text-align: center;
+  white-space: normal;
+  line-height: 1.25;
   transition:
     background-color 0.12s ease,
     color 0.12s ease;
@@ -1461,6 +1509,7 @@ dialog label.checkbox-inline input {
 }
 .drop input {
   margin-top: 7px;
+  max-width: 100%;
 }
 .mapping {
   display: grid;
@@ -2047,6 +2096,7 @@ dialog label.checkbox-inline input {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .audit-meta {
   display: flex;
@@ -2054,6 +2104,8 @@ dialog label.checkbox-inline input {
   align-items: center;
   gap: 4px 6px;
   color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .audit-restore-bar {
   margin-top: 4px;
@@ -2376,7 +2428,7 @@ dialog label.checkbox-inline input {
   }
   .grid tr.term-row {
     display: grid;
-    grid-template-columns: 28px minmax(0, 1fr) auto;
+    grid-template-columns: 28px minmax(0, 1fr);
     gap: 8px 8px;
     padding: 12px 14px;
     border-bottom: 1px solid var(--line);
@@ -2403,24 +2455,7 @@ dialog label.checkbox-inline input {
     line-height: 1.4;
   }
   .source-cell {
-    position: relative;
     padding-left: 30px;
-    min-height: 28px;
-    gap: 4px 6px;
-  }
-  .source-cell > .tip-wrap:first-child {
-    position: absolute;
-    left: 0;
-    top: 0;
-  }
-  .grid tr.term-row > td.row-actions {
-    grid-column: 3;
-    grid-row: 1;
-    padding: 0;
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    text-align: right;
   }
   .grid tr.term-row > td.col-target {
     grid-column: 1 / -1;
@@ -2434,27 +2469,29 @@ dialog label.checkbox-inline input {
     background: var(--surface);
   }
   .grid tr.term-row > td.col-category {
-    grid-column: 1 / 3;
+    grid-column: 1 / -1;
     grid-row: 3;
-    align-self: center;
   }
   .grid tr.term-row > td.col-product {
-    grid-column: 3;
-    grid-row: 3;
-    justify-self: end;
-    align-self: center;
+    grid-column: 1 / -1;
+    grid-row: 4;
   }
   .grid tr.term-row > td.col-account {
     grid-column: 1 / -1;
-    grid-row: 4;
+    grid-row: 5;
     font-size: 12.5px;
     color: var(--muted);
   }
-  .pos-tooltip {
-    left: 50%;
-    top: auto;
-    bottom: calc(100% + 6px);
-    transform: translateX(-50%);
+  .grid tr.term-row > td.row-actions {
+    grid-column: 1 / -1;
+    grid-row: 6;
+    padding: 6px 0 0;
+    border-top: 1px dashed var(--line);
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 4px;
+    text-align: right;
   }
   .grid tr.details-row {
     display: block;
@@ -2569,33 +2606,38 @@ dialog label.checkbox-inline input {
   }
 }
 
-/* Ultra-narrow Mobile (<= 360px — 320px single-row header guarantee) */
+/* Ultra-narrow Mobile (<= 360px — 320px single-row header guarantee, including Translator role) */
 @media (max-width: 360px) {
   .header-bar {
     gap: 6px 4px;
   }
   .brand {
-    font-size: 14px;
+    font-size: 13.5px;
     gap: 5px;
   }
   .brand span {
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
     border-radius: 7px;
   }
   .brand svg {
-    width: 15px;
-    height: 15px;
+    width: 14px;
+    height: 14px;
   }
   .profile {
-    gap: 4px;
+    gap: 3px;
+    flex-wrap: nowrap;
   }
   .profile .chip {
     padding: 2px 5px;
     font-size: 10.5px;
+    max-width: 68px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   select[aria-label='Theme'] {
-    max-width: 72px;
+    max-width: 68px;
     padding: 3px 4px;
     font-size: 11.5px;
     min-height: 30px;

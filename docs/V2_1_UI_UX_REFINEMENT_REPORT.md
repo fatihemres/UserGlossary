@@ -55,13 +55,13 @@
 - **Virtual Keyboard & Touch Ergonomics:** Uses `16px` input font size below `700px` (preventing iOS Safari auto-zoom), `>= 36px` touch icon targets on coarse pointers, stacked Import preview rows, full-width responsive dialogs (`calc(100vw - 16px)`), and wrapping temporary-password rows.
 
 ### 1.6 Simplified 6-Character Password Policy
-- Updated password validation consistently to require **6–128 characters** with **no mandatory uppercase, lowercase, numeric, or special character requirements** across:
+- Updated password validation consistently to match verified upstream Supabase GoTrue limits — **minimum 6 Unicode code points** (`Array.from(pw).length >= 6`) and **maximum 72 UTF-8 bytes** (`new TextEncoder().encode(pw).length <= 72`) with **no mandatory uppercase, lowercase, numeric, or special character requirements** — across:
   - Frontend domain helper (`src/domain/permissions.ts`)
   - Mandatory password-change gate (`src/PasswordChangeGate.tsx`)
   - User creation & password reset dialogs (`src/UsersPage.tsx`)
   - Server-side Edge Function (`supabase/functions/admin-users/index.ts`)
   - Local E2E/integration test runtime (`tests/admin-runtime.mjs`)
-- Kept auto-generated temporary passwords cryptographically strong (`16` characters across uppercase, lowercase, digits, and symbols via `generateTemporaryPassword()`).
+- Kept auto-generated temporary passwords cryptographically strong (`16` ASCII characters = `16` code points / `16` bytes across uppercase, lowercase, digits, and symbols via `generateTemporaryPassword()`).
 - Preserved all existing user accounts, hashes, session revocation (`tokens_valid_after`), suspension safeguards, RBAC, and last-admin protection.
 
 ---
@@ -98,27 +98,40 @@ These changes involve product scope, backend queries, or new workflows and were 
 - `npm run build` — **PASS** (TypeScript + Vite production bundle + SW shell manifest)
 - `npm run test:db` — **PASS** (`33/33` PostgreSQL 17 integration, migration, RLS, RBAC & session tests)
 - `npm run test:backup` — **PASS** (`1/1` logical dump/restore integrity test)
-- `npm run test:e2e` — **PASS** (`66/66` Playwright tests: `33` Chromium + `33` WebKit, including `tests/e2e/v21-ui-ux-refinement.spec.mjs`)
+- `npm run test:e2e` — **PASS** (`76/76` Playwright tests: `38` Chromium + `38` WebKit, including `tests/e2e/v21-ui-ux-refinement.spec.mjs` and `tests/e2e/v21-review-remediation.spec.mjs`)
 
 ### 3.2 Visual Inspection Evidence
-25 screenshots were captured via Chromium (`UG_CAPTURE_V21=1`) outside the repository (`../v2_1_visual_evidence/`) and visually inspected across Light and Dark themes at `320, 390, 768, 1280, 1440 px` (with automated zero-horizontal-overflow checks across all 8 widths `320, 375, 390, 430, 768, 1024, 1440, 1920 px`):
-- Identified and resolved 6 visual defects during screenshot review:
-  1. Modal auto-focus no longer pops open the `"Close"` tooltip on dialog open.
-  2. Row 3 (`Category` / `Part of Speech`) inputs align on the exact same horizontal baseline.
-  3. Password Change Gate hint spacing sits cleanly below the focus ring.
-  4. Tablet (`768 px`) header uses a balanced two-row layout and Product chips wrap only at word boundaries.
-  5. Ultra-narrow (`320 px`) header fits Brand + Role + Theme + Sign out on a single clean row.
-  6. Mobile card chevron stays pinned beside Source text at `320 px`.
+31 screenshots were captured via Chromium (`UG_CAPTURE_V21=1`) outside the repository (`../v2_1_visual_evidence/`) and visually inspected across Light and Dark themes at `320, 390, 768, 1280, 1440 px`, including extreme stress-test cases (58-char unbroken Source/Target, 44-char unbroken Category, 58-char Product name, RTL Arabic at `320 px`, and Translator header at `320 px`), paired with automated real-geometry (`getBoundingClientRect`) clipping, overlap, minimum content width, and viewport-clamped tooltip containment assertions across all 8 widths (`320, 375, 390, 430, 768, 1024, 1440, 1920 px`) in both Light and Dark themes.
 
 ### 3.3 Isolated Staging Supabase Auth Policy Verification (`dnjaupodwqbkurrgexrd`)
-Tested strictly against the isolated staging project (`dnjaupodwqbkurrgexrd`, never production) using a disposable synthetic Auth user deleted immediately after the probe:
+Tested strictly against the isolated staging project (`dnjaupodwqbkurrgexrd`, never production) using disposable synthetic Auth users deleted immediately after each probe:
 - `disable_signup: true`, `external_anonymous_users_enabled: false` (confirmed intact).
-- 5-character password (`12345`) → **Rejected** (`HTTP 422 weak_password: "Password should be at least 6 characters."`).
-- 6-character simple lowercase password (`abcdef`) create + live password sign-in + update to `simple` → **Accepted (`HTTP 200`)**.
+- **Minimum 6 Unicode code points (`utf8.RuneCountInString`):**
+  - `12345` (5 ASCII), `çğıöş` (5 Turkish / 10 bytes), `مرحبا` (5 Arabic / 10 bytes), `😀😀😀` (3 emoji / JS `.length === 6` / 12 bytes), `😀😀😀😀😀` (5 emoji / JS `.length === 10` / 20 bytes) → **Rejected (`HTTP 422 weak_password: "Password should be at least 6 characters."`)**.
+  - `abcdef` (6 ASCII), `çğıöşü` (6 Turkish / 12 bytes), `مرحباا` (6 Arabic / 12 bytes), `😀😀😀😀😀😀` (6 emoji / 24 bytes) → **Accepted (`HTTP 200`) & live sign-in succeeded**.
+- **Maximum 72 UTF-8 bytes (GoTrue / bcrypt hard byte limit):**
+  - `'a'.repeat(72)` (72 bytes), `'ü'.repeat(36)` (72 bytes), `'😀'.repeat(18)` (72 bytes) → **Accepted (`HTTP 200`) & live sign-in succeeded**.
+  - `'a'.repeat(73)` (73 bytes), `'a'.repeat(128)` (128 bytes), `'ü'.repeat(37)` (74 bytes), `'😀'.repeat(19)` (76 bytes) → **Rejected (`HTTP 400 validation_failed: "Password cannot be longer than 72 characters"`)**.
 
 ---
 
-## 4. Required Staging & Production Rollout Actions (Pending Separate Product Owner Approval)
+## 4. Independent Codex Review Remediation (PR #15 — All 7 Findings)
+
+Reviewed baseline commit: `ac843b0af668153031d585248fa645336ee8fc45`. Every defect was reproduced before implementing its fix and covered with permanent Chromium + WebKit regression tests in `tests/e2e/v21-review-remediation.spec.mjs` and `tests/unit/m24-rbac.test.ts`.
+
+| # | Severity | Root Cause | Implemented Fix | Regression Evidence |
+| --- | --- | --- | --- | --- |
+| **1** | **P1 Blocker** — Revision integrity | `refreshCategoriesInPlace()` advanced `localRevision` and `Workspace`'s `data.revision` to `fresh.revision` without updating `activeEntries` or clearing `reviewed`, allowing a two-user 3→4→5 stale-revision bypass. | Removed revision advancement from category refreshes (`Editor.tsx`, `Workspace.tsx`). Preserved the original reviewed snapshot (`adoptedSnapshot ?? data`). Comparing canonical terminology/product signatures immediately invalidates `reviewed` and disables save on concurrent changes or revision drift; explicit **Refresh & review latest** adopts the new snapshot and resets `reviewed = false`. | `Finding #1 (P1)` two-user 3→4→5 E2E test verifying actual PostgreSQL rows before and after explicit review (Chromium + WebKit PASS). |
+| **2** | **P1 Blocker** — Tooltip Escape in dialogs | `IconButton` called `stopPropagation()` without `preventDefault()` and only handled focused buttons, so native `<dialog>` `cancel` closed the modal (discarding drafts) on the first `Escape` for both focused and hovered tooltips. | Added capture-phase `window` Escape coordinator and one-shot `consumeDialogCancelSuppression()` guard in `src/Tooltip.tsx` + `Dialog` (`src/Editor.tsx`) + `LocaleCombobox.tsx`. First `Escape` dismisses any visible tooltip (focused or hovered) while preserving dialog & draft; next `Escape` closes the dialog. `Dialog` focuses first form control on open so initial `Tab` does not hit `Close`. | `Finding #2 (P1)` E2E test covering focused tooltip, hovered tooltip while typing in Notes, draft preservation, and second-Escape close + `release.spec.mjs` (Chromium + WebKit PASS). |
+| **3** | **P2 Required** — Category refresh & draft recovery | Without bumping `data.revision`, heartbeat stale detection disabled Save permanently until dialog close; and archiving the selected category silently fell back to `General`. | Separated network connectivity (`canRecover`) from `stale` and added explicit **Refresh & review latest** recovery bar in `Editor.tsx` (preserving all draft fields, clearing stale state via `onAdoptSnapshot`, checking concurrent row edits/archival, and tracking `categoryIdRef` to avoid stale async closures). Replaced silent `General` fallback with a non-disabled `__archived__` sentinel option + explicit alert blocking Save until an active category is chosen. | `Findings #3 & #4 (P2)` E2E test exercising archived selected category, heartbeat recovery, preserved draft, and explicit re-selection (Chromium + WebKit PASS). |
+| **4** | **P2 Required** — Unfinished inline category creation | `Editor` allowed submitting the outer term form while `inlineCatOpen` was open, pending, or failed, silently saving under the previously selected category (`General`). | Added `inlineCatOpen || inlineCatBusy` to term `invalid` and submit guards, kept Category `<select>` on `__new__` while open, and added explicit guidance (`Create this category or cancel before saving the term.`). | `Findings #3 & #4 (P2)` E2E test verifying disabled submit while open and after duplicate-name error, and re-enabling only on Cancel or completion (Chromium + WebKit PASS). |
+| **5** | **P2 Required** — Responsive layout & tooltips | Mobile card CSS used `grid-template-columns: 28px minmax(0, 1fr) auto` with `col-product` in column 3 (`auto`), causing long product names to crush `col-source` to `0 px` and overlap icons; left-edge buttons with `align="end"` rendered tooltips off-screen. | Switched mobile cards (`<= 700 px`) to a 2-column grid (`28px minmax(0, 1fr)`) with full-width `col-source`, `col-target`, `col-category`, `col-product`, and right-aligned `row-actions` footer; added `overflow-wrap: anywhere` on chips & audit blocks; pinned desktop/mobile `.source-cell` chevron; added dynamic viewport clamping & top/bottom flip in `IconButton` & `PosBadge` using `wrapRect` + `offsetWidth`/`offsetHeight` (immune to CSS transition loops); compacted `<= 360 px` header for `Translator` role. | `Findings #5 & #7 (P2)` stress-test suite + 6 regenerated stress screenshots visually inspected (`remediation-stress-*`, `remediation-rtl-320`, `remediation-translator-320`). |
+| **6** | **P2 Required** — Password validation alignment | Used JS UTF-16 `.length` (`6–128`), accepting 3-emoji (`3` code points) and `>72`-byte passwords that live Supabase GoTrue rejects with `422` / `400`. | Probed live isolated staging Supabase Auth (`dnjaupodwqbkurrgexrd`) empirically and aligned `src/domain/permissions.ts`, `supabase/functions/admin-users/index.ts`, `tests/admin-runtime.mjs`, `PasswordChangeGate.tsx`, and `UsersPage.tsx` to `>= 6` Unicode code points (`Array.from(pw).length`) and `<= 72` UTF-8 bytes (`TextEncoder`). | Unit tests (`tests/unit/m24-rbac.test.ts`), `Finding #6 (P2)` E2E tests (ASCII, Turkish, Arabic, emoji, 72/73/74/76-byte boundaries), and live staging GoTrue probe PASS. |
+| **7** | **P2 Required** — Responsive test quality | Previous responsive test only checked `documentElement.scrollWidth <= innerWidth`. | Added `assertViewportGeometry()` verifying bounding-box viewport containment of every visible control/chip/dialog, zero overlap among sibling controls/cards/header/actions/footers, minimum readable `col-source`/`col-target` widths at `320–430 px`, and live viewport containment of edge & POS tooltips across all 8 widths (`320–1920 px`) in Light & Dark themes, dialogs, Admin pages, RTL, and Translator role. | `Findings #5 & #7 (P2)` Chromium + WebKit PASS + visual inspection of regenerated screenshots. |
+
+---
+
+## 5. Required Staging & Production Rollout Actions (Pending Separate Product Owner Approval)
 
 No staging or production deployments or Auth configuration changes were performed in this PR. Before deploying V2.1 to production (`cajulfczyzqatcjeulfo` / `user-glossary-prod.web.app`), the following rollout steps require separate Product Owner approval:
 1. **Verify Production Supabase Auth Password Settings (Dashboard Read-Check):** Confirm in Supabase Dashboard for `cajulfczyzqatcjeulfo` (`Authentication → Providers → Email`) that minimum password length is `6` and complexity character-class requirements are unchecked (staging already defaults to this behavior).

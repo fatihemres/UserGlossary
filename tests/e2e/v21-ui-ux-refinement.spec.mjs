@@ -309,7 +309,7 @@ test('V2.1: accessible tooltips, inline category creation in Add/Edit Term, Admi
     await button(userPage, 'Sign in').click()
 
     await expect(userPage.getByRole('heading', { name: 'Change your password' })).toBeVisible()
-    await expect(userPage.getByText('Use at least 6 characters.')).toBeVisible()
+    await expect(userPage.getByText(/Use at least 6 characters/)).toBeVisible()
     await field(userPage, 'New password').fill('12345')
     await expect(userPage.getByRole('alert')).toContainText('at least 6 characters')
     await expect(button(userPage, 'Set new password')).toBeDisabled()

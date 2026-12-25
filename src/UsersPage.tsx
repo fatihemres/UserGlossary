@@ -1142,9 +1142,10 @@ export function UsersPage({ currentUserId, online }: Props) {
                       </div>
                     </label>
                     <small className="field-hint">
-                      Minimum 6 characters. Automatically generated temporary passwords remain
-                      strong by default. The backend blocks workspace access until the user sets a
-                      new password.
+                      Minimum 6 characters (up to 72 UTF-8 bytes; non-ASCII characters count as more
+                      than 1 byte). Automatically generated temporary passwords remain strong by
+                      default. The backend blocks workspace access until the user sets a new
+                      password.
                     </small>
                   </div>
                 )}
@@ -1191,7 +1192,8 @@ export function UsersPage({ currentUserId, online }: Props) {
                   </div>
                 </label>
                 <small className="field-hint">
-                  Minimum 6 characters. Generated temporary passwords remain strong by default.
+                  Minimum 6 characters (up to 72 UTF-8 bytes; non-ASCII characters count as more than
+                  1 byte). Generated temporary passwords remain strong by default.
                 </small>
               </div>
             )}
