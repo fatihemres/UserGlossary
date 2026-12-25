@@ -1,5 +1,9 @@
 # Changelog
 
+## [V2.0.1](RELEASE.md#v201-production-release) — 2026-12-25
+
+After a mandatory password change, User Glossary now signs in with a fresh session before loading the profile. If that step fails, the app prompts the user to sign in with the new password. This frontend release leaves accounts, data and backend services unchanged.
+
 ### 2026-12-25 — Release qualification
 - The oversized import test passes a temporary file to the picker and checks the exact 16 MiB rejection message.
 - Both macOS jobs use checksum-pinned PostgreSQL 17 clients to avoid Homebrew source builds on Intel.
