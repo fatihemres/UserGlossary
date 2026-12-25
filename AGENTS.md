@@ -31,13 +31,13 @@ Apply these gates to every implementation and remediation, including test or bui
 2. Run `npm run test:smoke` and `npm run test:e2e` (Chromium and WebKit). Launch and interact with the rendered application. Exercise core workflows, new behavior and affected existing flows, including forms, menus, buttons, confirmations, dialogs and keyboard navigation. Inspect browser errors, unhandled exceptions and critical network failures. Isolate intentional negative responses and assert them explicitly.
 3. Visually inspect rendered screenshots at representative desktop, tablet and narrow widths. Check alignment, clipping, overflow, legibility, accessible names, focus, multilingual and RTL content. Exercise relevant empty, loading, disabled, error and offline states. Check both themes when implemented. Capture sanitized before-and-after evidence for meaningful UI changes. Prefer stable layout assertions over cross-platform pixel matching. Never auto-approve changed baselines.
 4. Record commands, results, visual observations, limitations and any blocked or unverified checks in the task report. Report unresolved findings explicitly. Engine runs do not qualify native OS, branded browsers, clipboard or installed PWA behavior.
-5. Use a pull request for changes to main. Successful CI on the final review revision and resolved conversations remain mandatory before merge. The Technical PM verifies CI separately. Do not bypass gates or expose secrets to PRs. Retain explicit scope, release and deployment approval gates.
+5. Use a pull request for changes to main. Require local verification of the final revision, review, resolved conversations and any applicable branch checks before merge. The Technical PM verifies the separate [manual release gate](docs/RELEASE.md#ci-and-release-candidate-qualification-gate) before promotion. Preserve all approval gates and keep secrets out of PRs.
 
-For prose-only changes verify accuracy, links, examples, consistency and the diff. Normal PR checks still run. Local database, build, browser and screenshot work can be omitted when no executable, configuration, UI or behavior changes are involved. Test or workflow edits are implementation changes.
+For prose-only changes verify accuracy, links, examples, consistency and the diff. Local database, build, browser and screenshot work can be omitted when no executable, configuration, UI or behavior changes are involved. Test or workflow edits are implementation changes.
 
 ## Permanent CI handoff policy
 
 - Never continuously monitor, poll or wait for GitHub Actions workflows. Do not rerun CI unless the user explicitly requests a rerun.
-- After implementation and local verification, commit and push the authorized changes. Let the normal push or pull request workflow trigger CI.
-- Report the PR URL, workflow URL, exact commit SHA and currently known CI status, then stop immediately. If a run URL is not yet available, link the workflow and identify the status as unverified.
-- Pending checks are acceptable at handoff. They do not authorize a merge. The Technical PM verifies the results separately. Preserve all required checks, branch protections and approval gates.
+- After implementation and local verification, commit and push authorized changes. PRs, pushes and Dependabot updates do not start CI. Only dispatch Release qualification for an explicitly authorized release candidate.
+- Report the PR URL, exact commit SHA, local results and limitations, then stop. Include a run URL only when available. A PR handoff authorizes neither merge nor release.
+- Preserve all required checks, branch protections and approval gates. Require the four native platforms, CodeQL and npm audit on the exact candidate before production.

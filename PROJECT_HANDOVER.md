@@ -4,7 +4,7 @@
 
 **V2.0.1 is live.** Firebase Hosting serves the frontend from `e566e57de090104f8b481e6c7e15e18f0cf4b25c`. The [release record](docs/RELEASE.md#v201-production-release) covers qualification, the password-change fix, verification and rollback.
 
-**V2.1 UI/UX Refinement PR Ready for Review:** Implemented on branch `feature/v2-1-ui-ux-refinement` (see [docs/V2_1_UI_UX_REFINEMENT_REPORT.md](docs/V2_1_UI_UX_REFINEMENT_REPORT.md)). Production remains untouched at `v2.0.1`.
+**V2.1.0 is pending.** [PR #15](https://github.com/fatihemres/UserGlossary/pull/15) merged at `c8d97a4`. [Run 51777314562](https://github.com/fatihemres/UserGlossary/actions/runs/51777314562) lacked a macOS ARM64 runner. Follow the [manual release gate](docs/RELEASE.md#ci-and-release-candidate-qualification-gate) for the final candidate.
 
 **Maintenance Rule:** Update this file after every completed milestone and before switching Antigravity accounts or development agents. Never record passwords, tokens, API keys, private user information, or customer glossary content here.
 
@@ -76,7 +76,7 @@ The following figures describe the original cutover. No new user or glossary inv
 | **M2.4** | **SHIPPED** (`45a84d5e`) | Protected Admin pages (`Users`, `Terminology Audit`, `Audit History`), 8-field & grouped audit, Admin permanent delete, granular RBAC (`009`–`012`), `admin-users` Edge Function, `LocaleCombobox`, import warning guide, simplified search. |
 | **M2.5 & V2.0.0 Production Cutover** | **HISTORICAL** — tag **`v2.0.0`** (`3fcf4f3a`) | Staging qualification (`../v2_qualification/V2_FINAL_QUALIFICATION_REPORT.md`) + live production cutover & verification (`../v2_production_cutover/V2_0_0_PRODUCTION_QUALIFICATION_REPORT.md`). |
 | **V2.0.1 frontend** | **LIVE** — `v2.0.1` (`e566e57d`) | [Production verification](docs/RELEASE.md#v201-production-release) covers both Firebase domains and the fresh-session regression. |
-| **V2.1 UI/UX Refinement** | **IN REVIEW (PR #15)** — `feature/v2-1-ui-ux-refinement` | Accessible first-frame viewport-clamped `IconButton` & `PosBadge` tooltips with capture-phase first-Escape dialog safety, inline Add/Edit Term category creation with revision-safe draft recovery, export snapshot isolation, async request lifecycle guards & archived-category guard, `Terminology Log` / `Administrator Log` renaming, full Light/Dark visual polish & `320–1920 px` responsive adaptation (2-column mobile cards & clip-free Admin cards), simplified 6-code-point / 72-UTF-8-byte password policy (`docs/V2_1_UI_UX_REFINEMENT_REPORT.md`). All initial 7 and follow-up 6 review findings remediated; all local suites passed (`82` unit, `33` DB, `1` backup, `82` Chromium+WebKit E2E). |
+| **V2.1 UI/UX Refinement** | **MERGED (PR #15), PENDING QUALIFICATION** | Accessible first-frame viewport-clamped `IconButton` & `PosBadge` tooltips with capture-phase first-Escape dialog safety, inline Add/Edit Term category creation with revision-safe draft recovery, export snapshot isolation, async request lifecycle guards & archived-category guard, `Terminology Log` / `Administrator Log` renaming, full Light/Dark visual polish & `320–1920 px` responsive adaptation (2-column mobile cards & clip-free Admin cards), simplified 6-code-point / 72-UTF-8-byte password policy (`docs/V2_1_UI_UX_REFINEMENT_REPORT.md`). |
 
 ---
 
@@ -111,24 +111,7 @@ The following figures describe the original cutover. No new user or glossary inv
 
 ## 8. Local Setup and Verification Commands
 
-```bash
-# Run from repository root (outputs/UserGlossary-Codex/)
-npm run lint
-npm run typecheck
-npm run test          # 82 unit tests
-npm run build         # TypeScript check + production Vite build
-
-# Clear orphaned embedded-postgres SHM segments if needed before DB/E2E suites:
-pkill -TERM -f "embedded-postgres.*ug-" 2>/dev/null || true
-sleep 1
-ipcs -mob | awk '$1=="m" && $7==0 && $8==56 {print $2}' | xargs -n 1 ipcrm -m 2>/dev/null || true
-
-# Integration, backup, smoke & E2E suites (disposable local PG 17, zero hosted access):
-npm run test:db       # 33 PostgreSQL 17 integration & security tests (001-015)
-PATH="/opt/homebrew/opt/libpq@17/bin:$PATH" npm run test:backup   # 1 backup/restore test
-npm run test:smoke    # 2 Chromium + WebKit smoke tests
-npm run test:e2e      # 82 Chromium + WebKit E2E tests
-```
+Use the [local verification steps](README.md#run-locally-without-credentials) from a clean checkout. Keep the preview port 4183 free. Each test cluster owns its temporary directory and loopback port. If interrupted, identify the exact test postmaster and data directory before stopping it. Avoid machine-wide process or shared memory cleanup. Use a fresh isolated environment if ownership is uncertain.
 
 ---
 

@@ -1,5 +1,7 @@
 # CI quality gate report
 
+> Historical PR #2 evidence. The [release runbook](RELEASE.md#ci-and-release-candidate-qualification-gate) supersedes the trigger, matrix and merge instructions below.
+
 17 December 2026 · [PR #2](https://github.com/fatihemres/UserGlossary/pull/2) · `chore/ci-quality-gates` → `main` · Awaiting technical and Product Owner review
 
 ## Accepted baseline
@@ -26,7 +28,7 @@ Final CI implementation review SHA — [44fa4a100021ccdb189d242cc08c45ccd6b91b3a
 
 ## Workflow and platform contract
 
-[Quality gates](../.github/workflows/quality.yml) runs on pull requests to main, pushes to main and manual dispatch. Superseded runs cancel per PR or ref. The three OS jobs run independently with a 25-minute limit, npm cache, Node 24 LTS, clean lockfile install, lint, typecheck, all unit tests, real PostgreSQL integration, backup/restore, Playwright installation, full smoke and regression suites, and a production build. npm audit has five minutes and CodeQL has twenty. Every matrix job runs the complete test set. Platform-specific setup steps run only on the matching OS.
+[Quality gates](https://github.com/fatihemres/UserGlossary/blob/38ee15f43dc1615999e1ff36554759e37833d496/.github/workflows/quality.yml) runs on pull requests to main, pushes to main and manual dispatch. Superseded runs cancel per PR or ref. The three OS jobs run independently with a 25-minute limit, npm cache, Node 24 LTS, clean lockfile install, lint, typecheck, all unit tests, real PostgreSQL integration, backup/restore, Playwright installation, full smoke and regression suites, and a production build. npm audit has five minutes and CodeQL has twenty. Every matrix job runs the complete test set. Platform-specific setup steps run only on the matching OS.
 
 - [Ubuntu 24.04](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md) uses embedded PostgreSQL 17 and [PGDG client packages](https://www.postgresql.org/download/linux/ubuntu/) because the image's default major is 16.
 - [Windows Server 2025](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md) uses PGBIN for [initdb](https://www.postgresql.org/docs/17/app-initdb.html), [pg_ctl](https://www.postgresql.org/docs/17/app-pg-ctl.html), pg_dump and pg_restore. UG_PG_BIN selects the installed server path. The password file is deleted immediately after initialization.

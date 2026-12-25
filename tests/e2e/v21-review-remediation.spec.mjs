@@ -158,51 +158,44 @@ async function assertViewportGeometry(page, label, { rootSelector = 'body', chec
   expect(report, `${label} geometry issues`).toEqual([])
 }
 
-/**
- * Deterministic first-frame tooltip containment check (zero sleeps, zero retries):
- * Attaches an inline rAF sampler right before pointer hover so Frame 1 and Frame 2
- * are both verified strictly inside the viewport without transient clipping.
- */
+// Arm the sampler before Playwright checks actionability. Hidden frames during
+// scrolling or scheduling must not consume the three visible-frame assertions.
 async function assertFirstFrameTooltipInViewport(page, triggerLocator, label) {
   const tipId = await triggerLocator.getAttribute('aria-describedby')
   expect(tipId, `${label}: missing aria-describedby`).toBeTruthy()
   const tip = page.locator(`[id="${tipId}"]`)
-
-  const samplePromise = page.evaluate((id) => {
-    return new Promise((resolve) => {
-      const tipEl = document.getElementById(id)
-      const frames = []
-      const captureFrame = () => {
-        if (tipEl) {
-          const s = getComputedStyle(tipEl)
-          const visible = s.visibility === 'visible' && parseFloat(s.opacity) > 0
-          const r = tipEl.getBoundingClientRect()
-          frames.push({
-            visible,
-            left: r.left,
-            right: r.right,
-            top: r.top,
-            bottom: r.bottom,
-            vw: window.innerWidth,
-            vh: window.innerHeight,
-            transition: s.transitionProperty,
-          })
-        }
-        if (frames.length < 3) requestAnimationFrame(captureFrame)
-        else resolve(frames)
+  await expect(tip).toBeHidden()
+  const sampler = await tip.evaluateHandle((element) => {
+    const frames = []
+    let request
+    const sample = () => {
+      const style = getComputedStyle(element)
+      if (style.visibility === 'visible' && Number(style.opacity) > 0) {
+        const { left, right, top, bottom } = element.getBoundingClientRect()
+        frames.push({
+          left, right, top, bottom,
+          vw: window.innerWidth,
+          vh: window.innerHeight,
+          transition: style.transitionProperty,
+        })
       }
-      requestAnimationFrame(captureFrame)
-    })
-  }, tipId)
-
-  await triggerLocator.hover()
-  await expect(tip).toBeVisible()
-  const frames = await samplePromise
-
-  // Verify immediate geometry + every captured visible frame stayed strictly in viewport
-  await assertViewportGeometry(page, label)
+      if (frames.length < 3) request = requestAnimationFrame(sample)
+    }
+    request = requestAnimationFrame(sample)
+    return { frames, stop: () => cancelAnimationFrame(request) }
+  })
+  let frames
+  try {
+    await triggerLocator.hover()
+    await expect(tip).toBeVisible()
+    await page.waitForFunction((s) => s.frames.length === 3, sampler)
+    frames = await sampler.evaluate((s) => s.frames)
+    await assertViewportGeometry(page, label)
+  } finally {
+    await sampler.evaluate((s) => s.stop())
+    await sampler.dispose()
+  }
   for (const f of frames) {
-    if (!f.visible) continue
     expect(f.left, `${label} first-frame left clip (${f.left})`).toBeGreaterThanOrEqual(-0.5)
     expect(f.right, `${label} first-frame right clip (${f.right} > ${f.vw})`).toBeLessThanOrEqual(
       f.vw + 0.5,
@@ -656,7 +649,8 @@ test('Findings #5 & #7 (P2): geometry, clipping, overlap, tooltip containment & 
   }
 
   // Capture stress-test screenshots in Light & Dark at 320px, 768px, 1440px (including long product + unbroken string + expanded accordion)
-  await page.locator('tbody tr.term-row').first().click()
+  await page.getByRole('button', { name: /^Expand details for / }).first().click()
+  await expect(page.locator('.term-details')).toBeVisible()
   for (const [theme, width] of [
     ['light', 320],
     ['dark', 320],
@@ -675,7 +669,8 @@ test('Findings #5 & #7 (P2): geometry, clipping, overlap, tooltip containment & 
   await page.getByLabel('Theme').selectOption('light')
   await page.getByLabel('Language pair', { exact: true }).selectOption('en-US->ar-SA')
   await expect(page.locator('tbody')).toContainText('سياسة تجديد شهادة المصادقة')
-  await page.locator('tbody tr.term-row').first().click()
+  await page.getByRole('button', { name: /^Expand details for / }).first().click()
+  await expect(page.locator('.term-details')).toBeVisible()
   for (const width of [320, 390, 768]) {
     await page.setViewportSize({ width, height: width < 700 ? 844 : 900 })
     await assertViewportGeometry(page, `RTL Arabic stress @${width}px`, { checkMinTermWidth: true })

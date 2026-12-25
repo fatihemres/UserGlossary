@@ -417,25 +417,28 @@ test('V2.1: responsive zero-overflow audit across 320..1920 px in Light & Dark t
   for (const width of widths) {
     const height = width < 700 ? 844 : 900
     await page.setViewportSize({ width, height })
+    await expect(page.locator('tbody tr.details-row')).toHaveCount(0)
     await assertNoHorizontalOverflow(page, `Glossary collapsed @${width}px`)
 
     // Expand the first row and verify expanded accordion fits without horizontal overflow
+    // The center of a row may be an action button at tablet widths.
     const firstRow = page.locator('tbody tr.term-row').first()
-    if ((await page.locator('tbody tr.details-row').count()) === 0) {
-      await firstRow.click()
-    }
+    await firstRow.getByRole('button', { name: /^Expand details for / }).click()
     await expect(page.locator('.term-details')).toBeVisible()
     await assertNoHorizontalOverflow(page, `Glossary expanded @${width}px`)
 
     if ([320, 390, 768, 1440].includes(width)) {
       await capture(page, browserName, `06-workspace-expanded-light-${width}`, width <= 768)
     }
+    await firstRow.getByRole('button', { name: /^Collapse details for / }).click()
+    await expect(page.locator('.term-details')).toHaveCount(0)
   }
 
   // Verify RTL Arabic view at desktop (1440px) and mobile (390px)
   await page.getByLabel('Language pair', { exact: true }).selectOption('en-US->ar-SA')
   await expect(page.locator('tbody')).toContainText('تفضيلات الإشعارات')
-  await page.locator('tbody tr.term-row').first().click()
+  await page.getByRole('button', { name: /^Expand details for / }).first().click()
+  await expect(page.locator('.term-details')).toBeVisible()
   await page.setViewportSize({ width: 390, height: 844 })
   await assertNoHorizontalOverflow(page, 'RTL Arabic mobile @390px')
   await capture(page, browserName, '07-workspace-rtl-arabic-light-390', true)
@@ -445,7 +448,8 @@ test('V2.1: responsive zero-overflow audit across 320..1920 px in Light & Dark t
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
   await page.getByLabel('Language pair', { exact: true }).selectOption('en-US->tr-TR')
   await expect(page.locator('tbody')).toContainText('Billing cycle')
-  await page.locator('tbody tr.term-row').first().click()
+  await page.getByRole('button', { name: /^Expand details for / }).first().click()
+  await expect(page.locator('.term-details')).toBeVisible()
 
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: width < 700 ? 844 : 900 })

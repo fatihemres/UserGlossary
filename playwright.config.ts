@@ -3,6 +3,8 @@ import { defineConfig } from '@playwright/test'
 export default defineConfig({
   testDir: 'tests/e2e',
   workers: 1,
+  forbidOnly: !!process.env.CI,
+  retries: 0,
   reporter: process.env.CI ? [['list'], ['github']] : 'list',
   outputDir: 'test-results/local',
   use: {

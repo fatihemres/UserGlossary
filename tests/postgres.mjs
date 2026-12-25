@@ -1,4 +1,5 @@
 import EmbeddedPostgres from 'embedded-postgres'
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:net'
@@ -51,12 +52,30 @@ export async function withStartupRetry(startOnce, maxAttempts = MAX_START_ATTEMP
       return await startOnce(attempt)
     } catch (err) {
       lastError = err instanceof Error ? err : normalizeStartupError(err, 0)
+      // Only retry a lost ephemeral port, a server not ready yet, or the
+      // wrapper's bare early exit. A bad installation or initdb must fail once.
+      const transient =
+        /\b(?:ECONNREFUSED|EADDRINUSE)\b|address already in use/i.test(lastError.message) ||
+        /^PostgreSQL exited during startup on 127\.0\.0\.1:\d+$/.test(lastError.message) ||
+        lastError.cause?.code === '57P03'
+      if (!transient || lastError instanceof AggregateError) throw lastError
       if (attempt < maxAttempts) {
         await new Promise((resolve) => setTimeout(resolve, 100 * attempt))
       }
     }
   }
   throw lastError
+}
+
+async function cleanupAfterFailure(failure, stop) {
+  try {
+    await stop()
+  } catch (cleanup) {
+    throw new AggregateError([failure, cleanup], 'PostgreSQL startup and cleanup failed', {
+      cause: cleanup,
+    })
+  }
+  throw failure
 }
 
 // Windows hosted runners cannot start the embedded server directly. Use
@@ -67,6 +86,14 @@ async function startInstalled(bin, options) {
   const file = join(root, 'password')
   const logFile = join(root, 'postgres.log')
   const run = (tool, args) => execFileSync(join(bin, tool), args, { stdio: 'inherit' })
+  let started = false
+  const stop = async () => {
+    // A timed-out pg_ctl start can leave a live postmaster. Never remove its data.
+    if (started || existsSync(join(data, 'postmaster.pid'))) {
+      run('pg_ctl', ['stop', '-D', data, '-m', 'fast', '-w'])
+    }
+    await rm(root, { recursive: true, force: true, maxRetries: 3 })
+  }
   try {
     await writeFile(file, options.password + '\n', { mode: 0o600 })
     try {
@@ -93,19 +120,14 @@ async function startInstalled(bin, options) {
       '-o',
       '-h 127.0.0.1 -p ' + options.port,
     ])
+    started = true
   } catch (err) {
     const log = await readFile(logFile, 'utf8').catch(() => '')
-    await rm(root, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
     const logs = log.trim() ? [log.trim().slice(-2000)] : []
-    throw normalizeStartupError(err, options.port, logs)
+    const failure = normalizeStartupError(err, options.port, logs)
+    return cleanupAfterFailure(failure, stop)
   }
-  return async () => {
-    try {
-      run('pg_ctl', ['stop', '-D', data, '-m', 'fast', '-w'])
-    } finally {
-      await rm(root, { recursive: true, force: true, maxRetries: 3 })
-    }
-  }
+  return stop
 }
 
 async function stopEmbeddedCluster(cluster, databaseDir) {
@@ -113,13 +135,13 @@ async function stopEmbeddedCluster(cluster, databaseDir) {
   if (proc && (proc.exitCode !== null || proc.signalCode !== null)) {
     // Prevent embedded-postgres gracefulShutdown from hanging on an already-exited child.
     cluster.process = undefined
-    await rm(databaseDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+    await rm(databaseDir, { recursive: true, force: true, maxRetries: 3 })
     return
   }
   if (proc) {
     await cluster.stop()
   } else {
-    await rm(databaseDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+    await rm(databaseDir, { recursive: true, force: true, maxRetries: 3 })
   }
 }
 
@@ -141,8 +163,8 @@ async function startWithTimeout(cluster, port) {
 }
 
 async function bootCluster() {
-  const databaseDir = await mkdtemp(join(tmpdir(), 'ug-'))
   const port = await allocateLoopbackPort()
+  const databaseDir = await mkdtemp(join(tmpdir(), 'ug-'))
   const logs = []
   const recordLog = (entry) => {
     const text = String(entry ?? '').trim()
@@ -164,10 +186,11 @@ async function bootCluster() {
     onError: recordLog,
   }
   const cluster = new EmbeddedPostgres(options)
-  let stopServer = () => stopEmbeddedCluster(cluster, databaseDir)
+  let stopServer
   const clients = []
   let stopped = false
   async function connect(id, anonymous = false, database = 'postgres') {
+    if (stopped) throw new Error('Disposable PostgreSQL cluster has been stopped')
     const client = cluster.getPgClient(database, '127.0.0.1')
     await client.connect()
     clients.push(client)
@@ -182,21 +205,30 @@ async function bootCluster() {
   async function stop() {
     if (stopped) return
     stopped = true
-    await Promise.allSettled(clients.map((c) => c.end()))
-    await stopServer()
+    const closed = await Promise.allSettled(clients.map((c) => c.end()))
+    await stopServer?.()
+    const failures = closed.filter((result) => result.status === 'rejected')
+    if (failures.length) {
+      throw new AggregateError(failures.map((result) => result.reason), 'PostgreSQL clients failed to close')
+    }
   }
   try {
     if (process.env.UG_PG_BIN) {
       stopServer = await startInstalled(process.env.UG_PG_BIN, options)
     } else {
+      stopServer = () => stopEmbeddedCluster(cluster, databaseDir)
       await cluster.initialise()
       await startWithTimeout(cluster, port)
     }
     const admin = await connect()
+    const { rows } = await admin.query('show server_version_num')
+    if (Math.floor(Number(rows[0].server_version_num) / 10000) !== 17) {
+      throw new Error('Expected PostgreSQL 17, got server_version_num=' + rows[0].server_version_num)
+    }
     return { admin, connect, stop }
   } catch (err) {
-    await stop().catch(() => {})
-    throw normalizeStartupError(err, port, logs)
+    const failure = err instanceof AggregateError ? err : normalizeStartupError(err, port, logs)
+    return cleanupAfterFailure(failure, stop)
   }
 }
 
