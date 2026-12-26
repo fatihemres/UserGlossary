@@ -1,6 +1,6 @@
 # User Glossary roadmap
 
-[V2.0.1 is live](RELEASE.md#v201-production-release). V2.1.0 awaits [four-platform release qualification](RELEASE.md#ci-and-release-candidate-qualification-gate). The V1 milestone notes below are historical. Future milestones require separate approval.
+[V2.1.0 is live](RELEASE.md#v210-production-release). V2.2.0 still requires [four-platform release qualification](RELEASE.md#ci-and-release-candidate-qualification-gate) after the [Escape fix](IMPLEMENTATION_REPORT.md#v220-escape-handling). The V1 milestone notes below are historical. Future milestones require separate approval.
 
 ## M1 — Core vertical slice
 - Runnable React UI, account/product CRUD, default All, full locale selection, glossary CRUD/search/copy and explicit scope.

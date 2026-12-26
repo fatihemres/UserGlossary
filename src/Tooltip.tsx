@@ -20,6 +20,7 @@ let clearCancelTimer: number | null = null
 let captureListenerAttached = false
 
 export function suppressNextDialogCancel() {
+  ensureCaptureListener()
   suppressNextCancel = true
   if (typeof window !== 'undefined') {
     if (clearCancelTimer !== null) window.clearTimeout(clearCancelTimer)
@@ -41,7 +42,11 @@ export function consumeDialogCancelSuppression(): boolean {
 }
 
 function handleGlobalEscapeCapture(e: KeyboardEvent) {
-  if (e.key !== 'Escape' || activeDismissers.size === 0) return
+  if (e.key !== 'Escape') return
+  // A prevented Escape may never emit a native cancel. Retire its guard before
+  // handling the next keydown, even when the cleanup timer has not run yet.
+  consumeDialogCancelSuppression()
+  if (activeDismissers.size === 0) return
   e.preventDefault()
   e.stopPropagation()
   e.stopImmediatePropagation()
