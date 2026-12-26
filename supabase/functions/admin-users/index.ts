@@ -312,14 +312,54 @@ function sanitizeGrants(raw: unknown): GrantInput[] | null {
   return out
 }
 
-async function cancelRequestBody(req: Request): Promise<void> {
-  const body = req.body
-  if (!body || body.locked) return
+async function raceWithDeadline<T>(
+  promise: Promise<T>,
+  deadline: number,
+): Promise<{ settled: true; value: T } | { settled: false }> {
+  // Attach a noop rejection handler immediately so any rejection arriving after
+  // the deadline expires cannot surface as an unhandled promise rejection.
+  promise.catch(() => {})
+  const remainingMs = deadline - Date.now()
+  if (remainingMs <= 0) {
+    return { settled: false }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await body.cancel()
+    return await Promise.race([
+      promise.then((value) => ({ settled: true as const, value })),
+      new Promise<{ settled: false }>((resolve) => {
+        timer = setTimeout(() => resolve({ settled: false }), remainingMs)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+async function cancelBounded(
+  target: { cancel(): Promise<unknown> },
+  deadline: number,
+): Promise<void> {
+  let cancelPromise: Promise<unknown>
+  try {
+    cancelPromise = target.cancel()
+  } catch {
+    return
+  }
+  try {
+    await raceWithDeadline(cancelPromise, deadline)
   } catch {
     // Ignore cancellation errors on already-closed or aborted request streams.
   }
+}
+
+async function cancelRequestBody(
+  req: Request,
+  deadline = Date.now() + MAX_CLEANUP_DRAIN_MS,
+): Promise<void> {
+  const body = req.body
+  if (!body || body.locked) return
+  await cancelBounded(body, deadline)
 }
 
 /**
@@ -330,58 +370,51 @@ async function cancelRequestBody(req: Request): Promise<void> {
  * EOF can stall the relay's body pipe on warm isolates and surface as gateway 503s.
  *
  * To avoid both relay stalls and unbounded DoS draining:
- * - Declared bodies > MAX_CLEANUP_DRAIN_BYTES (256 KiB) cancel immediately with zero reads.
- * - Smaller/chunked bodies are discarded in O(1) memory strictly bounded by both
- *   MAX_CLEANUP_DRAIN_BYTES (256 KiB total) and MAX_CLEANUP_DRAIN_MS (500 ms).
- * - If either bound is hit before EOF, the reader is immediately canceled and the
- *   caller signals Connection: close (RFC 9112 §9.6).
+ * - Declared bodies >= MAX_CLEANUP_DRAIN_BYTES (256 KiB) cancel immediately with zero reads.
+ * - Smaller or chunked bodies are discarded in O(1) memory under a single shared
+ *   MAX_CLEANUP_DRAIN_MS (500 ms) deadline that bounds both reading and cancellation.
+ * - No further chunks are requested once discarded bytes reach or exceed
+ *   MAX_CLEANUP_DRAIN_BYTES (256 KiB). Because ReadableStream delivers whole chunks,
+ *   a final in-flight chunk that straddles the threshold (or an initial chunk >= 256 KiB)
+ *   may push total bytes read past 256 KiB by at most that single chunk before stopping.
+ * - Whenever cleanup does not confirm EOF before either bound is hit, cancellation is
+ *   initiated within the shared deadline, the reader lock is always released, and the
+ *   response signals Connection: close (RFC 9112 §9.6).
  */
 async function drainReaderBounded(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   initialBytes: number,
   maxBytes = MAX_CLEANUP_DRAIN_BYTES,
-  maxMs = MAX_CLEANUP_DRAIN_MS,
+  deadline = Date.now() + MAX_CLEANUP_DRAIN_MS,
 ): Promise<{ drainedCleanly: boolean }> {
   let total = initialBytes
-  if (total > maxBytes) {
-    await reader.cancel().catch(() => {})
+  if (total >= maxBytes) {
+    await cancelBounded(reader, deadline)
     return { drainedCleanly: false }
   }
-  const deadline = Date.now() + maxMs
   try {
     while (true) {
-      const remainingMs = deadline - Date.now()
-      if (remainingMs <= 0) {
-        await reader.cancel().catch(() => {})
+      if (deadline - Date.now() <= 0) {
+        await cancelBounded(reader, deadline)
         return { drainedCleanly: false }
       }
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const readPromise = reader.read()
-      const raceResult = await Promise.race([
-        readPromise.then((res) => ({ kind: 'read' as const, res })),
-        new Promise<{ kind: 'timeout' }>((resolve) => {
-          timer = setTimeout(() => resolve({ kind: 'timeout' }), remainingMs)
-        }),
-      ]).finally(() => {
-        if (timer !== undefined) clearTimeout(timer)
-      })
-      if (raceResult.kind === 'timeout') {
-        readPromise.catch(() => {})
-        await reader.cancel().catch(() => {})
+      const raceResult = await raceWithDeadline(reader.read(), deadline)
+      if (!raceResult.settled) {
+        await cancelBounded(reader, deadline)
         return { drainedCleanly: false }
       }
-      const { done, value } = raceResult.res
+      const { done, value } = raceResult.value
       if (done) return { drainedCleanly: true }
       if (value) {
         total += value.byteLength
-        if (total > maxBytes) {
-          await reader.cancel().catch(() => {})
+        if (total >= maxBytes) {
+          await cancelBounded(reader, deadline)
           return { drainedCleanly: false }
         }
       }
     }
   } catch {
-    await reader.cancel().catch(() => {})
+    await cancelBounded(reader, deadline)
     return { drainedCleanly: false }
   }
 }
@@ -391,11 +424,12 @@ async function cleanupRequestBody(req: Request): Promise<{ drainedCleanly: boole
   if (!body) return { drainedCleanly: true }
   if (body.locked) return { drainedCleanly: false }
 
+  const deadline = Date.now() + MAX_CLEANUP_DRAIN_MS
   const contentLengthRaw = req.headers.get('content-length')
   if (contentLengthRaw !== null) {
     const declared = Number(contentLengthRaw)
-    if (Number.isFinite(declared) && declared > MAX_CLEANUP_DRAIN_BYTES) {
-      await cancelRequestBody(req)
+    if (Number.isFinite(declared) && declared >= MAX_CLEANUP_DRAIN_BYTES) {
+      await cancelRequestBody(req, deadline)
       return { drainedCleanly: false }
     }
   }
@@ -404,11 +438,11 @@ async function cleanupRequestBody(req: Request): Promise<{ drainedCleanly: boole
   try {
     reader = body.getReader()
   } catch {
-    await cancelRequestBody(req)
+    await cancelRequestBody(req, deadline)
     return { drainedCleanly: false }
   }
   try {
-    return await drainReaderBounded(reader, 0)
+    return await drainReaderBounded(reader, 0, MAX_CLEANUP_DRAIN_BYTES, deadline)
   } finally {
     try {
       reader.releaseLock()
@@ -479,7 +513,12 @@ async function readBoundedRawBytes(
           total += value.byteLength
           if (total > MAX_REQUEST_BYTES) {
             chunks.length = 0
-            const { drainedCleanly } = await drainReaderBounded(reader, total)
+            const { drainedCleanly } = await drainReaderBounded(
+              reader,
+              total,
+              MAX_CLEANUP_DRAIN_BYTES,
+              Date.now() + MAX_CLEANUP_DRAIN_MS,
+            )
             streamFinished = true
             return {
               ok: false,
@@ -493,7 +532,7 @@ async function readBoundedRawBytes(
         }
       }
     } catch {
-      await reader.cancel().catch(() => {})
+      await cancelBounded(reader, Date.now() + MAX_CLEANUP_DRAIN_MS)
       streamFinished = true
       return {
         ok: false,
@@ -504,7 +543,7 @@ async function readBoundedRawBytes(
       }
     } finally {
       if (!streamFinished) {
-        await reader.cancel().catch(() => {})
+        await cancelBounded(reader, Date.now() + MAX_CLEANUP_DRAIN_MS)
       }
       try {
         reader.releaseLock()

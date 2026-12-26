@@ -200,6 +200,7 @@ function makeEdgeFetch(overrides?: {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -485,7 +486,7 @@ describe('V2.2 Security Hardening — Actual Edge Function Contract Tests (F6 & 
     expect(chunkMid.stats.eof).toBe(true)
     expect(chunkMidReq.body?.locked).toBe(false)
 
-    // 4. Chunked stream > 256 KiB (512 KiB = 32 x 16 KiB, no Content-Length) -> strictly bounded stop at 17th chunk (272 KiB), never drains all 32 chunks
+    // 4. Chunked stream > 256 KiB (512 KiB = 32 x 16 KiB, no Content-Length) -> stops immediately once 256 KiB budget is exhausted (16 pulls = 256 KiB), never requests chunk 17
     const streamHuge = makeTrackedStream(32)
     const streamHugeReq = makeStreamRequest(streamHuge.stream)
     const streamHugeRes = await handleAdminUsersRequest(streamHugeReq, DEFAULT_ENV, fetchImpl)
@@ -494,7 +495,8 @@ describe('V2.2 Security Hardening — Actual Edge Function Contract Tests (F6 & 
     expect(streamHugeRes.headers.get('Connection')).toBe('close')
     expect(streamHuge.stats.cancelled).toBe(true)
     expect(streamHuge.stats.eof).toBe(false)
-    expect(streamHuge.stats.pulls).toBe(17)
+    expect(streamHuge.stats.pulls).toBe(16)
+    expect(streamHuge.stats.bytesEnqueued).toBe(256 * 1024)
     expect(streamHugeReq.body?.locked).toBe(false)
 
     // 5. Slow-loris stalled stream -> hits bounded cleanup timeout, cancels stream, returns 413 + Connection: close
@@ -635,6 +637,380 @@ describe('V2.2 Security Hardening — Actual Edge Function Contract Tests (F6 & 
       fetchImpl,
     )
     expect(followUpRes.status).toBe(200)
+  })
+
+  it('bounds async cancellation within the 500 ms deadline, releases locks, swallows late rejections, and honors 256 KiB chunk boundaries', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const unhandledRejections: unknown[] = []
+    const onUnhandled = (reason: unknown) => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+
+    function makeReqWithStream(
+      stream: ReadableStream<Uint8Array>,
+      extraHeaders?: Record<string, string>,
+    ): Request {
+      const headers = new Headers({
+        origin: 'https://user-glossary-test.web.app',
+        authorization: 'Bearer jwt-token',
+        'content-type': 'application/json',
+        ...extraHeaders,
+      })
+      return new Request('https://example.supabase.co/functions/v1/admin-users', {
+        method: 'POST',
+        headers,
+        body: stream,
+        // @ts-expect-error Node fetch Request duplex option for streaming bodies
+        duplex: 'half',
+      })
+    }
+
+    function makeDeferredReject() {
+      let rejectFn!: (err: Error) => void
+      const promise = new Promise<void>((_, reject) => {
+        rejectFn = reject
+      })
+      return { promise, reject: rejectFn }
+    }
+
+    const { fetchImpl, calls } = makeEdgeFetch()
+
+    try {
+      vi.useFakeTimers()
+
+      // A. Immediate cancellation path (exact Content-Length = 256 KiB) with never-settling cancel() + late rejection
+      const immediateCancelDeferred = makeDeferredReject()
+      let immediatePulls = 0
+      let immediateCancelCalls = 0
+      const immediateStream = new ReadableStream<Uint8Array>(
+        {
+          pull() {
+            immediatePulls += 1
+          },
+          cancel() {
+            immediateCancelCalls += 1
+            return immediateCancelDeferred.promise
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const immediateReq = makeReqWithStream(immediateStream, {
+        'content-length': String(256 * 1024),
+      })
+      let immediateDone = false
+      const immediatePromise = handleAdminUsersRequest(immediateReq, DEFAULT_ENV, fetchImpl).then(
+        (res) => {
+          immediateDone = true
+          return res
+        },
+      )
+      await vi.advanceTimersByTimeAsync(499)
+      expect(immediateDone).toBe(false)
+      expect(immediateCancelCalls).toBe(1)
+      expect(immediatePulls).toBe(0)
+      await vi.advanceTimersByTimeAsync(1)
+      const immediateRes = await immediatePromise
+      expect(immediateRes.status).toBe(413)
+      expect((await immediateRes.json()).code).toBe('payload_too_large')
+      expect(immediateRes.headers.get('Connection')).toBe('close')
+      expect(immediateReq.body?.locked).toBe(false)
+      immediateCancelDeferred.reject(new Error('late immediate cancel rejection'))
+      await vi.advanceTimersByTimeAsync(10)
+
+      // B. Shared 500 ms deadline across slow reads (300 ms) + stalled read (200 ms) + never-settling cancel()
+      //    Must finish at exactly 500 ms total (NOT 500 + 500 ms), release reader lock, and swallow late rejections.
+      const stalledCancelDeferred = makeDeferredReject()
+      const stalledPullDeferred = makeDeferredReject()
+      let slowPulls = 0
+      let slowCancelCalls = 0
+      const slowChunk = new Uint8Array(16 * 1024).fill(65)
+      const slowStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            slowPulls += 1
+            if (slowPulls === 1) {
+              controller.enqueue(slowChunk)
+              return
+            }
+            if (slowPulls === 2) {
+              return new Promise<void>((resolve) => {
+                setTimeout(() => {
+                  controller.enqueue(slowChunk)
+                  resolve()
+                }, 300)
+              })
+            }
+            return stalledPullDeferred.promise
+          },
+          cancel() {
+            slowCancelCalls += 1
+            return stalledCancelDeferred.promise
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const slowReq = makeReqWithStream(slowStream, { 'content-length': String(80 * 1024) })
+      let slowDone = false
+      const slowPromise = handleAdminUsersRequest(slowReq, DEFAULT_ENV, fetchImpl).then((res) => {
+        slowDone = true
+        return res
+      })
+      await vi.advanceTimersByTimeAsync(499)
+      expect(slowDone).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      const slowRes = await slowPromise
+      expect(slowRes.status).toBe(413)
+      expect(slowRes.headers.get('Connection')).toBe('close')
+      expect(slowCancelCalls).toBe(1)
+      expect(slowReq.body?.locked).toBe(false)
+      stalledPullDeferred.reject(new Error('late pull rejection'))
+      stalledCancelDeferred.reject(new Error('late cancel rejection'))
+      await vi.advanceTimersByTimeAsync(10)
+
+      // C. Byte-cap reached after 100 ms + never-settling cancel() still settles at 500 ms total & releases reader lock
+      const capCancelDeferred = makeDeferredReject()
+      let capPulls = 0
+      let capCancelCalls = 0
+      const capChunk = new Uint8Array(128 * 1024).fill(66)
+      const capStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            capPulls += 1
+            if (capPulls === 1) {
+              controller.enqueue(capChunk)
+              return
+            }
+            if (capPulls === 2) {
+              return new Promise<void>((resolve) => {
+                setTimeout(() => {
+                  controller.enqueue(capChunk)
+                  resolve()
+                }, 100)
+              })
+            }
+            controller.enqueue(capChunk)
+          },
+          cancel() {
+            capCancelCalls += 1
+            return capCancelDeferred.promise
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const capReq = makeReqWithStream(capStream)
+      let capDone = false
+      const capPromise = handleAdminUsersRequest(capReq, DEFAULT_ENV, fetchImpl).then((res) => {
+        capDone = true
+        return res
+      })
+      await vi.advanceTimersByTimeAsync(499)
+      expect(capDone).toBe(false)
+      expect(capPulls).toBe(2)
+      expect(capCancelCalls).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
+      const capRes = await capPromise
+      expect(capRes.status).toBe(413)
+      expect(capRes.headers.get('Connection')).toBe('close')
+      expect(capReq.body?.locked).toBe(false)
+      capCancelDeferred.reject(new Error('late cap cancel rejection'))
+      await vi.advanceTimersByTimeAsync(10)
+
+      // D. Stream read error during <= 64 KiB read -> returns 400 invalid_json, Connection: close, and releases reader lock
+      let errPulls = 0
+      const errStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            errPulls += 1
+            if (errPulls === 1) {
+              controller.enqueue(new Uint8Array(1024).fill(123))
+              return
+            }
+            controller.error(new Error('read aborted'))
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const errReq = makeReqWithStream(errStream)
+      const errRes = await handleAdminUsersRequest(errReq, DEFAULT_ENV, fetchImpl)
+      expect(errRes.status).toBe(400)
+      expect((await errRes.json()).code).toBe('invalid_json')
+      expect(errRes.headers.get('Connection')).toBe('close')
+      expect(errReq.body?.locked).toBe(false)
+
+      // D1. Immediate cancellation on 401 unauthorized (Content-Length >= 256 KiB) with never-settling cancel() bounds at 500 ms
+      const unauthCancelDeferred = makeDeferredReject()
+      let unauthCancelCalls = 0
+      let unauthPulls = 0
+      const unauthStream = new ReadableStream<Uint8Array>(
+        {
+          pull() {
+            unauthPulls += 1
+          },
+          cancel() {
+            unauthCancelCalls += 1
+            return unauthCancelDeferred.promise
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const unauthReq = new Request('https://example.supabase.co/functions/v1/admin-users', {
+        method: 'POST',
+        headers: {
+          origin: 'https://user-glossary-test.web.app',
+          'content-type': 'application/json',
+          'content-length': String(300 * 1024),
+        },
+        body: unauthStream,
+        // @ts-expect-error Node fetch Request duplex option for streaming bodies
+        duplex: 'half',
+      })
+      let unauthDone = false
+      const unauthPromise = handleAdminUsersRequest(unauthReq, DEFAULT_ENV, fetchImpl).then((res) => {
+        unauthDone = true
+        return res
+      })
+      await vi.advanceTimersByTimeAsync(499)
+      expect(unauthDone).toBe(false)
+      expect(unauthPulls).toBe(0)
+      expect(unauthCancelCalls).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
+      const unauthRes = await unauthPromise
+      expect(unauthRes.status).toBe(401)
+      expect((await unauthRes.json()).code).toBe('unauthorized')
+      expect(unauthRes.headers.get('Connection')).toBe('close')
+      expect(unauthReq.body?.locked).toBe(false)
+      unauthCancelDeferred.reject(new Error('late 401 cancel rejection'))
+      await vi.advanceTimersByTimeAsync(10)
+
+      // D2. Top-level unexpected catch (500 internal_error) with never-settling cancel() bounds at 500 ms + swallows late rejection
+      const crashCancelDeferred = makeDeferredReject()
+      let crashCancelCalls = 0
+      const crashStream = new ReadableStream<Uint8Array>(
+        {
+          pull() {},
+          cancel() {
+            crashCancelCalls += 1
+            return crashCancelDeferred.promise
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const crashReq = makeReqWithStream(crashStream)
+      let crashDone = false
+      let envReads = 0
+      const throwingEnv: AdminEnv = {
+        get() {
+          envReads += 1
+          if (envReads === 1) throw new Error('unexpected env crash')
+          return undefined
+        },
+      }
+      const crashPromise = handleAdminUsersRequest(crashReq, throwingEnv, fetchImpl).then((res) => {
+        crashDone = true
+        return res
+      })
+      await vi.advanceTimersByTimeAsync(499)
+      expect(crashDone).toBe(false)
+      expect(crashCancelCalls).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
+      const crashRes = await crashPromise
+      expect(crashRes.status).toBe(500)
+      expect((await crashRes.json()).code).toBe('internal_error')
+      expect(crashRes.headers.get('Connection')).toBe('close')
+      expect(crashReq.body?.locked).toBe(false)
+      crashCancelDeferred.reject(new Error('late top-level catch cancel rejection'))
+      await vi.advanceTimersByTimeAsync(10)
+
+      // E. Chunk-boundary behavior:
+      //    (1) 100 KiB chunks cross 256 KiB on chunk 3 (300 KiB) -> stops immediately, never pulls chunk 4
+      let straddlePulls = 0
+      let straddleCancelled = false
+      const chunk100k = new Uint8Array(100 * 1024).fill(67)
+      const straddleStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            straddlePulls += 1
+            if (straddlePulls > 6) {
+              controller.close()
+              return
+            }
+            controller.enqueue(chunk100k)
+          },
+          cancel() {
+            straddleCancelled = true
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const straddleReq = makeReqWithStream(straddleStream)
+      const straddleRes = await handleAdminUsersRequest(straddleReq, DEFAULT_ENV, fetchImpl)
+      expect(straddleRes.status).toBe(413)
+      expect(straddleRes.headers.get('Connection')).toBe('close')
+      expect(straddleCancelled).toBe(true)
+      expect(straddlePulls).toBe(3)
+      expect(straddleReq.body?.locked).toBe(false)
+
+      //    (2) Single initial 300 KiB chunk >= 256 KiB -> stops immediately after pull 1 with zero additional drain reads
+      let singlePulls = 0
+      let singleCancelled = false
+      const chunk300k = new Uint8Array(300 * 1024).fill(68)
+      const singleStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            singlePulls += 1
+            controller.enqueue(chunk300k)
+          },
+          cancel() {
+            singleCancelled = true
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const singleReq = makeReqWithStream(singleStream)
+      const singleRes = await handleAdminUsersRequest(singleReq, DEFAULT_ENV, fetchImpl)
+      expect(singleRes.status).toBe(413)
+      expect(singleRes.headers.get('Connection')).toBe('close')
+      expect(singleCancelled).toBe(true)
+      expect(singlePulls).toBe(1)
+      expect(singleReq.body?.locked).toBe(false)
+
+      //    (3) Declared Content-Length = 256 KiB - 1 (262,143 B) drains cleanly to EOF without Connection: close
+      let justUnderBytes = 0
+      const justUnderTarget = 256 * 1024 - 1
+      const justUnderStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            const rem = justUnderTarget - justUnderBytes
+            if (rem <= 0) {
+              controller.close()
+              return
+            }
+            const sz = Math.min(16 * 1024, rem)
+            justUnderBytes += sz
+            controller.enqueue(new Uint8Array(sz).fill(69))
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const justUnderReq = makeReqWithStream(justUnderStream, {
+        'content-length': String(justUnderTarget),
+      })
+      const justUnderRes = await handleAdminUsersRequest(justUnderReq, DEFAULT_ENV, fetchImpl)
+      expect(justUnderRes.status).toBe(413)
+      expect(justUnderRes.headers.get('Connection')).toBeNull()
+      expect(justUnderBytes).toBe(justUnderTarget)
+      expect(justUnderReq.body?.locked).toBe(false)
+
+      expect(calls.length).toBe(0)
+      expect(unhandledRejections).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      process.off('unhandledRejection', onUnhandled)
+    }
   })
 
   it('enforces auth/membership before JSON parsing and maps GoTrue /auth/v1/user 5xx to 502 (not 401)', async () => {
