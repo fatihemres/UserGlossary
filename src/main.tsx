@@ -10,12 +10,14 @@ import {
   ShieldAlert,
   Users,
 } from 'lucide-react'
-import { client, explain, me } from './api'
+import { client, explain, me, turnstileSiteKey } from './api'
 import { UI_LABELS } from './domain/labels'
 import type { MemberProfile } from './domain/model'
 import { isAdmin, ROLE_LABELS } from './domain/permissions'
 import { isAdminRoute, navigateTo, parseRoute, ROUTE_HASH, type AppRoute } from './domain/routes'
+import { classifySignInError } from './domain/security'
 import { PasswordChangeGate } from './PasswordChangeGate'
+import { TurnstileWidget } from './TurnstileWidget'
 import { IconButton } from './Tooltip'
 import { Workspace } from './Workspace'
 import { UsersPage } from './UsersPage'
@@ -98,6 +100,14 @@ function App() {
   const lastLoadedToken = useRef<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [online, setOnline] = useState(navigator.onLine)
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null)
+  const captchaTokenRef = useRef<string | null>(null)
+  const [turnstileReset, setTurnstileReset] = useState(0)
+
+  const handleLoginTokenChange = useCallback((token: string | null) => {
+    captchaTokenRef.current = token
+    setCaptchaToken(token)
+  }, [])
 
   useEffect(() => {
     const syncRoute = () => {
@@ -159,7 +169,7 @@ function App() {
   }, [loadProfile])
 
   const handlePasswordChangeCompleted = useCallback(
-    async (newPassword: string) => {
+    async (newPassword: string, reauthCaptchaToken?: string | null) => {
       const email = user?.email?.trim() ?? ''
       rotatingSession.current = true
       accessDeniedDuringRotation.current = false
@@ -169,10 +179,12 @@ function App() {
         await client!.auth.signOut({ scope: 'local' }).catch(() => {})
         lastLoadedToken.current = null
         skipProfileLoadUser.current = null
-        if (email && navigator.onLine) {
+        const canReauthWithCaptcha = !turnstileSiteKey || Boolean(reauthCaptchaToken)
+        if (email && navigator.onLine && canReauthWithCaptcha) {
           const { data, error: signInError } = await client!.auth.signInWithPassword({
             email,
             password: newPassword,
+            ...(reauthCaptchaToken ? { options: { captchaToken: reauthCaptchaToken } } : {}),
           })
           if (!signInError && data.session && data.user) {
             const next = await me()
@@ -207,6 +219,9 @@ function App() {
       await client!.auth.signOut({ scope: 'local' }).catch(() => {})
       lastLoadedToken.current = null
       skipProfileLoadUser.current = null
+      captchaTokenRef.current = null
+      setCaptchaToken(null)
+      setTurnstileReset((n) => n + 1)
       setUser(null)
       setProfile(null)
       setProfileLoading(false)
@@ -261,8 +276,16 @@ function App() {
 
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!navigator.onLine) return
+    if (!navigator.onLine || busy) return
+    const tokenForSubmit = captchaTokenRef.current
+    if (turnstileSiteKey && !tokenForSubmit) {
+      setError('Complete the security verification before signing in.')
+      return
+    }
     const form = new FormData(event.currentTarget)
+    // Turnstile tokens are single-use; clear from memory immediately on submission.
+    captchaTokenRef.current = null
+    setCaptchaToken(null)
     setBusy(true)
     setError('')
     setNotice('')
@@ -270,10 +293,15 @@ function App() {
       const { error } = await client!.auth.signInWithPassword({
         email: String(form.get('email')).trim(),
         password: String(form.get('password')),
+        ...(tokenForSubmit ? { options: { captchaToken: tokenForSubmit } } : {}),
       })
-      if (error) setError('Sign-in failed. Check your credentials and connection.')
+      if (error) {
+        setError(classifySignInError(error).message)
+        if (turnstileSiteKey) setTurnstileReset((n) => n + 1)
+      }
     } catch {
       setError('Unable to connect. Try again.')
+      if (turnstileSiteKey) setTurnstileReset((n) => n + 1)
     } finally {
       setBusy(false)
     }
@@ -293,12 +321,28 @@ function App() {
               <p>Use the account provided by your team.</p>
               <label>
                 Email
-                <input name="email" autoComplete="email" type="email" required />
+                <input name="email" autoComplete="email" type="email" required disabled={busy} />
               </label>
               <label>
                 Password
-                <input name="password" type="password" autoComplete="current-password" required />
+                <input
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  disabled={busy}
+                />
               </label>
+              {turnstileSiteKey && (
+                <TurnstileWidget
+                  siteKey={turnstileSiteKey}
+                  action="login"
+                  online={online}
+                  disabled={busy}
+                  resetNonce={turnstileReset}
+                  onTokenChange={handleLoginTokenChange}
+                />
+              )}
               {notice && (
                 <p role="status" className="login-notice">
                   {notice}
@@ -306,7 +350,10 @@ function App() {
               )}
               {error && <p role="alert">{error}</p>}
               {!online && <p role="alert">Offline. Reconnect to sign in.</p>}
-              <button className="primary" disabled={busy || !online}>
+              <button
+                className="primary"
+                disabled={busy || !online || (Boolean(turnstileSiteKey) && !captchaToken)}
+              >
                 {busy ? 'Please wait…' : 'Sign in'}
                 <ArrowRight />
               </button>
@@ -391,6 +438,7 @@ function App() {
         <PasswordChangeGate
           displayName={profile.displayName}
           online={online}
+          turnstileSiteKey={turnstileSiteKey}
           onCompleted={handlePasswordChangeCompleted}
           onSignOut={signOutManually}
         />

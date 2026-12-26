@@ -145,8 +145,20 @@ export async function installRoutes(page, fixedUserId = null) {
     const req = route.request()
     const tok = (req.headers().authorization ?? '').replace(/^Bearer\s+/i, '')
     const callerId = activeTokens.get(tok)
-    if (!callerId) return route.fulfill({ status: 401, json: { error: 'Session expired.' } })
-    const body = req.postData() ? req.postDataJSON() : {}
+    if (!callerId) {
+      return route.fulfill({
+        status: 401,
+        json: { error: 'Session expired.', code: 'session_invalid', requestId: 'local-unauth' },
+      })
+    }
+    const rawBuf = req.postDataBuffer()
+    const rawBodyBytes = rawBuf ? rawBuf.byteLength : 0
+    let body
+    try {
+      body = req.postData() ? req.postDataJSON() : {}
+    } catch {
+      body = null
+    }
     const res = await handleLocalAdminUsers({
       // The local admin handler issues concurrent reads. Use the same per-client
       // queue as the RPC transport, with a separate connection for its admin role.
@@ -154,13 +166,15 @@ export async function installRoutes(page, fixedUserId = null) {
       callerId,
       authStore,
       body,
+      rawBodyBytes,
+      contentType: req.headers()['content-type'] ?? 'application/json',
       onRevokeUserSessions: (uid) => {
         for (const [k, v] of activeTokens.entries()) {
           if (v === uid) activeTokens.delete(k)
         }
       },
     })
-    await route.fulfill({ status: res.status, json: res.body })
+    await route.fulfill({ status: res.status, headers: res.headers, json: res.body })
   })
 
   await page.route('**/rest/v1/rpc/**', async (route) => {

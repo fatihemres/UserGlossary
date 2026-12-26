@@ -4,6 +4,8 @@
 
 **V2.1.0 is live.** Firebase Hosting serves the frontend from [`91f1b8602f517e560462cd818d2edbc1474ced0e`](https://github.com/fatihemres/UserGlossary/commit/91f1b8602f517e560462cd818d2edbc1474ced0e) (tag [`v2.1.0`](https://github.com/fatihemres/UserGlossary/tree/v2.1.0)), paired with the updated `admin-users` Edge Function (`version: 2`) on production Supabase (`cajulfczyzqatcjeulfo`). The [V2.1.0 release record](docs/RELEASE.md#v210-production-release) covers four-platform qualification (`51783603446`), encrypted pre-release backup, dual-domain verification, PWA upgrade, and rollback.
 
+**V2.2 Security Hardening PR Ready for Review:** Implemented on branch `feature/v2-2-security-hardening` (see [docs/V2_2_SECURITY_HARDENING.md](docs/V2_2_SECURITY_HARDENING.md)). Production remains untouched at `v2.1.0`.
+
 **Maintenance Rule:** Update this file after every completed milestone and before switching Antigravity accounts or development agents. Never record passwords, tokens, API keys, private user information, or customer glossary content here.
 
 ---
@@ -23,9 +25,9 @@ User Glossary is a small, centralized, shared terminology dictionary for localiz
 - **Backend:** Supabase (Auth + PostgREST + PostgreSQL `17.12`, ICU/UTF-8, `pg-safeupdate` enabled) plus narrow server-side Edge Function (`supabase/functions/admin-users/index.ts`, zero third-party dependencies). All write invariants, optimistic revision locking, duplicate/conflict rules, customer-merge provenance protection, immutable terminology audit recording, mandatory password-change locking, session/JWT revocation, last-admin serialization, backend-enforced export scoping, and granular configurable RBAC are enforced in PostgreSQL (`glossary_private` `SECURITY DEFINER` helpers with `SET search_path = ''`, strict RLS, zero direct client table write grants, and legacy V1 RPC rejection).
 - **Hosting (Production & Staging):** Firebase Hosting Spark (free tier) + Supabase Free.
 - **Module Boundaries (`src/`):**
-  - `src/Workspace.tsx`, `src/Editor.tsx`, `src/Tooltip.tsx`, `src/ProvenanceControl.tsx`, `src/LocaleCombobox.tsx`, `src/CategoriesDialog.tsx`, `src/Management.tsx`, `src/ExportDialog.tsx`, `src/UsersPage.tsx`, `src/TerminologyAuditPage.tsx`, `src/AuditHistoryPage.tsx`, `src/PasswordChangeGate.tsx`, `src/Updates.tsx`, `src/main.tsx` — React UI, accessible tooltips, state & protected hash-based navigation (`#/`, `#/admin/users`, `#/admin/terminology-audit`, `#/admin/audit-history`).
+  - `src/Workspace.tsx`, `src/Editor.tsx`, `src/Tooltip.tsx`, `src/ProvenanceControl.tsx`, `src/LocaleCombobox.tsx`, `src/CategoriesDialog.tsx`, `src/Management.tsx`, `src/ExportDialog.tsx`, `src/UsersPage.tsx`, `src/TerminologyAuditPage.tsx`, `src/AuditHistoryPage.tsx`, `src/PasswordChangeGate.tsx`, `src/TurnstileWidget.tsx`, `src/Updates.tsx`, `src/main.tsx` — React UI, Managed Mode Turnstile widget, accessible tooltips, state & protected hash-based navigation (`#/`, `#/admin/users`, `#/admin/terminology-audit`, `#/admin/audit-history`).
   - `src/api.ts` — Supabase Auth, V2 RPCs (`glossary_me`, `glossary_snapshot_v2`, `glossary_export_snapshot_v2`, `glossary_write_v2`, `glossary_batch_v2`, `glossary_records_v2`, `glossary_admin_audit_page_v2`, `glossary_admin_audit_batch_v2`, `glossary_admin_access_audit_v2`), and `/functions/v1/admin-users` boundary (publishable key only; Vite build rejects non-publishable keys; zero `service_role` in browser bundles).
-  - `src/domain/` — Pure domain logic: `model.ts`, `permissions.ts`, `routes.ts`, `auditDiff.ts`, `locales.ts`, `labels.ts` (prepared for future V2.1 EN/TR UI localization), `glossary.ts`, `preview.ts`, `customerMerge.ts`, `importBatch.ts`, `markdown.ts`, `exportFilename.ts`.
+  - `src/domain/` — Pure domain logic: `model.ts`, `permissions.ts`, `security.ts`, `routes.ts`, `auditDiff.ts`, `locales.ts`, `labels.ts` (prepared for future V2.1 EN/TR UI localization), `glossary.ts`, `preview.ts`, `customerMerge.ts`, `importBatch.ts`, `markdown.ts`, `exportFilename.ts`.
   - `src/formats/` — Lazy-loaded file format adapters: `index.ts`, `common.ts` (`maxBatchRows = 250`, `maxImportRows = 25000`), `text.ts`, `excel.ts` + `ooxml.ts` + `workbook.worker.ts`, `xml.ts`, `pdf.ts`.
   - `src/platform/` — Platform abstraction seam for future V3 desktop reuse (`clipboard.ts`, `files.ts`, `shortcuts.ts`, `storage.ts`).
 - **Database Migrations (`supabase/migrations/`):** Append-only SQL migrations `001`–`015` (all live in production `cajulfczyzqatcjeulfo` and staging `dnjaupodwqbkurrgexrd`). Existing migrations `001`–`015` must never be edited.
@@ -75,6 +77,7 @@ The following figures describe the original cutover. No new user or glossary inv
 | **M2.5 & V2.0.0 Production Cutover** | **HISTORICAL** — tag **`v2.0.0`** (`3fcf4f3a`) | Staging qualification (`../v2_qualification/V2_FINAL_QUALIFICATION_REPORT.md`) + live production cutover & verification (`../v2_production_cutover/V2_0_0_PRODUCTION_QUALIFICATION_REPORT.md`). |
 | **V2.0.1 frontend** | **HISTORICAL** — `v2.0.1` (`e566e57d`) | [Production verification](docs/RELEASE.md#v201-production-release) covers both Firebase domains and the fresh-session regression. |
 | **V2.1.0 UI/UX Refinement** | **LIVE** — tag **`v2.1.0`** (`91f1b860`) | Four-platform [Release qualification 51783603446](https://github.com/fatihemres/UserGlossary/actions/runs/51783603446) (`0` CodeQL / `0` Dependabot alerts), full hosted staging qualification, and [V2.1.0 production verification](docs/RELEASE.md#v210-production-release) covering both Firebase domains, `admin-users` v2, PWA upgrade, and `320–1920 px` responsive UI (`docs/V2_1_UI_UX_REFINEMENT_REPORT.md`). |
+| **V2.2 Security Hardening** | **IN REVIEW** (`feature/v2-2-security-hardening`) | Managed Mode Cloudflare Turnstile integration (`VITE_TURNSTILE_SITE_KEY`) with Supabase native CAPTCHA, fresh Turnstile token handling across mandatory first-login password change preserving V2.0.1 session lifecycle, narrow conditional CSP, hardened `admin-users` validation/64 KiB body cap/415/413/sanitized `{ error, code, requestId }` & zero-PII operational logs, documented RBAC & RLS/RPC audit with owner-approval proposals, and independent encrypted recovery exercise (`docs/V2_2_SECURITY_HARDENING.md`). |
 
 ---
 
@@ -94,7 +97,7 @@ The following figures describe the original cutover. No new user or glossary inv
 ## 7. Relevant Documentation & Evidence Paths
 
 ### Inside Repository (`outputs/UserGlossary-Codex/`)
-- `AGENTS.md`, `README.md`, `docs/PRODUCT_SPEC.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/ROADMAP.md`, `docs/FORMATS.md`, `docs/BACKUP_RESTORE.md`, `docs/RELEASE.md`.
+- `AGENTS.md`, `README.md`, `docs/PRODUCT_SPEC.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/ROADMAP.md`, `docs/FORMATS.md`, `docs/BACKUP_RESTORE.md`, `docs/RELEASE.md`, `docs/V2_2_SECURITY_HARDENING.md`.
 - `supabase/migrations/` — `202612170001_core.sql` through `202612230015_v2_m25_snapshot_and_rls_performance.sql`.
 - `supabase/functions/admin-users/index.ts`.
 

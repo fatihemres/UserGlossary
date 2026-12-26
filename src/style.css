@@ -1034,6 +1034,77 @@ header + main.welcome {
   margin-top: 22px;
   width: 100%;
 }
+.turnstile-block {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2, var(--tint));
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.turnstile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.turnstile-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.turnstile-label svg {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.turnstile-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--tint);
+  color: var(--accent);
+  border: 1px solid var(--line);
+}
+.turnstile-slot {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 65px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+.turnstile-slot[data-turnstile-size='compact'] {
+  min-height: 140px;
+  justify-content: center;
+}
+.turnstile-slot iframe {
+  max-width: 100%;
+}
+.turnstile-recovery {
+  display: grid;
+  gap: 8px;
+}
+.turnstile-recovery p[role='alert'] {
+  margin: 0;
+}
+.login .turnstile-retry {
+  margin-top: 0;
+  width: auto;
+  justify-self: start;
+}
 .password-gate {
   width: min(100%, 460px);
 }
@@ -2571,8 +2642,14 @@ dialog label.checkbox-inline input {
   .search input:not([type='checkbox']) {
     padding-inline: 38px 40px;
   }
+  .welcome {
+    padding: 24px 12px;
+  }
   .login {
-    padding: 22px 18px;
+    padding: 20px 14px;
+  }
+  .turnstile-block {
+    padding: 10px;
   }
   dialog,
   dialog.wide,

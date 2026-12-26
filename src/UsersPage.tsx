@@ -451,13 +451,20 @@ export function UsersPage({ currentUserId, online }: Props) {
       }
       setBusy(true)
       try {
+        const cleanGrants = grants.map((g) => ({
+          accountId: g.accountId,
+          productId: g.productId ?? null,
+          sourceLocale: g.sourceLocale ?? null,
+          targetLocale: g.targetLocale ?? null,
+          permissions: g.permissions ?? {},
+        }))
         await createAdminUser({
           email: email.trim(),
           displayName: displayName.trim(),
           role,
           temporaryPassword: tempPassword,
           permissionOverrides: role === 'admin' ? {} : permissionOverrides,
-          grants: role === 'admin' ? [] : grants,
+          grants: role === 'admin' ? [] : cleanGrants,
         })
         setBanner(
           `Created ${displayName.trim()} (${ROLE_FULL_LABELS[role]}). Share the temporary password securely; password change is enforced on first sign-in.`,
@@ -476,12 +483,19 @@ export function UsersPage({ currentUserId, online }: Props) {
     if (view.mode === 'edit') {
       setBusy(true)
       try {
+        const cleanGrants = grants.map((g) => ({
+          accountId: g.accountId,
+          productId: g.productId ?? null,
+          sourceLocale: g.sourceLocale ?? null,
+          targetLocale: g.targetLocale ?? null,
+          permissions: g.permissions ?? {},
+        }))
         await updateAdminUser({
           userId: view.user.userId,
           displayName: displayName.trim(),
           role,
           permissionOverrides: role === 'admin' ? {} : permissionOverrides,
-          grants: role === 'admin' ? [] : grants,
+          grants: role === 'admin' ? [] : cleanGrants,
         })
         setBanner(`Updated ${displayName.trim()} (${ROLE_FULL_LABELS[role]}).`)
         setView({ mode: 'list' })

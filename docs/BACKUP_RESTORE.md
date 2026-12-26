@@ -39,6 +39,32 @@ on h.entry_id=e.id and h.revision=e.revision where h.entry_id is null;
 
 Test nonmember denial, authorized login, stale-save rejection and restore with a synthetic term. Record recovery time and outstanding issues. Obtain owner approval before cutover. Retain the prior source for rollback under the approved retention policy. Repeat recovery exercises after schema changes and periodically. Remove expired copies securely.
 
+## Independent encrypted recovery exercise (V2.2)
+
+Perform this repeatable disaster-recovery exercise periodically (recommended quarterly and before any major schema upgrade) to verify encrypted production backups end-to-end without affecting live production, modifying existing backup automation, or deleting retained backups.
+
+### Prerequisites & Custody Safeguards
+- **Preserve production & backup automation:** Never target production (`cajulfczyzqatcjeulfo`), never alter `com.userglossary.prod-backup`, never enable automatic backup deletion (`automaticDeletionEnabled: false`), and never copy `.agekey` private decryption keys into OneDrive, Git, tickets, or logs.
+- **Select a backup copy from independent storage:** Prefer testing an encrypted backup folder copied from the secondary offsite failure domain (e.g., manual OneDrive replica) paired with the separately stored `age` identity key (`~/.config/user-glossary-backup-keys/<run-id>.agekey`).
+- **Isolated recovery target:** Provision a fresh, temporary Free-tier Supabase project (or isolated local PostgreSQL 17 cluster for offline SQL verification) with no existing application tables (`to_regclass('public.accounts') IS NULL` and `glossary_private` schema absent). Verify source and target project references before every command.
+
+### Step-by-Step Exercise
+1. **Verify encrypted checksums & decrypt to a private temporary directory (`chmod 700`):**
+   - Compare `shasum -a 256 roles.sql.age schema.sql.age data.sql.age` against `manifest.txt`.
+   - Decrypt with `age -d -i <separate-key-file>` into a disposable `mktemp -d` directory (`umask 077`) outside the repository and compare decrypted SHA-256 digests against `plaintext_sha256` in `manifest.txt`.
+2. **Reconcile managed roles & restore transactionally:**
+   - Filter provider-managed roles as needed for the target Supabase project, verify TLS connection (`PGSSLMODE=verify-ca`, `psql -X -c "\conninfo"`), confirm empty target, and execute the single-transaction restore (`roles`, `schema`, `SET LOCAL session_replication_role = replica`, `data`) with `ON_ERROR_STOP=on`. Record exact elapsed recovery duration (RTO).
+3. **Verify V2 schema, RLS, grants & integrity (`001`–`015`):**
+   - Confirm all `11` public tables exist with `rowsecurity = true`, `0` mutable `search_path` functions (`64` functions), `9` RLS policies, `15` public RPCs, `31` private functions, and zero direct client table write grants.
+   - Compare table counts (`accounts`, `products`, `categories`, `language_pairs`, `glossary_entries`, `entry_history`, `provisioned_members`, `member_grants`, `terminology_audit_log`, `admin_audit_log`, `auth.users`) and `glossary_state.revision` against `manifest.txt`.
+   - Run the orphan/history integrity queries above plus category/language-pair referential checks (`0` rows returned).
+4. **Verify live security boundaries on the restored target:**
+   - Reapply `disable_signup = true`, `anonymous_users_enabled = false`, and Turnstile CAPTCHA configuration on the isolated target if rehearsing full Auth cutover.
+   - Deploy `admin-users` with target-only `ALLOWED_ORIGINS` and verify: unauthenticated/non-member denial (`401`/`403`), Admin/PM/Translator role enforcement, authorized write + stale-revision rejection, and session revocation on password reset / suspension.
+5. **Shred temporary plaintext & record sanitized evidence:**
+   - Immediately remove the temporary decrypted working directory (`rm -rf "$TMP_DIR"`) and verify zero plaintext `.sql` files remain on disk.
+   - Record UTC date, backup run ID, measured restore duration, PASS/FAIL checks, and any manual gaps in a sanitized exercise log (zero rows, emails, passwords, or keys). Delete the temporary Free-tier target project only after explicit Product Owner sign-off.
+
 ## Local verification
 
 Install PostgreSQL 17 client tools and ensure `pg_dump --version`, `pg_restore --version` and `psql --version` resolve on PATH. Run `npm run test:backup` after `npm ci`. The test starts a password-protected temporary PostgreSQL cluster, runs migrations, writes synthetic data, takes a custom-format logical dump, restores it into an empty database in the same cluster in a single transaction, compares every application table, verifies RLS and performs an authorized restore. It also restores separate schema and COPY data SQL via psql with transaction-local replica mode into another empty database. For both targets it compares all seven tables, runs all three orphan/history queries above, verifies protected reads and RPC denials including glossary_revision, performs a restore and rejects a stale restore. Both paths use in-memory dumps and dispose of the cluster. Database roles already exist in the cluster. Supabase Auth helpers are simulated. Hosted recovery and role recreation require a separate release exercise.

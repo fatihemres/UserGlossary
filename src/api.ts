@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { resolveTurnstileSiteKey } from './domain/security'
 import type {
   Action,
   AdminAuditRecord,
@@ -17,6 +18,7 @@ import type {
 
 const url = import.meta.env.VITE_SUPABASE_URL
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
+export const turnstileSiteKey = resolveTurnstileSiteKey(import.meta.env.VITE_TURNSTILE_SITE_KEY)
 export const client =
   key &&
   !key.endsWith('REPLACE_ME') &&
@@ -184,15 +186,24 @@ export async function records(context: object) {
 
 export class AdminApiError extends Error {
   status: number
+  code?: string
+  requestId?: string
   requiresTokenWindowAck?: boolean
   safeAfter?: string
   constructor(
     message: string,
     status: number,
-    extra?: { requiresTokenWindowAck?: boolean; safeAfter?: string },
+    extra?: {
+      code?: string
+      requestId?: string
+      requiresTokenWindowAck?: boolean
+      safeAfter?: string
+    },
   ) {
     super(message)
     this.status = status
+    this.code = extra?.code
+    this.requestId = extra?.requestId
     this.requiresTokenWindowAck = extra?.requiresTokenWindowAck
     this.safeAfter = extra?.safeAfter
   }
@@ -203,7 +214,7 @@ async function adminCall<T>(payload: Record<string, unknown>): Promise<T> {
   const token = sessionData.session?.access_token
   if (!token) {
     window.dispatchEvent(new Event('access-denied'))
-    throw new AdminApiError('Session expired. Sign in again.', 401)
+    throw new AdminApiError('Session expired. Sign in again.', 401, { code: 'unauthorized' })
   }
   const base = url.replace(/\/+$/, '')
   const res = await fetch(`${base}/functions/v1/admin-users`, {
@@ -219,6 +230,8 @@ async function adminCall<T>(payload: Record<string, unknown>): Promise<T> {
   })
   const parsed = (await res.json().catch(() => ({}))) as {
     error?: string
+    code?: string
+    requestId?: string
     requiresTokenWindowAck?: boolean
     safeAfter?: string
   }
@@ -227,6 +240,8 @@ async function adminCall<T>(payload: Record<string, unknown>): Promise<T> {
   }
   if (!res.ok) {
     throw new AdminApiError(parsed.error || 'Administration request failed.', res.status, {
+      code: parsed.code,
+      requestId: parsed.requestId ?? res.headers.get('x-request-id') ?? undefined,
       requiresTokenWindowAck: parsed.requiresTokenWindowAck,
       safeAfter: parsed.safeAfter,
     })
