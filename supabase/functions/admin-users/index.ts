@@ -40,6 +40,8 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/
 const B5_JWT_WINDOW_MS = 60 * 60 * 1000
 const MAX_REQUEST_BYTES = 64 * 1024
+const MAX_CLEANUP_DRAIN_BYTES = 256 * 1024
+const MAX_CLEANUP_DRAIN_MS = 500
 const MAX_EMAIL_LENGTH = 254
 const MAX_DISPLAY_NAME_CODE_POINTS = 120
 const MAX_REASON_CODE_POINTS = 240
@@ -167,10 +169,11 @@ function json(
   origin: string | null,
   requestId: string,
   env?: AdminEnv,
+  extraHeaders?: Record<string, string>,
 ) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: corsHeaders(origin, requestId, env),
+    headers: { ...corsHeaders(origin, requestId, env), ...(extraHeaders ?? {}) },
   })
 }
 
@@ -182,8 +185,16 @@ function errorJson(
   requestId: string,
   extra?: Record<string, unknown>,
   env?: AdminEnv,
+  extraHeaders?: Record<string, string>,
 ) {
-  return json(status, { error, code, requestId, ...(extra ?? {}) }, origin, requestId, env)
+  return json(
+    status,
+    { error, code, requestId, ...(extra ?? {}) },
+    origin,
+    requestId,
+    env,
+    extraHeaders,
+  )
 }
 
 function logOperational(entry: {
@@ -301,60 +312,204 @@ function sanitizeGrants(raw: unknown): GrantInput[] | null {
   return out
 }
 
+async function cancelRequestBody(req: Request): Promise<void> {
+  const body = req.body
+  if (!body || body.locked) return
+  try {
+    await body.cancel()
+  } catch {
+    // Ignore cancellation errors on already-closed or aborted request streams.
+  }
+}
+
+/**
+ * Safely cleans up an unread or partially read request body on early rejection.
+ *
+ * Supabase Edge Runtime's UserWorker relay pipes incoming request bodies into the
+ * isolate in parallel with awaiting the Response. Canceling a >64 KiB body before
+ * EOF can stall the relay's body pipe on warm isolates and surface as gateway 503s.
+ *
+ * To avoid both relay stalls and unbounded DoS draining:
+ * - Declared bodies > MAX_CLEANUP_DRAIN_BYTES (256 KiB) cancel immediately with zero reads.
+ * - Smaller/chunked bodies are discarded in O(1) memory strictly bounded by both
+ *   MAX_CLEANUP_DRAIN_BYTES (256 KiB total) and MAX_CLEANUP_DRAIN_MS (500 ms).
+ * - If either bound is hit before EOF, the reader is immediately canceled and the
+ *   caller signals Connection: close (RFC 9112 §9.6).
+ */
+async function drainReaderBounded(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  initialBytes: number,
+  maxBytes = MAX_CLEANUP_DRAIN_BYTES,
+  maxMs = MAX_CLEANUP_DRAIN_MS,
+): Promise<{ drainedCleanly: boolean }> {
+  let total = initialBytes
+  if (total > maxBytes) {
+    await reader.cancel().catch(() => {})
+    return { drainedCleanly: false }
+  }
+  const deadline = Date.now() + maxMs
+  try {
+    while (true) {
+      const remainingMs = deadline - Date.now()
+      if (remainingMs <= 0) {
+        await reader.cancel().catch(() => {})
+        return { drainedCleanly: false }
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const readPromise = reader.read()
+      const raceResult = await Promise.race([
+        readPromise.then((res) => ({ kind: 'read' as const, res })),
+        new Promise<{ kind: 'timeout' }>((resolve) => {
+          timer = setTimeout(() => resolve({ kind: 'timeout' }), remainingMs)
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer)
+      })
+      if (raceResult.kind === 'timeout') {
+        readPromise.catch(() => {})
+        await reader.cancel().catch(() => {})
+        return { drainedCleanly: false }
+      }
+      const { done, value } = raceResult.res
+      if (done) return { drainedCleanly: true }
+      if (value) {
+        total += value.byteLength
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {})
+          return { drainedCleanly: false }
+        }
+      }
+    }
+  } catch {
+    await reader.cancel().catch(() => {})
+    return { drainedCleanly: false }
+  }
+}
+
+async function cleanupRequestBody(req: Request): Promise<{ drainedCleanly: boolean }> {
+  const body = req.body
+  if (!body) return { drainedCleanly: true }
+  if (body.locked) return { drainedCleanly: false }
+
+  const contentLengthRaw = req.headers.get('content-length')
+  if (contentLengthRaw !== null) {
+    const declared = Number(contentLengthRaw)
+    if (Number.isFinite(declared) && declared > MAX_CLEANUP_DRAIN_BYTES) {
+      await cancelRequestBody(req)
+      return { drainedCleanly: false }
+    }
+  }
+
+  let reader: ReadableStreamDefaultReader<Uint8Array>
+  try {
+    reader = body.getReader()
+  } catch {
+    await cancelRequestBody(req)
+    return { drainedCleanly: false }
+  }
+  try {
+    return await drainReaderBounded(reader, 0)
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {
+      // Ignore release failures on already-closed streams.
+    }
+  }
+}
+
 async function readBoundedRawBytes(
   req: Request,
-): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; status: number; code: string; error: string }> {
+): Promise<
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; status: number; code: string; error: string; closeConnection: boolean }
+> {
   const contentType = (req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
   if (contentType !== 'application/json') {
+    const { drainedCleanly } = await cleanupRequestBody(req)
     return {
       ok: false,
       status: 415,
       code: 'unsupported_media_type',
       error: 'Content-Type must be application/json.',
+      closeConnection: !drainedCleanly,
     }
   }
   const contentLengthRaw = req.headers.get('content-length')
   if (contentLengthRaw !== null) {
     const declared = Number(contentLengthRaw)
     if (Number.isFinite(declared) && declared > MAX_REQUEST_BYTES) {
+      const { drainedCleanly } = await cleanupRequestBody(req)
       return {
         ok: false,
         status: 413,
         code: 'payload_too_large',
         error: 'Request payload exceeds the 64 KiB limit.',
+        closeConnection: !drainedCleanly,
       }
     }
   }
 
   let bytes: Uint8Array
   if (req.body) {
-    const reader = req.body.getReader()
+    let reader: ReadableStreamDefaultReader<Uint8Array>
+    try {
+      reader = req.body.getReader()
+    } catch {
+      await cancelRequestBody(req)
+      return {
+        ok: false,
+        status: 400,
+        code: 'invalid_json',
+        error: 'Invalid JSON request body.',
+        closeConnection: true,
+      }
+    }
     const chunks: Uint8Array[] = []
     let total = 0
+    let streamFinished = false
     try {
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) {
+          streamFinished = true
+          break
+        }
         if (value) {
           total += value.byteLength
           if (total > MAX_REQUEST_BYTES) {
-            await reader.cancel().catch(() => {})
+            chunks.length = 0
+            const { drainedCleanly } = await drainReaderBounded(reader, total)
+            streamFinished = true
             return {
               ok: false,
               status: 413,
               code: 'payload_too_large',
               error: 'Request payload exceeds the 64 KiB limit.',
+              closeConnection: !drainedCleanly,
             }
           }
           chunks.push(value)
         }
       }
     } catch {
+      await reader.cancel().catch(() => {})
+      streamFinished = true
       return {
         ok: false,
         status: 400,
         code: 'invalid_json',
         error: 'Invalid JSON request body.',
+        closeConnection: true,
+      }
+    } finally {
+      if (!streamFinished) {
+        await reader.cancel().catch(() => {})
+      }
+      try {
+        reader.releaseLock()
+      } catch {
+        // Ignore release failures on already-closed streams.
       }
     }
     bytes = new Uint8Array(total)
@@ -580,7 +735,18 @@ export async function handleAdminUsersRequest(
     code: string,
     error: string,
     extra?: Record<string, unknown>,
-  ) => errorJson(status, code, error, origin, requestId, extra, env)
+    closeConnection = false,
+  ) =>
+    errorJson(
+      status,
+      code,
+      error,
+      origin,
+      requestId,
+      extra,
+      env,
+      closeConnection ? { Connection: 'close' } : undefined,
+    )
 
   const respond = (
     status: number,
@@ -602,12 +768,20 @@ export async function handleAdminUsersRequest(
 
   try {
     if (req.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders(origin, requestId, env) })
+      const { drainedCleanly } = await cleanupRequestBody(req)
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...corsHeaders(origin, requestId, env),
+          ...(!drainedCleanly ? { Connection: 'close' } : {}),
+        },
+      })
     }
     if (req.method !== 'POST') {
+      const { drainedCleanly } = await cleanupRequestBody(req)
       return respond(
         405,
-        errResp(405, 'method_not_allowed', 'Method not allowed.'),
+        errResp(405, 'method_not_allowed', 'Method not allowed.', undefined, !drainedCleanly),
         'invalid',
         'method_not_allowed',
       )
@@ -616,9 +790,16 @@ export async function handleAdminUsersRequest(
     const supabaseUrl = env?.get('SUPABASE_URL')?.replace(/\/+$/, '')
     const serviceKey = env?.get('SUPABASE_SERVICE_ROLE_KEY')
     if (!supabaseUrl || !serviceKey) {
+      const { drainedCleanly } = await cleanupRequestBody(req)
       return respond(
         500,
-        errResp(500, 'server_misconfigured', 'Server administration environment is not configured.'),
+        errResp(
+          500,
+          'server_misconfigured',
+          'Server administration environment is not configured.',
+          undefined,
+          !drainedCleanly,
+        ),
         'error',
         'server_misconfigured',
       )
@@ -627,9 +808,10 @@ export async function handleAdminUsersRequest(
     const authHeader = req.headers.get('authorization') ?? ''
     const jwt = authHeader.replace(/^Bearer\s+/i, '').trim()
     if (!jwt) {
+      const { drainedCleanly } = await cleanupRequestBody(req)
       return respond(
         401,
-        errResp(401, 'unauthorized', 'Authentication required.'),
+        errResp(401, 'unauthorized', 'Authentication required.', undefined, !drainedCleanly),
         'denied',
         'unauthorized',
       )
@@ -639,7 +821,7 @@ export async function handleAdminUsersRequest(
     if (!rawBody.ok) {
       return respond(
         rawBody.status,
-        errResp(rawBody.status, rawBody.code, rawBody.error),
+        errResp(rawBody.status, rawBody.code, rawBody.error, undefined, rawBody.closeConnection),
         'invalid',
         rawBody.code,
       )
@@ -1419,9 +1601,10 @@ export async function handleAdminUsersRequest(
       'unknown_action',
     )
   } catch {
+    await cancelRequestBody(req)
     return respond(
       500,
-      errResp(500, 'internal_error', 'An unexpected server error occurred.'),
+      errResp(500, 'internal_error', 'An unexpected server error occurred.', undefined, true),
       'error',
       'internal_error',
     )

@@ -377,6 +377,266 @@ describe('V2.2 Security Hardening — Actual Edge Function Contract Tests (F6 & 
     expect(calls.length).toBe(0)
   })
 
+  it('cleans up unread request streams safely with strict byte and time bounds on all early rejection paths', async () => {
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    function makeTrackedStream(
+      chunkCount: number,
+      chunkSize = 16 * 1024,
+      opts?: { failAtPull?: number; hangAtPull?: number },
+    ) {
+      const stats = { pulls: 0, bytesEnqueued: 0, eof: false, cancelled: false, cancelCalls: 0 }
+      const chunk = new Uint8Array(chunkSize).fill(65)
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            stats.pulls += 1
+            if (opts?.failAtPull && stats.pulls === opts.failAtPull) {
+              controller.error(new Error('simulated stream read failure'))
+              return
+            }
+            if (opts?.hangAtPull && stats.pulls === opts.hangAtPull) {
+              // Simulate a stalled slow-loris client that never sends another chunk or closes.
+              return new Promise<void>(() => {})
+            }
+            if (stats.pulls > chunkCount) {
+              stats.eof = true
+              controller.close()
+              return
+            }
+            stats.bytesEnqueued += chunk.byteLength
+            controller.enqueue(chunk)
+          },
+          cancel() {
+            stats.cancelled = true
+            stats.cancelCalls += 1
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      return { stream, stats }
+    }
+
+    function makeStreamRequest(
+      stream: ReadableStream<Uint8Array>,
+      opts?: {
+        method?: string
+        token?: string | null
+        contentType?: string | null
+        contentLength?: string
+      },
+    ): Request {
+      const headers = new Headers({ origin: 'https://user-glossary-test.web.app' })
+      if (opts?.token !== null) {
+        headers.set('authorization', `Bearer ${opts?.token ?? 'jwt-token'}`)
+      }
+      if (opts?.contentType !== null) {
+        headers.set('content-type', opts?.contentType ?? 'application/json')
+      }
+      if (opts?.contentLength !== undefined) {
+        headers.set('content-length', opts.contentLength)
+      }
+      return new Request('https://example.supabase.co/functions/v1/admin-users', {
+        method: opts?.method ?? 'POST',
+        headers,
+        body: stream,
+        // @ts-expect-error Node fetch Request duplex option for streaming bodies
+        duplex: 'half',
+      })
+    }
+
+    const { fetchImpl, calls } = makeEdgeFetch()
+
+    // 1. Declared Content-Length > 256 KiB (320 KiB) -> fast-cancels immediately with ZERO bytes pulled and Connection: close
+    const clHuge = makeTrackedStream(20)
+    const clHugeReq = makeStreamRequest(clHuge.stream, { contentLength: String(20 * 16 * 1024) })
+    const clHugeRes = await handleAdminUsersRequest(clHugeReq, DEFAULT_ENV, fetchImpl)
+    expect(clHugeRes.status).toBe(413)
+    const clHugeBody = await clHugeRes.json()
+    expect(clHugeBody.code).toBe('payload_too_large')
+    expect(clHugeRes.headers.get('X-Request-Id')).toBe(clHugeBody.requestId)
+    expect(clHugeRes.headers.get('Referrer-Policy')).toBe('no-referrer')
+    expect(clHugeRes.headers.get('Cache-Control')).toBe('no-store')
+    expect(clHugeRes.headers.get('Connection')).toBe('close')
+    expect(clHuge.stats.cancelled).toBe(true)
+    expect(clHuge.stats.pulls).toBe(0)
+    expect(clHugeReq.body?.locked).toBe(false)
+
+    // 2. Declared Content-Length between 64 KiB and 256 KiB (80 KiB) -> 413, bounded zero-copy cleanup reaches EOF cleanly
+    const clMid = makeTrackedStream(5)
+    const clMidReq = makeStreamRequest(clMid.stream, { contentLength: String(5 * 16 * 1024) })
+    const clMidRes = await handleAdminUsersRequest(clMidReq, DEFAULT_ENV, fetchImpl)
+    expect(clMidRes.status).toBe(413)
+    expect((await clMidRes.json()).code).toBe('payload_too_large')
+    expect(clMidRes.headers.get('Connection')).toBeNull()
+    expect(clMid.stats.eof).toBe(true)
+    expect(clMid.stats.cancelled).toBe(false)
+    expect(clMidReq.body?.locked).toBe(false)
+
+    // 3. Chunked stream > 64 KiB and <= 256 KiB (80 KiB, no Content-Length) -> 413, reaches EOF cleanly without keep-alive reset
+    const chunkMid = makeTrackedStream(5)
+    const chunkMidReq = makeStreamRequest(chunkMid.stream)
+    const chunkMidRes = await handleAdminUsersRequest(chunkMidReq, DEFAULT_ENV, fetchImpl)
+    expect(chunkMidRes.status).toBe(413)
+    expect((await chunkMidRes.json()).code).toBe('payload_too_large')
+    expect(chunkMidRes.headers.get('Connection')).toBeNull()
+    expect(chunkMid.stats.eof).toBe(true)
+    expect(chunkMidReq.body?.locked).toBe(false)
+
+    // 4. Chunked stream > 256 KiB (512 KiB = 32 x 16 KiB, no Content-Length) -> strictly bounded stop at 17th chunk (272 KiB), never drains all 32 chunks
+    const streamHuge = makeTrackedStream(32)
+    const streamHugeReq = makeStreamRequest(streamHuge.stream)
+    const streamHugeRes = await handleAdminUsersRequest(streamHugeReq, DEFAULT_ENV, fetchImpl)
+    expect(streamHugeRes.status).toBe(413)
+    expect((await streamHugeRes.json()).code).toBe('payload_too_large')
+    expect(streamHugeRes.headers.get('Connection')).toBe('close')
+    expect(streamHuge.stats.cancelled).toBe(true)
+    expect(streamHuge.stats.eof).toBe(false)
+    expect(streamHuge.stats.pulls).toBe(17)
+    expect(streamHugeReq.body?.locked).toBe(false)
+
+    // 5. Slow-loris stalled stream -> hits bounded cleanup timeout, cancels stream, returns 413 + Connection: close
+    const stalled = makeTrackedStream(5, 16 * 1024, { hangAtPull: 2 })
+    const stalledReq = makeStreamRequest(stalled.stream, { contentLength: String(5 * 16 * 1024) })
+    const t0 = Date.now()
+    const stalledRes = await handleAdminUsersRequest(stalledReq, DEFAULT_ENV, fetchImpl)
+    const elapsedMs = Date.now() - t0
+    expect(stalledRes.status).toBe(413)
+    expect((await stalledRes.json()).code).toBe('payload_too_large')
+    expect(stalledRes.headers.get('Connection')).toBe('close')
+    expect(stalled.stats.cancelled).toBe(true)
+    expect(stalledReq.body?.locked).toBe(false)
+    expect(elapsedMs).toBeLessThan(2000)
+
+    // 6. All other early rejection paths (415, 401, 405, 500, OPTIONS):
+    //    (a) <= 256 KiB bodies clean up to EOF without keep-alive poisoning;
+    //    (b) > 256 KiB declared bodies fast-cancel with zero reads and Connection: close.
+    const badCtSmall = makeTrackedStream(5)
+    const badCtSmallRes = await handleAdminUsersRequest(
+      makeStreamRequest(badCtSmall.stream, { contentType: 'text/plain', contentLength: String(5 * 16 * 1024) }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(badCtSmallRes.status).toBe(415)
+    expect((await badCtSmallRes.json()).code).toBe('unsupported_media_type')
+    expect(badCtSmall.stats.eof).toBe(true)
+
+    const badCtHuge = makeTrackedStream(20)
+    const badCtHugeRes = await handleAdminUsersRequest(
+      makeStreamRequest(badCtHuge.stream, { contentType: 'text/plain', contentLength: String(20 * 16 * 1024) }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(badCtHugeRes.status).toBe(415)
+    expect(badCtHugeRes.headers.get('Connection')).toBe('close')
+    expect(badCtHuge.stats.cancelled).toBe(true)
+    expect(badCtHuge.stats.pulls).toBe(0)
+
+    const noAuthSmall = makeTrackedStream(5)
+    const noAuthSmallRes = await handleAdminUsersRequest(
+      makeStreamRequest(noAuthSmall.stream, { token: null, contentLength: String(5 * 16 * 1024) }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(noAuthSmallRes.status).toBe(401)
+    expect((await noAuthSmallRes.json()).code).toBe('unauthorized')
+    expect(noAuthSmall.stats.eof).toBe(true)
+
+    const noAuthHuge = makeTrackedStream(20)
+    const noAuthHugeRes = await handleAdminUsersRequest(
+      makeStreamRequest(noAuthHuge.stream, { token: null, contentLength: String(20 * 16 * 1024) }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(noAuthHugeRes.status).toBe(401)
+    expect(noAuthHugeRes.headers.get('Connection')).toBe('close')
+    expect(noAuthHuge.stats.cancelled).toBe(true)
+    expect(noAuthHuge.stats.pulls).toBe(0)
+
+    const badMethodHuge = makeTrackedStream(20)
+    const badMethodHugeRes = await handleAdminUsersRequest(
+      makeStreamRequest(badMethodHuge.stream, { method: 'PUT', contentLength: String(20 * 16 * 1024) }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(badMethodHugeRes.status).toBe(405)
+    expect((await badMethodHugeRes.json()).code).toBe('method_not_allowed')
+    expect(badMethodHugeRes.headers.get('Connection')).toBe('close')
+    expect(badMethodHuge.stats.cancelled).toBe(true)
+    expect(badMethodHuge.stats.pulls).toBe(0)
+
+    const misconfHuge = makeTrackedStream(20)
+    const misconfHugeRes = await handleAdminUsersRequest(
+      makeStreamRequest(misconfHuge.stream, { contentLength: String(20 * 16 * 1024) }),
+      { get: () => undefined },
+      fetchImpl,
+    )
+    expect(misconfHugeRes.status).toBe(500)
+    expect((await misconfHugeRes.json()).code).toBe('server_misconfigured')
+    expect(misconfHugeRes.headers.get('Connection')).toBe('close')
+    expect(misconfHuge.stats.cancelled).toBe(true)
+    expect(misconfHuge.stats.pulls).toBe(0)
+
+    const optBody = makeTrackedStream(20)
+    const optRes = await handleAdminUsersRequest(
+      makeStreamRequest(optBody.stream, {
+        method: 'OPTIONS',
+        token: null,
+        contentLength: String(20 * 16 * 1024),
+      }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(optRes.status).toBe(204)
+    expect(optRes.headers.get('Connection')).toBe('close')
+    expect(optBody.stats.cancelled).toBe(true)
+    expect(optBody.stats.pulls).toBe(0)
+
+    // 7. Stream read failure mid-body -> returns 400 invalid_json, Connection: close, releases reader lock
+    const brokenStream = makeTrackedStream(5, 1024, { failAtPull: 2 })
+    const brokenReq = makeStreamRequest(brokenStream.stream)
+    const brokenRes = await handleAdminUsersRequest(brokenReq, DEFAULT_ENV, fetchImpl)
+    expect(brokenRes.status).toBe(400)
+    expect((await brokenRes.json()).code).toBe('invalid_json')
+    expect(brokenRes.headers.get('Connection')).toBe('close')
+    expect(brokenReq.body?.locked).toBe(false)
+
+    // None of the early rejections above should have touched GoTrue or PostgREST
+    expect(calls.length).toBe(0)
+
+    // 8. Exact 64 KiB boundary (65,536 B) succeeds; 65,537 B returns 413; follow-up normal authenticated call succeeds
+    const baseJson = '{"action":"list_users"}'
+    const exact64k = baseJson + ' '.repeat(MAX_ADMIN_REQUEST_BYTES - baseJson.length)
+    expect(new TextEncoder().encode(exact64k).byteLength).toBe(MAX_ADMIN_REQUEST_BYTES)
+    const exactRes = await handleAdminUsersRequest(
+      makeEdgeRequest(null, { rawBody: exact64k }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(exactRes.status).toBe(200)
+    const exactBody = await exactRes.json()
+    expect(Array.isArray(exactBody.users)).toBe(true)
+
+    const overBy1 = exact64k + ' '
+    expect(new TextEncoder().encode(overBy1).byteLength).toBe(MAX_ADMIN_REQUEST_BYTES + 1)
+    const overBy1Res = await handleAdminUsersRequest(
+      makeEdgeRequest(null, { rawBody: overBy1 }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(overBy1Res.status).toBe(413)
+    expect((await overBy1Res.json()).code).toBe('payload_too_large')
+
+    const followUpRes = await handleAdminUsersRequest(
+      makeEdgeRequest({ action: 'list_users' }),
+      DEFAULT_ENV,
+      fetchImpl,
+    )
+    expect(followUpRes.status).toBe(200)
+  })
+
   it('enforces auth/membership before JSON parsing and maps GoTrue /auth/v1/user 5xx to 502 (not 401)', async () => {
     vi.spyOn(console, 'info').mockImplementation(() => {})
     vi.spyOn(console, 'warn').mockImplementation(() => {})
