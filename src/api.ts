@@ -17,6 +17,18 @@ import type {
 
 const url = import.meta.env.VITE_SUPABASE_URL
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
+
+async function isCurrentBearerToken(sentAuth: string | null): Promise<boolean> {
+  if (!sentAuth || !client) return true
+  try {
+    const { data } = await client.auth.getSession()
+    const activeToken = data.session?.access_token
+    return Boolean(activeToken && sentAuth === `Bearer ${activeToken}`)
+  } catch {
+    return true
+  }
+}
+
 export const client =
   key &&
   !key.endsWith('REPLACE_ME') &&
@@ -25,8 +37,15 @@ export const client =
         auth: { persistSession: false, detectSessionInUrl: false },
         global: {
           fetch: async (input, init) => {
+            const sentAuth = new Headers(
+              init?.headers ?? (input instanceof Request ? input.headers : undefined),
+            ).get('authorization')
             const result = await fetch(input, { ...init, cache: 'no-store' })
-            if ((result.status === 401 || result.status === 403) && result.url.includes('/rest/v1/'))
+            if (
+              (result.status === 401 || result.status === 403) &&
+              result.url.includes('/rest/v1/') &&
+              (await isCurrentBearerToken(sentAuth))
+            )
               window.dispatchEvent(new Event('access-denied'))
             return result
           },
@@ -47,8 +66,15 @@ function fail(error: { code?: string; message?: string }): never {
 }
 
 export async function me(): Promise<MemberProfile> {
+  const { data: sessionData } = await client!.auth.getSession()
+  const sentAuth = sessionData.session?.access_token
+    ? `Bearer ${sessionData.session.access_token}`
+    : null
   const { data, error } = await client!.rpc('glossary_me').abortSignal(AbortSignal.timeout(12000))
-  if (error) fail(error)
+  if (error) {
+    if (await isCurrentBearerToken(sentAuth)) fail(error)
+    throw error
+  }
   if (!data || typeof data.userId !== 'string') throw new Error('Missing member profile')
   return data as MemberProfile
 }
@@ -222,7 +248,7 @@ async function adminCall<T>(payload: Record<string, unknown>): Promise<T> {
     requiresTokenWindowAck?: boolean
     safeAfter?: string
   }
-  if (res.status === 401) {
+  if (res.status === 401 && (await isCurrentBearerToken(`Bearer ${token}`))) {
     window.dispatchEvent(new Event('access-denied'))
   }
   if (!res.ok) {

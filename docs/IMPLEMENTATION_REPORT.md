@@ -142,3 +142,21 @@ On macOS ARM64 with Node 24.24.0, npm 11.21.3, PostgreSQL 17.12 and Playwright 1
 - `npm run test:smoke` passed both engines. After the tablet correction, four targeted layout cases passed. A clean `CI=true NODE_OPTIONS=--trace-deprecation UG_CAPTURE_V21=1 npm run test:e2e` passed 43 Chromium and 43 WebKit tests in 4.4 minutes without pg concurrency warnings. The process exit-hook notice remains visible. No disposable cluster directories remained in the test temp directory. Reviewed expanded synthetic screenshots at 320, 768 and 1440 px. Long terms wrapped within the card and table and controls remained separate.
 - actionlint 1.7.12 passed with the verified Ubuntu 26.04 label supplied to the local linter. Checked YAML triggers, targets, pins, permissions, shell syntax and rejection of mismatched SHA, native target and runner architecture. PowerShell fixtures exercised Windows tool discovery with default, changed-major, absent and incomplete installations. The macOS archive matched its digest. All three recovery clients reported 17.12 under ARM64 and translated x64.
 - `git diff --check` and changed local document links passed. PowerShell simulation and translated binaries cannot qualify native Windows or Intel. Hosted images, fresh network installs and CodeQL execution for these changes remain unverified. No Actions workflow was initiated.
+
+## V2.1.1 P1 production hotfix (`hotfix/v2.1.1-p1`)
+
+Branched locally from released V2.1.0 (`91f1b8602f517e560462cd818d2edbc1474ced0e`) to resolve confirmed P1 defects **A01–A04** without V2.2 features, Turnstile, dependency changes or database migrations.
+
+### Local Definition of Done results (macOS ARM64, synthetic data)
+
+- `npm ci --offline --no-audit --no-fund`: passed (`213` packages, zero lockfile changes).
+- `npm run lint` and `npm run typecheck`: passed with `0` errors and `0` warnings.
+- `npm test`: passed `83/83` (`7/7` Node starter tests + `76/76` Vitest unit tests, including the new A01 concurrent merge/move/omitted-field unit assertions in `tests/unit/m23-merge-and-hierarchy.test.ts`).
+- `npm run build`: passed cleanly (`vite build`, zero TypeScript errors).
+- `npm run test:db`: passed `34/34` PostgreSQL integration tests.
+- `PATH="/opt/homebrew/opt/libpq@17/bin:$PATH" npm run test:backup`: passed `1/1` logical dump/restore verification.
+- `npx playwright test tests/e2e/v211-p1-hotfix.spec.mjs --repeat-each=2 --retries=0`: passed `16/16` (`4` A01–A04 tests × Chromium & WebKit × `2` repeats, `0` retries).
+- `npm run test:smoke`: passed `2/2` (Chromium & WebKit).
+- `npm run test:e2e`: passed `93/94` across Chromium & WebKit. All A01–A04 tests and the V2.0.1 mandatory password-change/fallback test passed in both engines. The sole failure was the pre-existing baseline strict-mode alert collision in `tests/e2e/app.spec.mjs:853` (`Glossary changed...` heartbeat alert coexisting with `This account is no longer available...`), which is already addressed by previously approved test-only PR #20 (`6f6504f8`, not yet incorporated pending separate approval).
+- Visual inspection (sanitized screenshots captured outside the repository): verified `1280×900` Light (A01 stale-merge alert and `Done (refresh workspace)` dialog), `390×844` Dark (post-recovery Arabic RTL workspace), and `768×1024` Dark (A02 `Change your password` gate and Sign-in fallback notice) with zero horizontal overflow, legible contrast, intact RTL rendering and aligned controls.
+- Remaining unverified gates: four-platform hosted CI release qualification, native Windows/Intel execution, hosted staging verification and production cutover. No GitHub Actions workflow was triggered, and no push, merge or deployment was performed.

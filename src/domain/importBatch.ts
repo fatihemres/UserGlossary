@@ -282,8 +282,10 @@ export function reconcileRemainingTerms(allTerms: readonly Term[], freshSnapshot
  * Reconcile interrupted Customer Glossary merge items against a fresh snapshot:
  * - Already-created terms matching an active entry are skipped (zero duplicates).
  * - Already-updated entries whose fields already match target state are skipped (zero repeated updates).
- * - Un-updated customer entries refresh their optimistic revision safely.
- * - Any entry no longer active or no longer customer_glossary is flagged cleanly.
+ * - Unchanged entries retain their original optimistic revision safely.
+ * - Any entry whose revision changed concurrently with differing fields, or that moved scope /
+ *   is no longer an active customer_glossary record, is flagged as stale/invalid instead of
+ *   silently rebasing its revision and overwriting concurrent edits.
  */
 export function reconcileRemainingMergeItems(
   allItems: readonly CustomerMergeItem[],
@@ -308,18 +310,26 @@ export function reconcileRemainingMergeItems(
   for (const item of allItems) {
     if (item.mergeAction === 'update') {
       const freshEntry = byId.get(item.id)
-      if (!freshEntry || freshEntry.provenance !== 'customer_glossary') {
+      if (
+        !freshEntry ||
+        freshEntry.archivedAt ||
+        freshEntry.provenance !== 'customer_glossary' ||
+        freshEntry.accountId !== item.term.accountId ||
+        freshEntry.productId !== item.term.productId ||
+        freshEntry.sourceLocale !== item.term.sourceLocale ||
+        freshEntry.targetLocale !== item.term.targetLocale
+      ) {
         invalidCount++
         continue
       }
       const diffs = computeTermDiffs(freshEntry, item.term, freshSnapshot)
       if (diffs.length === 0) {
         alreadySaved.push(item)
+      } else if (freshEntry.revision !== item.revision) {
+        // Never rebase over a concurrent modification to this Customer Glossary entry.
+        invalidCount++
       } else {
-        remaining.push({
-          ...item,
-          revision: freshEntry.revision,
-        })
+        remaining.push(item)
       }
     } else {
       const key = item.term.source.trim().normalize().toLocaleLowerCase(item.term.sourceLocale)

@@ -1,21 +1,34 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { KeyRound } from 'lucide-react'
-import { completePasswordChange, explain } from './api'
+import { explain } from './api'
 import { UI_LABELS } from './domain/labels'
 import { validatePasswordStrength } from './domain/permissions'
 
 type Props = {
   displayName: string
   online: boolean
-  onCompleted: (newPassword: string) => Promise<void> | void
+  onSubmitPasswordChange: (newPassword: string) => Promise<void>
   onSignOut: () => void
 }
 
-export function PasswordChangeGate({ displayName, online, onCompleted, onSignOut }: Props) {
+export function PasswordChangeGate({
+  displayName,
+  online,
+  onSubmitPasswordChange,
+  onSignOut,
+}: Props) {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const strengthError = password ? validatePasswordStrength(password) : null
   const mismatch = confirm.length > 0 && password !== confirm
@@ -28,14 +41,15 @@ export function PasswordChangeGate({ displayName, online, onCompleted, onSignOut
     setError('')
     const nextPassword = password
     try {
-      await completePasswordChange(nextPassword)
+      await onSubmitPasswordChange(nextPassword)
+      if (!mountedRef.current) return
       setPassword('')
       setConfirm('')
-      await onCompleted(nextPassword)
     } catch (err) {
+      if (!mountedRef.current) return
       setError(explain(err))
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 

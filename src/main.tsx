@@ -10,7 +10,7 @@ import {
   ShieldAlert,
   Users,
 } from 'lucide-react'
-import { client, explain, me } from './api'
+import { completePasswordChange, client, explain, me } from './api'
 import { UI_LABELS } from './domain/labels'
 import type { MemberProfile } from './domain/model'
 import { isAdmin, ROLE_LABELS } from './domain/permissions'
@@ -91,8 +91,15 @@ function App() {
   const [route, setRoute] = useState<AppRoute>(() =>
     parseRoute(window.location.hash, window.location.pathname),
   )
+  const authEpochRef = useRef(0)
+  const activeUserIdRef = useRef<string | null>(null)
+  const profileReqRef = useRef(0)
   const signingOut = useRef(false)
+  const manualLoginEmailRef = useRef<string | null>(null)
   const rotatingSession = useRef(false)
+  const rotatingSessionEpochRef = useRef<number | null>(null)
+  const activeReauthsRef = useRef(new Set<{ userId: string; aborted: boolean }>())
+  const abortedReauthTokensRef = useRef(new Set<string>())
   const accessDeniedDuringRotation = useRef(false)
   const skipProfileLoadUser = useRef<User | null>(null)
   const lastLoadedToken = useRef<string | null>(null)
@@ -112,10 +119,16 @@ function App() {
   }, [])
 
   const logout = useCallback(async () => {
-    if (signingOut.current) return
-    signingOut.current = true
+    authEpochRef.current += 1
+    profileReqRef.current += 1
+    activeUserIdRef.current = null
+    rotatingSession.current = false
+    rotatingSessionEpochRef.current = null
+    for (const r of activeReauthsRef.current) r.aborted = true
     skipProfileLoadUser.current = null
     lastLoadedToken.current = null
+    if (signingOut.current) return
+    signingOut.current = true
     setUser(null)
     setProfile(null)
     setProfileLoading(false)
@@ -140,17 +153,45 @@ function App() {
 
   const loadProfile = useCallback(async (silent = false) => {
     if (!navigator.onLine) return
+    const expectedEpoch = authEpochRef.current
+    const expectedUserId = activeUserIdRef.current
+    if (!expectedUserId || signingOut.current) return
+    const reqId = ++profileReqRef.current
     if (!silent) {
       setProfileLoading(true)
       setProfileError('')
     }
     try {
       const next = await me()
+      if (
+        expectedEpoch !== authEpochRef.current ||
+        reqId !== profileReqRef.current ||
+        activeUserIdRef.current !== expectedUserId ||
+        signingOut.current ||
+        next.userId !== expectedUserId
+      ) {
+        return
+      }
       setProfile((prev) => (prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+      setProfileError('')
     } catch (err) {
+      if (
+        expectedEpoch !== authEpochRef.current ||
+        reqId !== profileReqRef.current ||
+        activeUserIdRef.current !== expectedUserId ||
+        signingOut.current
+      ) {
+        return
+      }
       if (!silent) setProfileError(explain(err))
     } finally {
-      if (!silent) setProfileLoading(false)
+      if (
+        expectedEpoch === authEpochRef.current &&
+        reqId === profileReqRef.current &&
+        activeUserIdRef.current === expectedUserId
+      ) {
+        setProfileLoading(false)
+      }
     }
   }, [])
 
@@ -158,36 +199,127 @@ function App() {
     void loadProfile(true)
   }, [loadProfile])
 
-  const handlePasswordChangeCompleted = useCallback(
+  const handlePasswordChangeSubmit = useCallback(
     async (newPassword: string) => {
+      const expectedUserId = user?.id ?? null
       const email = user?.email?.trim() ?? ''
+      const startEpoch = authEpochRef.current
+      if (!expectedUserId || activeUserIdRef.current !== expectedUserId || signingOut.current) {
+        return
+      }
+      const isSuperseded = () =>
+        authEpochRef.current !== startEpoch ||
+        activeUserIdRef.current !== expectedUserId ||
+        signingOut.current
+
+      const cleanupStaleReauthSession = async (reauthAccessToken?: string) => {
+        try {
+          const { data: cur } = await client!.auth.getSession()
+          const curToken = cur.session?.access_token
+          const isStaleToken = reauthAccessToken
+            ? curToken === reauthAccessToken
+            : cur.session?.user?.id === expectedUserId && activeUserIdRef.current !== expectedUserId
+          if (isStaleToken) {
+            await client!.auth.signOut({ scope: 'local' }).catch(() => {})
+          }
+        } catch {
+          // Ignore cleanup errors on an already-cleared local session.
+        }
+      }
+
+      const fallbackToManualSignIn = async () => {
+        // Password was updated on the server, but automatic sign-in could not complete.
+        // Clear local session state and ask the user to sign in fresh with their new password.
+        await client!.auth.signOut({ scope: 'local' }).catch(() => {})
+        if (isSuperseded()) return
+        authEpochRef.current += 1
+        profileReqRef.current += 1
+        activeUserIdRef.current = null
+        lastLoadedToken.current = null
+        skipProfileLoadUser.current = null
+        setUser(null)
+        setProfile(null)
+        setProfileLoading(false)
+        setProfileError('')
+        setError('')
+        setNotice('Password updated. Sign in with your new password.')
+      }
+
+      // Update the password on the server first. If the user explicitly signs out while
+      // this request is in flight, abandon the flow so sign-out can never be reversed.
+      try {
+        await completePasswordChange(newPassword)
+      } catch (err) {
+        if (isSuperseded()) return
+        throw err
+      }
+      if (isSuperseded()) return
+
       rotatingSession.current = true
+      rotatingSessionEpochRef.current = startEpoch
       accessDeniedDuringRotation.current = false
       try {
         // GoTrue invalidates existing sessions when a password changes. Discard the
         // pre-change JWT locally before re-authenticating so no RPC reuses a dead session.
         await client!.auth.signOut({ scope: 'local' }).catch(() => {})
+        if (isSuperseded()) return
         lastLoadedToken.current = null
         skipProfileLoadUser.current = null
         if (email && navigator.onLine) {
-          const { data, error: signInError } = await client!.auth.signInWithPassword({
-            email,
-            password: newPassword,
-          })
-          if (!signInError && data.session && data.user) {
-            const next = await me()
-            lastLoadedToken.current = data.session.access_token
-            skipProfileLoadUser.current = data.user
-            setError('')
-            setNotice('')
-            setProfile(next)
-            setProfileError('')
-            setProfileLoading(false)
-            setUser(data.user)
-            return
+          const reauthToken = { userId: expectedUserId, aborted: false }
+          activeReauthsRef.current.add(reauthToken)
+          try {
+            const { data, error: signInError } = await client!.auth.signInWithPassword({
+              email,
+              password: newPassword,
+            })
+            const reauthAccessToken = data.session?.access_token
+            if (isSuperseded()) {
+              if (reauthAccessToken) abortedReauthTokensRef.current.add(reauthAccessToken)
+              await cleanupStaleReauthSession(reauthAccessToken)
+              return
+            }
+            if (!signInError && data.session && data.user) {
+              if (data.user.id !== expectedUserId) {
+                if (reauthAccessToken) abortedReauthTokensRef.current.add(reauthAccessToken)
+                await cleanupStaleReauthSession(reauthAccessToken)
+              } else {
+                const next = await me()
+                if (isSuperseded()) {
+                  if (reauthAccessToken) abortedReauthTokensRef.current.add(reauthAccessToken)
+                  await cleanupStaleReauthSession(reauthAccessToken)
+                  return
+                }
+                if (next.userId === expectedUserId) {
+                  profileReqRef.current += 1
+                  lastLoadedToken.current = data.session.access_token
+                  skipProfileLoadUser.current = data.user
+                  activeUserIdRef.current = data.user.id
+                  setError('')
+                  setNotice('')
+                  setProfile(next)
+                  setProfileError('')
+                  setProfileLoading(false)
+                  setUser(data.user)
+                  return
+                }
+              }
+            }
+          } finally {
+            activeReauthsRef.current.delete(reauthToken)
           }
         }
+        if (isSuperseded()) {
+          await cleanupStaleReauthSession()
+          return
+        }
+        await fallbackToManualSignIn()
+        return
       } catch (err) {
+        if (isSuperseded()) {
+          await cleanupStaleReauthSession()
+          return
+        }
         const code =
           err && typeof err === 'object' && 'code' in err
             ? String((err as { code?: unknown }).code ?? '')
@@ -199,20 +331,13 @@ function App() {
         ) {
           return
         }
+        await fallbackToManualSignIn()
       } finally {
-        rotatingSession.current = false
+        if (rotatingSessionEpochRef.current === startEpoch) {
+          rotatingSession.current = false
+          rotatingSessionEpochRef.current = null
+        }
       }
-      // Password was updated on the server, but automatic sign-in could not complete.
-      // Clear local session state and ask the user to sign in fresh with their new password.
-      await client!.auth.signOut({ scope: 'local' }).catch(() => {})
-      lastLoadedToken.current = null
-      skipProfileLoadUser.current = null
-      setUser(null)
-      setProfile(null)
-      setProfileLoading(false)
-      setProfileError('')
-      setError('')
-      setNotice('Password updated. Sign in with your new password.')
     },
     [user],
   )
@@ -220,6 +345,7 @@ function App() {
   useEffect(() => {
     const connection = () => setOnline(navigator.onLine)
     const denied = () => {
+      if (!activeUserIdRef.current && !rotatingSession.current) return
       if (rotatingSession.current) accessDeniedDuringRotation.current = true
       setNotice('')
       setError('Access denied. Ask your administrator to check membership, then sign in again.')
@@ -230,16 +356,36 @@ function App() {
     window.addEventListener('access-denied', denied)
     const listener = client?.auth.onAuthStateChange((_, session) => {
       if (!signingOut.current && !rotatingSession.current) {
+        if (session?.access_token && abortedReauthTokensRef.current.has(session.access_token)) {
+          return
+        }
         if (session?.access_token && session.access_token === lastLoadedToken.current) return
         const nextUser = session?.user ?? null
-        setUser(nextUser)
-        if (!nextUser) {
+        const nextEmail = nextUser?.email?.trim().toLowerCase() ?? null
+        if (
+          nextUser &&
+          manualLoginEmailRef.current !== nextEmail &&
+          Array.from(activeReauthsRef.current).some(
+            (r) => r.aborted && r.userId === nextUser.id,
+          )
+        ) {
+          // Ignore late SIGNED_IN emitted by an in-flight password-change re-auth
+          // that was already superseded by an explicit sign-out.
+          return
+        }
+        const prevUserId = activeUserIdRef.current
+        const nextUserId = nextUser?.id ?? null
+        if (nextUserId !== prevUserId) {
+          authEpochRef.current += 1
+          profileReqRef.current += 1
+          activeUserIdRef.current = nextUserId
           lastLoadedToken.current = null
           skipProfileLoadUser.current = null
           setProfile(null)
           setProfileError('')
-          setProfileLoading(false)
+          setProfileLoading(Boolean(nextUser))
         }
+        setUser(nextUser)
       }
     })
     return () => {
@@ -263,18 +409,21 @@ function App() {
     event.preventDefault()
     if (!navigator.onLine) return
     const form = new FormData(event.currentTarget)
+    const email = String(form.get('email')).trim()
+    manualLoginEmailRef.current = email.toLowerCase()
     setBusy(true)
     setError('')
     setNotice('')
     try {
       const { error } = await client!.auth.signInWithPassword({
-        email: String(form.get('email')).trim(),
+        email,
         password: String(form.get('password')),
       })
       if (error) setError('Sign-in failed. Check your credentials and connection.')
     } catch {
       setError('Unable to connect. Try again.')
     } finally {
+      manualLoginEmailRef.current = null
       setBusy(false)
     }
   }
@@ -391,7 +540,7 @@ function App() {
         <PasswordChangeGate
           displayName={profile.displayName}
           online={online}
-          onCompleted={handlePasswordChangeCompleted}
+          onSubmitPasswordChange={handlePasswordChangeSubmit}
           onSignOut={signOutManually}
         />
       ) : unauthorizedAdminRoute ? (

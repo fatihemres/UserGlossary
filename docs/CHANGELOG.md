@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — V2.1.1 (P1 production hotfix)
+
+Branched from released V2.1.0 (`91f1b8602f517e560462cd818d2edbc1474ced0e`) without V2.2 features, Turnstile, dependency changes or database migrations:
+
+- **A01 (Customer Glossary merge revision integrity):** Blocked concurrent-edit revision rebasing during interrupted merge resume (`reconcileRemainingMergeItems`), checked `invalidCount > 0` before treating zero remaining items as already saved, tightened concurrent category `23505` revision recovery, and ensured **Done (refresh workspace)** always refreshes after an interrupted or stale merge.
+- **A02 (Explicit sign-out vs. asynchronous password change):** Guarded password-change submission and automatic post-change re-authentication in `src/main.tsx` and `src/PasswordChangeGate.tsx` with session epochs, aborted re-auth tracking, and exact-token cleanup so explicit sign-out is never reversed by late responses while preserving the V2.0.1 fresh-session and manual fallback flows.
+- **A03 (Cross-session profile isolation):** Guarded `glossary_me` profile loads in `src/main.tsx` by session epoch, request sequence, and user ID, and checked the active bearer token in `src/api.ts` before emitting `access-denied`, preventing stale responses or late 401/403 errors from overwriting or signing out a subsequent user.
+- **A04 (Active multi-batch import stability):** Memoized `handleImportActive` in `src/Workspace.tsx` and stabilized `Management`'s unmount cancellation effect via `setImportActiveRef` so parent `Workspace` re-renders no longer cancel active multi-batch imports.
+- Added deterministic unit and Playwright Chromium/WebKit regression tests in `tests/unit/m23-merge-and-hierarchy.test.ts` and `tests/e2e/v211-p1-hotfix.spec.mjs`.
+
 ## [V2.0.1](RELEASE.md#v201-production-release) — 2026-12-25
 
 After a mandatory password change, User Glossary now signs in with a fresh session before loading the profile. If that step fails, the app prompts the user to sign in with the new password. This frontend release leaves accounts, data and backend services unchanged.

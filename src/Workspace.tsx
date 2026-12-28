@@ -324,6 +324,9 @@ export function Workspace({
   // supersedes a heartbeat. Freeze a draft's original snapshot until dismissal.
   const checking = useRef(false)
   const importActive = useRef(false)
+  const handleImportActive = useCallback((active: boolean) => {
+    importActive.current = active
+  }, [])
   const check = useEffectEvent(async () => {
     if (document.hidden || !navigator.onLine || loading || checking.current || importActive.current)
       return
@@ -1355,9 +1358,7 @@ export function Workspace({
                   scope={selected}
                   entries={manage === 'history' && entry ? [entry] : chosen}
                   online={!disabled}
-                  setImportActive={(active) => {
-                    importActive.current = active
-                  }}
+                  setImportActive={handleImportActive}
                   onOpenCategories={
                     canCats
                       ? () => {

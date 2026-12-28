@@ -206,12 +206,17 @@ export function Management({
   const activeData = partialSnapshot ?? data
   const account = activeData.accounts.find((a) => a.id === scope.accountId)!
 
+  const setImportActiveRef = useRef(setImportActive)
+  useEffect(() => {
+    setImportActiveRef.current = setImportActive
+  }, [setImportActive])
+
   useEffect(() => {
     return () => {
       cancelRequested.current = true
-      setImportActive?.(false)
+      setImportActiveRef.current?.(false)
     }
-  }, [setImportActive])
+  }, [])
 
   useEffect(() => {
     if (!online || (mode !== 'trash' && !history)) return
@@ -533,11 +538,20 @@ export function Management({
         const code = (err as { code?: string })?.code
         if (code === '23505') {
           const fresh = await read(scope)
-          nextRevision = fresh.revision
           for (const c of fresh.categories ?? []) {
             categoryMap.set(foldCategory(c.name), c.id)
           }
-          if (categoryMap.has(item.key)) continue
+          // Only advance past a single concurrent creation of this exact category.
+          // If additional concurrent workspace changes occurred, fail closed as stale.
+          if (
+            fresh.accountId === scope.accountId &&
+            fresh.revision === nextRevision + 1 &&
+            categoryMap.has(item.key)
+          ) {
+            nextRevision = fresh.revision
+            continue
+          }
+          throw { message: 'Stale revision' }
         }
         throw err
       }
@@ -557,29 +571,32 @@ export function Management({
     setResumeNote('')
     setCancelling(false)
     cancelRequested.current = false
-    setImportActive?.(true)
+    setImportActiveRef.current?.(true)
 
-    const result = await runChunkedImport({
-      scope,
-      startRevision,
-      reviewed: reviewedFlag,
-      terms: termsToCommit,
-      skippedExisting,
-      isCancelled: () => cancelRequested.current,
-      isOnline: () => navigator.onLine,
-      submitBatch: (ctx, chunk) => batch('create', ctx, chunk),
-      explainError: explain,
-      onProgress: (p) => setProgress(p),
-    })
+    try {
+      const result = await runChunkedImport({
+        scope,
+        startRevision,
+        reviewed: reviewedFlag,
+        terms: termsToCommit,
+        skippedExisting,
+        isCancelled: () => cancelRequested.current,
+        isOnline: () => navigator.onLine,
+        submitBatch: (ctx, chunk) => batch('create', ctx, chunk),
+        explainError: explain,
+        onProgress: (p) => setProgress(p),
+      })
 
-    setImportActive?.(false)
-    setCancelling(false)
-    if (result.status === 'completed') {
-      refresh()
-      return
+      if (result.status === 'completed') {
+        refresh()
+        return
+      }
+      setBusy(false)
+      if (result.lastError) setError(result.lastError)
+    } finally {
+      setImportActiveRef.current?.(false)
+      setCancelling(false)
     }
-    setBusy(false)
-    if (result.lastError) setError(result.lastError)
   }
 
   async function executeMergeImport(
@@ -594,29 +611,32 @@ export function Management({
     setResumeNote('')
     setCancelling(false)
     cancelRequested.current = false
-    setImportActive?.(true)
+    setImportActiveRef.current?.(true)
 
-    const result = await runChunkedMerge({
-      scope,
-      startRevision,
-      reviewed: reviewedFlag,
-      items: mergeItems,
-      skippedExisting,
-      isCancelled: () => cancelRequested.current,
-      isOnline: () => navigator.onLine,
-      submitBatch: (ctx, chunk) => batch('merge_customer', ctx, chunk),
-      explainError: explain,
-      onProgress: (p) => setProgress(p),
-    })
+    try {
+      const result = await runChunkedMerge({
+        scope,
+        startRevision,
+        reviewed: reviewedFlag,
+        items: mergeItems,
+        skippedExisting,
+        isCancelled: () => cancelRequested.current,
+        isOnline: () => navigator.onLine,
+        submitBatch: (ctx, chunk) => batch('merge_customer', ctx, chunk),
+        explainError: explain,
+        onProgress: (p) => setProgress(p),
+      })
 
-    setImportActive?.(false)
-    setCancelling(false)
-    if (result.status === 'completed') {
-      refresh()
-      return
+      if (result.status === 'completed') {
+        refresh()
+        return
+      }
+      setBusy(false)
+      if (result.lastError) setError(result.lastError)
+    } finally {
+      setImportActiveRef.current?.(false)
+      setCancelling(false)
     }
-    setBusy(false)
-    if (result.lastError) setError(result.lastError)
   }
 
   async function confirmPermanentDelete() {
@@ -667,6 +687,7 @@ export function Management({
         }
         setBusy(true)
         setError('')
+        setImportActiveRef.current?.(true)
         try {
           const { categoryMap, nextRevision } = await ensureCategories(
             finalPlan.proposedCategories,
@@ -677,6 +698,7 @@ export function Management({
           pendingMergeItems.current = resolvedItems
           await executeMergeImport(resolvedItems, nextRevision, 0, accepted)
         } catch (err) {
+          setImportActiveRef.current?.(false)
           setError(explain(err))
           setBusy(false)
         }
@@ -699,6 +721,7 @@ export function Management({
       }
       setBusy(true)
       setError('')
+      setImportActiveRef.current?.(true)
       try {
         const { categoryMap, nextRevision } = await ensureCategories(
           finalCheck.proposedCategories,
@@ -709,6 +732,7 @@ export function Management({
         pendingImportTerms.current = resolvedTerms
         await executeCreateImport(resolvedTerms, nextRevision, 0, accepted)
       } catch (err) {
+        setImportActiveRef.current?.(false)
         setError(explain(err))
         setBusy(false)
       }
@@ -750,18 +774,18 @@ export function Management({
       setPartialSnapshot(fresh)
       if (isMergeResume) {
         const reconciled = reconcileRemainingMergeItems(pendingMergeItems.current, fresh)
-        if (reconciled.remaining.length === 0) {
-          setResumeNote(
-            `All ${reconciled.alreadySaved.length.toLocaleString()} Customer Glossary changes are already saved. No duplicate terms or repeated updates created.`,
-          )
-          refresh()
-          return
-        }
         if (reconciled.invalidCount > 0) {
           setError(
             `Found ${reconciled.invalidCount.toLocaleString()} conflict or stale record(s) after refreshing. Close to inspect the updated glossary.`,
           )
           setBusy(false)
+          return
+        }
+        if (reconciled.remaining.length === 0) {
+          setResumeNote(
+            `All ${reconciled.alreadySaved.length.toLocaleString()} Customer Glossary changes are already saved. No duplicate terms or repeated updates created.`,
+          )
+          refresh()
           return
         }
         if (reconciled.hasConflicts && !accepted) {
@@ -782,7 +806,7 @@ export function Management({
           reconciled.remaining,
           fresh.revision,
           reconciled.alreadySaved.length,
-          accepted || reconciled.hasConflicts,
+          accepted,
         )
         return
       }
@@ -820,7 +844,7 @@ export function Management({
         reconciled.remaining,
         fresh.revision,
         reconciled.alreadySaved.length,
-        accepted || reconciled.hasConflicts,
+        accepted,
       )
     } catch (e) {
       setError(`Could not reconcile with latest glossary: ${explain(e)}`)
@@ -842,7 +866,7 @@ export function Management({
 
   function handleClose() {
     if (busy) return
-    if (hasPartialCommit) refresh()
+    if (hasPartialCommit || isPausedPartial || Boolean(partialSnapshot)) refresh()
     else close()
   }
 

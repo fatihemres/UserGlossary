@@ -286,6 +286,87 @@ describe('M2.3 Customer Glossary Merge, Automatic Categories & Language Pair Hie
     expect(reconciled.invalidCount).toBe(0)
   })
 
+  it('A01: blocks resume instead of rebasing revision when a Customer Glossary entry was edited or moved concurrently', () => {
+    const raw =
+      'Source\tTarget\tProduct\tCategory\tPart of Speech\tNotes\n' +
+      // Omits Category, POS, Notes (partial metadata update)
+      'Billing cycle\tFaturalama dönemi\tAll\t\t\t\n' +
+      'Save\tKaydetmek\tStudio\t\tVerb\tPrimary CTA verb'
+    const grid = parseDelimited(raw, '\t', true, 'txt')
+    const cands = preview(grid, mapping(grid, scope), snapshot, scope, {
+      allowNewCategories: true,
+      defaultProvenance: 'customer_glossary',
+      preserveFileProvenance: false,
+    })
+    const plan = planCustomerMerge(cands, snapshot)
+    expect(plan.commitItems).toHaveLength(2)
+
+    // 1. Colleague concurrently edited target on e-cust-single (rev 3 -> 4) while e-cust-save-v stayed at rev 2
+    const concurrentTargetEdit: Snapshot = {
+      ...snapshot,
+      revision: 21,
+      entries: snapshot.entries.map((e) =>
+        e.id === 'e-cust-single'
+          ? { ...e, target: 'Colleague concurrent target', revision: 4 }
+          : e,
+      ),
+    }
+    const r1 = reconcileRemainingMergeItems(plan.commitItems, concurrentTargetEdit)
+    expect(r1.invalidCount).toBe(1)
+    expect(r1.alreadySaved).toHaveLength(0)
+    expect(r1.remaining).toHaveLength(1)
+    expect(r1.remaining[0]).toMatchObject({
+      mergeAction: 'update',
+      id: 'e-cust-save-v',
+      revision: 2, // Untouched entry retains exact original revision
+    })
+
+    // 2. Colleague concurrently edited an OMITTED metadata field (notes) on e-cust-single (rev 3 -> 4)
+    const concurrentOmittedFieldEdit: Snapshot = {
+      ...snapshot,
+      revision: 21,
+      entries: snapshot.entries.map((e) =>
+        e.id === 'e-cust-single'
+          ? { ...e, target: 'Faturalama dönemi', notes: 'Colleague updated note', revision: 4 }
+          : e,
+      ),
+    }
+    const r2 = reconcileRemainingMergeItems(plan.commitItems, concurrentOmittedFieldEdit)
+    expect(r2.invalidCount).toBe(1)
+    expect(r2.remaining.some((i) => i.mergeAction === 'update' && i.id === 'e-cust-single')).toBe(
+      false,
+    )
+
+    // 3. Colleague concurrently moved e-cust-single from All (null) to Studio product (rev 3 -> 4)
+    const concurrentProductMove: Snapshot = {
+      ...snapshot,
+      revision: 21,
+      entries: snapshot.entries.map((e) =>
+        e.id === 'e-cust-single'
+          ? { ...e, productId: studioId, target: 'Faturalama dönemi', revision: 4 }
+          : e,
+      ),
+    }
+    const r3 = reconcileRemainingMergeItems(plan.commitItems, concurrentProductMove)
+    expect(r3.invalidCount).toBe(1)
+
+    // 4. Batch 1 applied e-cust-single (rev 3 -> 4) matching target state, THEN colleague edited rev 4 -> 5
+    const postBatchConcurrentEdit: Snapshot = {
+      ...snapshot,
+      revision: 22,
+      entries: snapshot.entries.map((e) =>
+        e.id === 'e-cust-single'
+          ? { ...e, target: 'Post-batch colleague override', revision: 5 }
+          : e,
+      ),
+    }
+    const r4 = reconcileRemainingMergeItems(plan.commitItems, postBatchConcurrentEdit)
+    expect(r4.invalidCount).toBe(1)
+    expect(r4.remaining.some((i) => i.mergeAction === 'update' && i.id === 'e-cust-single')).toBe(
+      false,
+    )
+  })
+
   it('computes Account > Product > Language pair hierarchy independently with All inheritance', () => {
     expect(RECOMMENDED_LANGUAGE_PAIRS.map((p) => `${p.sourceLocale}->${p.targetLocale}`)).toEqual(
       expect.arrayContaining(['en-US->tr-TR', 'en-US->ar-SA', 'en-US->el-GR', 'en-US->de-DE']),
