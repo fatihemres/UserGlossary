@@ -380,12 +380,26 @@ test('waiting update keeps old tabs, drafts and lazy modules usable across atomi
 }, info) => {
   test.setTimeout(75000)
   const errors = []
+  const revisions = new Set()
+  const start = Date.now()
+  await context.clock.install({ time: start })
   function observe(tab) {
     tab.on('console', (m) => {
       if (m.type() === 'error') errors.push(m.text())
     })
     tab.on('pageerror', (e) => errors.push(e.message))
-    tab.on('requestfailed', (r) => errors.push(r.url()))
+    tab.on('request', (request) => {
+      if (request.url() === origin + '/rest/v1/rpc/glossary_revision') revisions.add(request)
+    })
+    tab.on('requestfinished', (request) => revisions.delete(request))
+    tab.on('requestfailed', (request) => {
+      revisions.delete(request)
+      errors.push(request.url() + ': ' + request.failure()?.errorText)
+    })
+    tab.on('response', (response) => {
+      if (!response.ok() && revisions.has(response.request()))
+        errors.push(response.status() + ' ' + response.url())
+    })
   }
   observe(page)
   await page.goto(origin)
@@ -413,6 +427,10 @@ test('waiting update keeps old tabs, drafts and lazy modules usable across atomi
     await expect(tab.getByText(/Update available/)).toBeAttached({ timeout: 15000 })
   await page.screenshot({ path: info.outputPath('waiting.png') })
   await expect(button(page, 'Update and reload')).toHaveCount(0)
+  // Pause page timers during the handoff so focus/interval heartbeats cannot
+  // start between the last request finishing and WebKit unloading an old tab.
+  await context.clock.pauseAt(start + info.timeout)
+  await expect.poll(() => revisions.size).toBe(0)
   await page.close()
   await expect(modal(second).getByLabel('Source')).toHaveValue('Unsaved draft')
   await button(second, 'Close').click()
@@ -420,7 +438,9 @@ test('waiting update keeps old tabs, drafts and lazy modules usable across atomi
   expect(missing).toEqual([])
   await expect(second.getByText(/close all tabs/i)).toBeVisible()
   expect(await privacy(second)).toEqual(expect.arrayContaining([v1.key, v2.key, 'unrelated-cache']))
+  await expect.poll(() => revisions.size).toBe(0)
   const next = await restart(context, second)
+  await context.clock.resume()
   observe(next)
   await signIn(next)
   await roundTrip(next, 'xlsx')
