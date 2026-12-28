@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- In Add term, Escape dismisses a tooltip and preserves the draft. A second Escape closes the dialog even when the two presses arrive in quick succession.
+
 ## [V2.1.0](RELEASE.md#v210-production-release) — 2026-12-25
 
 Published to production Firebase Hosting (`user-glossary-prod`) and Supabase Edge Function `admin-users` (`version: 2`) from qualified commit `91f1b8602f517e560462cd818d2edbc1474ced0e` ([Release qualification 51783603446](https://github.com/fatihemres/UserGlossary/actions/runs/51783603446)).

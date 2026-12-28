@@ -343,6 +343,8 @@ test('Finding #2 (P1): first Escape dismisses visible tooltip inside dialog with
     ])
   ).rows[0].id
 
+  const start = Date.now()
+  await page.clock.install({ time: start })
   await login(page, member)
   await field(page, 'Account').selectOption(acctId)
   await button(page, 'Add term').click()
@@ -378,14 +380,20 @@ test('Finding #2 (P1): first Escape dismisses visible tooltip inside dialog with
   await removeExBtn.hover()
   await expect(removeTip).toBeVisible()
 
+  // Deliver both real key presses before any page timer can clear the first Escape's guard.
+  await page.clock.pauseAt(start + 60_000)
   await page.keyboard.press('Escape')
   await expect(removeTip).not.toBeVisible()
   await expect(dlg).toBeVisible()
+  await expect(dlg.getByLabel(/^Source ·/)).toHaveValue('Unsaved source term')
   await expect(dlg.getByLabel(/^Target ·/)).toHaveValue('Kaydedilmemiş hedef terim')
+  await expect(dlg.getByLabel('Notes')).toHaveValue('Critical draft notes that must survive Escape')
   await expect(dlg.getByLabel('Example 1 source')).toHaveValue('Keep this example')
+  await expect(dlg.getByLabel('Example 1 target')).toHaveValue('Bu örneği koru')
 
   // Case C: Next Escape (with no visible tooltip) closes the dialog cleanly
   await page.mouse.move(0, 0)
+  await expect(dlg.locator('.tip-open')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(dlg).toHaveCount(0)
 })
