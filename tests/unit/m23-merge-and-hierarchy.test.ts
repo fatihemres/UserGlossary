@@ -4,9 +4,14 @@ import {
   type AmbiguousResolution,
 } from '../../src/domain/customerMerge'
 import {
+  computeCreateConflicts,
+  computeMergeConflicts,
+  hasUnapprovedConflicts,
   planMergeBatches,
   reconcileRemainingMergeItems,
+  reconcileRemainingTerms,
   resolveMergeItemCategories,
+  toConflictMap,
 } from '../../src/domain/importBatch'
 import {
   availableLanguagePairs,
@@ -365,6 +370,100 @@ describe('M2.3 Customer Glossary Merge, Automatic Categories & Language Pair Hie
     expect(r4.remaining.some((i) => i.mergeAction === 'update' && i.id === 'e-cust-single')).toBe(
       false,
     )
+  })
+
+  it('A01: detects newly introduced or modified contextual conflicts on resume while preserving approved unchanged conflicts and lost-ack records', () => {
+    const raw =
+      'Source\tTarget\tProduct\tCategory\tPart of Speech\tNotes\n' +
+      // Deploy conflicts with existing User Glossary entry e-user-deploy at preview time
+      'Deploy\tMüşteri dağıt\tStudio\tUI\tVerb\tCustomer deploy context\n' +
+      // Brand new clean term with no conflict at preview time
+      'Beta term\tBeta çeviri\tAll\tUI\tNoun\tInitial beta context'
+    const grid = parseDelimited(raw, '\t', true, 'txt')
+    const cands = preview(grid, mapping(grid, scope), snapshot, scope, {
+      allowNewCategories: true,
+      defaultProvenance: 'customer_glossary',
+      preserveFileProvenance: false,
+    })
+    const plan = planCustomerMerge(cands, snapshot)
+    expect(plan.commitItems).toHaveLength(2)
+    expect(plan.hasConflicts).toBe(true)
+
+    const initialConflicts = computeMergeConflicts(plan.commitItems, snapshot)
+    expect(initialConflicts).toHaveLength(1)
+    expect(initialConflicts[0].source).toBe('Deploy')
+    const approvedMap = toConflictMap(initialConflicts)
+
+    // 1. Unchanged snapshot: approved conflict set matches -> no renewal needed
+    const unchanged = reconcileRemainingMergeItems(plan.commitItems, snapshot)
+    expect(hasUnapprovedConflicts(unchanged.conflicts, approvedMap)).toBe(false)
+
+    // 2. Colleague adds a brand-new contextual conflict on Beta term while paused -> MUST require renewal
+    const newBetaConflictEntry: Entry = {
+      id: 'e-beta-colleague',
+      accountId: acctId,
+      productId: null,
+      categoryId: catUiId,
+      sourceLocale: 'en-US',
+      targetLocale: 'tr-TR',
+      source: 'Beta term',
+      target: 'Colleague Beta translation',
+      partOfSpeech: 'noun',
+      provenance: 'customer_glossary',
+      notes: 'Colleague Beta context',
+      examples: [],
+      revision: 1,
+      updatedAt: '2026-12-23T11:00:00Z',
+    }
+    const snapWithBetaConflict: Snapshot = {
+      ...snapshot,
+      revision: 25,
+      entries: [...snapshot.entries, newBetaConflictEntry],
+    }
+    const rNewConflict = reconcileRemainingMergeItems(plan.commitItems, snapWithBetaConflict)
+    expect(rNewConflict.invalidCount).toBe(0)
+    expect(rNewConflict.hasConflicts).toBe(true)
+    expect(rNewConflict.conflicts).toHaveLength(2)
+    expect(hasUnapprovedConflicts(rNewConflict.conflicts, approvedMap)).toBe(true)
+
+    // 3. Renew approval for { Checkout, Beta@rev1 }, then colleague edits Beta@rev1 -> rev2 -> MUST invalidate again
+    const renewedMap = toConflictMap(rNewConflict.conflicts)
+    expect(hasUnapprovedConflicts(rNewConflict.conflicts, renewedMap)).toBe(false)
+    const snapBetaEdited: Snapshot = {
+      ...snapWithBetaConflict,
+      revision: 26,
+      entries: snapWithBetaConflict.entries.map((e) =>
+        e.id === 'e-beta-colleague' ? { ...e, target: 'Edited Beta v2', revision: 2 } : e,
+      ),
+    }
+    const rEditedConflict = reconcileRemainingMergeItems(plan.commitItems, snapBetaEdited)
+    expect(hasUnapprovedConflicts(rEditedConflict.conflicts, renewedMap)).toBe(true)
+
+    // 4. Lost acknowledgment: Checkout was already committed in Batch 1, while Beta has no new conflict -> skipped cleanly
+    const committedCheckout: Entry = {
+      ...plan.commitItems[0].term,
+      id: 'e-checkout-committed',
+      revision: 1,
+      updatedAt: '2026-12-23T11:05:00Z',
+    }
+    const snapLostAck: Snapshot = {
+      ...snapshot,
+      revision: 27,
+      entries: [...snapshot.entries, committedCheckout],
+    }
+    const rLostAck = reconcileRemainingMergeItems(plan.commitItems, snapLostAck)
+    expect(rLostAck.alreadySaved).toHaveLength(1)
+    expect(rLostAck.remaining).toHaveLength(1)
+    expect(rLostAck.remaining[0].term.source).toBe('Beta term')
+    expect(rLostAck.hasConflicts).toBe(false)
+    expect(hasUnapprovedConflicts(rLostAck.conflicts, approvedMap)).toBe(false)
+
+    // 5. Create-import path also tracks reviewed conflict fingerprints identically
+    const createTerms = plan.commitItems.map((i) => i.term)
+    const initialCreateMap = toConflictMap(computeCreateConflicts(createTerms, snapshot))
+    const rCreateNew = reconcileRemainingTerms(createTerms, snapWithBetaConflict)
+    expect(rCreateNew.invalidCount).toBe(0)
+    expect(hasUnapprovedConflicts(rCreateNew.conflicts, initialCreateMap)).toBe(true)
   })
 
   it('computes Account > Product > Language pair hierarchy independently with All inheritance', () => {

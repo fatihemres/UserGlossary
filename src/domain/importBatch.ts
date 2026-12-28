@@ -236,6 +236,141 @@ export function planMergeBatches(
   return batches
 }
 
+export type ReviewedConflictAlternative = {
+  id: string
+  revision: number
+  productId: string | null
+  source: string
+  target: string
+  partOfSpeech: string | null
+  notes: string
+}
+
+export type ReviewedConflictItem = {
+  key: string
+  source: string
+  target: string
+  productId: string | null
+  notes: string
+  alternatives: ReviewedConflictAlternative[]
+  fingerprint: string
+}
+
+function conflictItemKey(
+  term: Term,
+  mergeAction: 'create' | 'update' = 'create',
+  id = '',
+): string {
+  return JSON.stringify([
+    mergeAction,
+    id,
+    term.accountId,
+    term.productId ?? null,
+    term.sourceLocale,
+    term.targetLocale,
+    term.partOfSpeech ?? null,
+    term.source.normalize('NFC').trim(),
+    term.target.normalize('NFC').trim(),
+    term.notes.normalize('NFC').trim(),
+  ])
+}
+
+function summarizeAlternatives(alternatives: readonly Term[]): {
+  alternatives: ReviewedConflictAlternative[]
+  fingerprint: string
+} {
+  const mapped: ReviewedConflictAlternative[] = alternatives.map((alt) => ({
+    id: alt.id,
+    revision: 'revision' in alt && typeof alt.revision === 'number' ? alt.revision : 0,
+    productId: alt.productId ?? null,
+    source: alt.source.normalize('NFC').trim(),
+    target: alt.target.normalize('NFC').trim(),
+    partOfSpeech: alt.partOfSpeech ?? null,
+    notes: alt.notes.normalize('NFC').trim(),
+  }))
+  mapped.sort((a, b) =>
+    `${a.id}|${a.revision}|${a.productId ?? ''}|${a.source}|${a.target}|${a.partOfSpeech ?? ''}|${a.notes}`.localeCompare(
+      `${b.id}|${b.revision}|${b.productId ?? ''}|${b.source}|${b.target}|${b.partOfSpeech ?? ''}|${b.notes}`,
+    ),
+  )
+  return {
+    alternatives: mapped,
+    fingerprint: JSON.stringify(mapped),
+  }
+}
+
+export function toConflictMap(conflicts: readonly ReviewedConflictItem[]): Map<string, string> {
+  return new Map(conflicts.map((c) => [c.key, c.fingerprint]))
+}
+
+export function hasUnapprovedConflicts(
+  current: readonly ReviewedConflictItem[],
+  approved: ReadonlyMap<string, string>,
+): boolean {
+  return current.some((c) => approved.get(c.key) !== c.fingerprint)
+}
+
+export function computeCreateConflicts(
+  terms: readonly Term[],
+  snapshot: Snapshot,
+): ReviewedConflictItem[] {
+  const simulated: Term[] = snapshot.entries.map((e) => e)
+  const conflicts: ReviewedConflictItem[] = []
+  for (const term of terms) {
+    const { duplicates, alternatives, needsNote } = assess(simulated, term)
+    if (duplicates.length === 0 && !needsNote) {
+      if (alternatives.length > 0) {
+        const { alternatives: mapped, fingerprint } = summarizeAlternatives(alternatives)
+        conflicts.push({
+          key: conflictItemKey(term, 'create'),
+          source: term.source,
+          target: term.target,
+          productId: term.productId ?? null,
+          notes: term.notes,
+          alternatives: mapped,
+          fingerprint,
+        })
+      }
+      simulated.push({ ...term, archivedAt: null })
+    }
+  }
+  return conflicts
+}
+
+export function computeMergeConflicts(
+  items: readonly CustomerMergeItem[],
+  snapshot: Snapshot,
+): ReviewedConflictItem[] {
+  const simulated: Term[] = snapshot.entries.map((e) => {
+    const upd = items.find((r) => r.mergeAction === 'update' && r.id === e.id)
+    return upd ? { ...upd.term, archivedAt: null } : e
+  })
+  const conflicts: ReviewedConflictItem[] = []
+  for (const item of items) {
+    const { duplicates, alternatives, needsNote } = assess(simulated, item.term)
+    if (duplicates.length === 0 && !needsNote) {
+      if (alternatives.length > 0) {
+        const { alternatives: mapped, fingerprint } = summarizeAlternatives(alternatives)
+        conflicts.push({
+          key: conflictItemKey(
+            item.term,
+            item.mergeAction,
+            item.mergeAction === 'update' ? item.id : '',
+          ),
+          source: item.term.source,
+          target: item.term.target,
+          productId: item.term.productId ?? null,
+          notes: item.term.notes,
+          alternatives: mapped,
+          fingerprint,
+        })
+      }
+      if (item.mergeAction === 'create') simulated.push({ ...item.term, archivedAt: null })
+    }
+  }
+  return conflicts
+}
+
 /**
  * Reconcile candidate create terms against a freshly fetched live snapshot so
  * interrupted or retried multi-batch imports skip already-committed records
@@ -269,12 +404,14 @@ export function reconcileRemainingTerms(allTerms: readonly Term[], freshSnapshot
     freshSnapshot,
     true,
   )
+  const conflicts = computeCreateConflicts(remaining, freshSnapshot)
   return {
     alreadySaved,
     remaining,
     checks,
     invalidCount: checks.filter((c) => Boolean(c.error)).length,
-    hasConflicts: checks.some((c) => Boolean(c.warning)),
+    hasConflicts: conflicts.length > 0 || checks.some((c) => Boolean(c.warning)),
+    conflicts,
   }
 }
 
@@ -341,16 +478,31 @@ export function reconcileRemainingMergeItems(
   }
 
   // Check remaining creates/updates against fresh snapshot for new conflicts
-  const simulated = freshSnapshot.entries.map((e) => {
+  const simulated: Term[] = freshSnapshot.entries.map((e) => {
     const upd = remaining.find((r) => r.mergeAction === 'update' && r.id === e.id)
     return upd ? { ...upd.term, archivedAt: null } : e
   })
-  let hasConflicts = false
+  const conflicts: ReviewedConflictItem[] = []
   for (const item of remaining) {
     const { duplicates, alternatives, needsNote } = assess(simulated, item.term)
     if (duplicates.length > 0 || needsNote) invalidCount++
     else {
-      if (alternatives.length > 0) hasConflicts = true
+      if (alternatives.length > 0) {
+        const { alternatives: mapped, fingerprint } = summarizeAlternatives(alternatives)
+        conflicts.push({
+          key: conflictItemKey(
+            item.term,
+            item.mergeAction,
+            item.mergeAction === 'update' ? item.id : '',
+          ),
+          source: item.term.source,
+          target: item.term.target,
+          productId: item.term.productId ?? null,
+          notes: item.term.notes,
+          alternatives: mapped,
+          fingerprint,
+        })
+      }
       if (item.mergeAction === 'create') simulated.push({ ...item.term, archivedAt: null })
     }
   }
@@ -359,7 +511,8 @@ export function reconcileRemainingMergeItems(
     alreadySaved,
     remaining,
     invalidCount,
-    hasConflicts,
+    hasConflicts: conflicts.length > 0,
+    conflicts,
   }
 }
 

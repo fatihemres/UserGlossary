@@ -18,15 +18,51 @@ import type {
 const url = import.meta.env.VITE_SUPABASE_URL
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
 
-async function isCurrentBearerToken(sentAuth: string | null): Promise<boolean> {
-  if (!sentAuth || !client) return true
+let authSessionEpoch = 0
+
+export function getAuthSessionEpoch(): number {
+  return authSessionEpoch
+}
+
+export function advanceAuthSessionEpoch(): number {
+  authSessionEpoch += 1
+  return authSessionEpoch
+}
+
+async function currentBearerAuth(): Promise<string | null> {
+  if (!client) return null
   try {
     const { data } = await client.auth.getSession()
+    const token = data.session?.access_token
+    return token ? `Bearer ${token}` : null
+  } catch {
+    return null
+  }
+}
+
+async function isCurrentAuthSession(
+  reqEpoch: number,
+  sentAuth: string | null,
+): Promise<boolean> {
+  if (!client || reqEpoch !== authSessionEpoch || !sentAuth) return false
+  try {
+    const { data } = await client.auth.getSession()
+    if (reqEpoch !== authSessionEpoch) return false
     const activeToken = data.session?.access_token
     return Boolean(activeToken && sentAuth === `Bearer ${activeToken}`)
   } catch {
-    return true
+    return false
   }
+}
+
+function isScopedRbacDenialMessage(msg: string): boolean {
+  return (
+    msg.startsWith('Insufficient permissions') ||
+    msg.startsWith('Only administrators') ||
+    msg.startsWith('Explicit confirmation') ||
+    msg.startsWith('Translators can') ||
+    msg.startsWith('Translators cannot')
+  )
 }
 
 export const client =
@@ -37,80 +73,122 @@ export const client =
         auth: { persistSession: false, detectSessionInUrl: false },
         global: {
           fetch: async (input, init) => {
-            const sentAuth = new Headers(
-              init?.headers ?? (input instanceof Request ? input.headers : undefined),
-            ).get('authorization')
+            const reqEpoch = authSessionEpoch
+            const reqUrl =
+              typeof input === 'string'
+                ? input
+                : input instanceof URL
+                  ? input.href
+                  : input.url
+            const sentAuth =
+              new Headers(init?.headers).get('authorization') ??
+              (input instanceof Request ? input.headers.get('authorization') : null)
             const result = await fetch(input, { ...init, cache: 'no-store' })
-            if (
-              (result.status === 401 || result.status === 403) &&
-              result.url.includes('/rest/v1/') &&
-              (await isCurrentBearerToken(sentAuth))
-            )
-              window.dispatchEvent(new Event('access-denied'))
+            const targetUrl = result.url || reqUrl
+            if (targetUrl.includes('/auth/v1/token')) {
+              // Read response body before crossing back into GoTrueClient so a delayed
+              // authentication response from a superseded session can never call
+              // _saveSession() or overwrite/terminate a newer user's session.
+              const bodyText = await result.text()
+              if (reqEpoch !== authSessionEpoch) {
+                throw new DOMException('Superseded authentication request', 'AbortError')
+              }
+              return new Response(bodyText, {
+                status: result.status,
+                statusText: result.statusText,
+                headers: result.headers,
+              })
+            }
+            if ((result.status === 401 || result.status === 403) && targetUrl.includes('/rest/v1/')) {
+              let shouldSignalDenied = result.status === 401
+              if (result.status === 403) {
+                const parsed = (await result.clone().json().catch(() => null)) as {
+                  message?: unknown
+                } | null
+                const msg = typeof parsed?.message === 'string' ? parsed.message : ''
+                shouldSignalDenied = !isScopedRbacDenialMessage(msg)
+              }
+              if (shouldSignalDenied && (await isCurrentAuthSession(reqEpoch, sentAuth))) {
+                window.dispatchEvent(new Event('access-denied'))
+              }
+            }
             return result
           },
         },
       })
     : null
 
-function fail(error: { code?: string; message?: string }): never {
+async function failIfCurrent(
+  error: { code?: string; message?: string },
+  reqEpoch: number,
+  sentAuth: string | null,
+): Promise<never> {
   const msg = typeof error.message === 'string' ? error.message : ''
-  // Trigger global sign-out only on membership/session denial (not scoped RBAC denials).
-  if (
+  // Trigger global sign-out only on membership/session denial (not scoped RBAC denials)
+  // and only when the failing RPC belongs to the currently active auth session.
+  const isSessionOrMembershipDenial =
     ['PGRST301', 'PGRST302', 'PGRST303'].includes(error.code ?? '') ||
     (error.code === '42501' &&
       (!msg || msg === 'Membership required' || msg.startsWith('Client upgrade required')))
-  )
+  if (isSessionOrMembershipDenial && (await isCurrentAuthSession(reqEpoch, sentAuth))) {
     window.dispatchEvent(new Event('access-denied'))
+  }
   throw error
 }
 
+async function callRpc<T>(
+  fn: string,
+  args?: Record<string, unknown>,
+  timeoutMs?: number,
+): Promise<T> {
+  const reqEpoch = authSessionEpoch
+  const sentAuth = await currentBearerAuth()
+  const base = args ? client!.rpc(fn, args) : client!.rpc(fn)
+  const query = timeoutMs ? base.abortSignal(AbortSignal.timeout(timeoutMs)) : base
+  const { data, error } = await query
+  if (error) await failIfCurrent(error, reqEpoch, sentAuth)
+  return data as T
+}
+
 export async function me(): Promise<MemberProfile> {
-  const { data: sessionData } = await client!.auth.getSession()
-  const sentAuth = sessionData.session?.access_token
-    ? `Bearer ${sessionData.session.access_token}`
-    : null
-  const { data, error } = await client!.rpc('glossary_me').abortSignal(AbortSignal.timeout(12000))
-  if (error) {
-    if (await isCurrentBearerToken(sentAuth)) fail(error)
-    throw error
-  }
+  const data = await callRpc<MemberProfile>('glossary_me', undefined, 12000)
   if (!data || typeof data.userId !== 'string') throw new Error('Missing member profile')
-  return data as MemberProfile
+  return data
 }
 
 export async function revision() {
-  const { data, error } = await client!.rpc('glossary_revision').abortSignal(AbortSignal.timeout(12000))
-  if (error) fail(error)
+  const data = await callRpc<number>('glossary_revision', undefined, 12000)
   if (!Number.isSafeInteger(data)) throw new Error('Missing revision')
-  return data as number
+  return data
 }
 
 export async function read(scope: Selection) {
-  const { data, error } = await client!
-    .rpc('glossary_snapshot_v2', {
+  const data = await callRpc<Snapshot>(
+    'glossary_snapshot_v2',
+    {
       p_account: scope.accountId,
       p_source: scope.sourceLocale,
       p_target: scope.targetLocale,
-    })
-    .abortSignal(AbortSignal.timeout(30000))
-  if (error) fail(error)
+    },
+    30000,
+  )
   if (!data || !Array.isArray(data.entries)) throw new Error('Missing snapshot')
-  return data as Snapshot
+  return data
 }
 
 export async function exportRead(scope: Selection) {
-  const { data, error } = await client!
-    .rpc('glossary_export_snapshot_v2', {
+  const data = await callRpc<Snapshot>(
+    'glossary_export_snapshot_v2',
+    {
       p_account: scope.accountId,
       p_product: scope.productId,
       p_source: scope.sourceLocale,
       p_target: scope.targetLocale,
-    })
-    .abortSignal(AbortSignal.timeout(30000))
-  if (error) fail(error)
+    },
+    30000,
+  )
   if (!data || !Array.isArray(data.entries)) throw new Error('Missing export snapshot')
-  return data as Snapshot
+  return data
 }
 
 export async function terminologyAudit(filters: {
@@ -123,12 +201,9 @@ export async function terminologyAudit(filters: {
   query?: string
   limit?: number
 } = {}) {
-  const { data, error } = await client!
-    .rpc('glossary_admin_audit_v2', { filters })
-    .abortSignal(AbortSignal.timeout(20000))
-  if (error) fail(error)
+  const data = await callRpc<TerminologyAuditRecord[]>('glossary_admin_audit_v2', { filters }, 20000)
   if (!Array.isArray(data)) throw new Error('Missing audit records')
-  return data as TerminologyAuditRecord[]
+  return data
 }
 
 export async function terminologyAuditPage(filters: {
@@ -142,25 +217,27 @@ export async function terminologyAuditPage(filters: {
   page?: number
   pageSize?: number
 } = {}) {
-  const { data, error } = await client!
-    .rpc('glossary_admin_audit_page_v2', { filters })
-    .abortSignal(AbortSignal.timeout(20000))
-  if (error) fail(error)
+  const data = await callRpc<PaginatedResult<TerminologyAuditPageItem>>(
+    'glossary_admin_audit_page_v2',
+    { filters },
+    20000,
+  )
   if (!data || !Array.isArray(data.items)) throw new Error('Missing audit page')
-  return data as PaginatedResult<TerminologyAuditPageItem>
+  return data
 }
 
 export async function terminologyAuditBatch(batchId: string, page = 1, pageSize = 25) {
-  const { data, error } = await client!
-    .rpc('glossary_admin_audit_batch_v2', {
+  const data = await callRpc<PaginatedResult<TerminologyAuditRecord>>(
+    'glossary_admin_audit_batch_v2',
+    {
       p_batch_id: batchId,
       p_page: page,
       p_page_size: pageSize,
-    })
-    .abortSignal(AbortSignal.timeout(20000))
-  if (error) fail(error)
+    },
+    20000,
+  )
   if (!data || !Array.isArray(data.items)) throw new Error('Missing batch audit details')
-  return data as PaginatedResult<TerminologyAuditRecord>
+  return data
 }
 
 export async function accessAuditPage(filters: {
@@ -172,40 +249,38 @@ export async function accessAuditPage(filters: {
   page?: number
   pageSize?: number
 } = {}) {
-  const { data, error } = await client!
-    .rpc('glossary_admin_access_audit_v2', { filters })
-    .abortSignal(AbortSignal.timeout(20000))
-  if (error) fail(error)
+  const data = await callRpc<PaginatedResult<AdminAuditRecord>>(
+    'glossary_admin_access_audit_v2',
+    { filters },
+    20000,
+  )
   if (!data || !Array.isArray(data.items)) throw new Error('Missing access audit page')
-  return data as PaginatedResult<AdminAuditRecord>
+  return data
 }
 
 export async function write(kind: Kind, action: Action, item: object) {
-  const { data, error } = await client!.rpc('glossary_write_v2', { kind, action, item })
-  if (error) fail(error)
-  return data as string
+  return callRpc<string>('glossary_write_v2', { kind, action, item })
 }
 
 export async function batch(op: string, context: object, items: object[]) {
-  const { error } = await client!.rpc('glossary_batch_v2', { op, context, items })
-  if (error) fail(error)
+  await callRpc<unknown>('glossary_batch_v2', { op, context, items })
 }
 
 export async function records(context: object) {
-  const { data, error } = await client!.rpc('glossary_records_v2', { context })
-  if (error) fail(error)
-  return data as (import('./domain/model').Entry & {
-    kind?: 'account' | 'product' | 'category'
-    at: string
-    scope: string
-    category?: string
-    inactive: boolean
-    inactiveProduct?: boolean
-    inactiveCategory?: boolean
-    actor: string
-    actorName?: string | null
-    operation: string
-  })[]
+  return callRpc<
+    (import('./domain/model').Entry & {
+      kind?: 'account' | 'product' | 'category'
+      at: string
+      scope: string
+      category?: string
+      inactive: boolean
+      inactiveProduct?: boolean
+      inactiveCategory?: boolean
+      actor: string
+      actorName?: string | null
+      operation: string
+    })[]
+  >('glossary_records_v2', { context })
 }
 
 export class AdminApiError extends Error {
@@ -225,10 +300,11 @@ export class AdminApiError extends Error {
 }
 
 async function adminCall<T>(payload: Record<string, unknown>): Promise<T> {
+  const reqEpoch = authSessionEpoch
   const { data: sessionData } = await client!.auth.getSession()
   const token = sessionData.session?.access_token
   if (!token) {
-    window.dispatchEvent(new Event('access-denied'))
+    if (reqEpoch === authSessionEpoch) window.dispatchEvent(new Event('access-denied'))
     throw new AdminApiError('Session expired. Sign in again.', 401)
   }
   const base = url.replace(/\/+$/, '')
@@ -248,7 +324,7 @@ async function adminCall<T>(payload: Record<string, unknown>): Promise<T> {
     requiresTokenWindowAck?: boolean
     safeAfter?: string
   }
-  if (res.status === 401 && (await isCurrentBearerToken(`Bearer ${token}`))) {
+  if (res.status === 401 && (await isCurrentAuthSession(reqEpoch, `Bearer ${token}`))) {
     window.dispatchEvent(new Event('access-denied'))
   }
   if (!res.ok) {

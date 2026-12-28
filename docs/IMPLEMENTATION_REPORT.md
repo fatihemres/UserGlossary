@@ -145,18 +145,18 @@ On macOS ARM64 with Node 24.24.0, npm 11.21.3, PostgreSQL 17.12 and Playwright 1
 
 ## V2.1.1 P1 production hotfix (`hotfix/v2.1.1-p1`)
 
-Branched locally from released V2.1.0 (`91f1b8602f517e560462cd818d2edbc1474ced0e`) to resolve confirmed P1 defects **A01–A04** and incorporate the approved PR #19, PR #20, and PR #21 stability backports without V2.2 features, Turnstile, dependency changes or database migrations.
+Branched locally from released V2.1.0 (`91f1b8602f517e560462cd818d2edbc1474ced0e`) to resolve confirmed P1 defects **A01–A04** (including Astra's independent review remediation for A01 conflict approval renewal, A02 cross-user re-auth isolation, and A03 stale workspace/admin 401/403 isolation) and incorporate the approved PR #19, PR #20, and PR #21 stability backports without V2.2 features, Turnstile, dependency changes or database migrations.
 
 ### Local Definition of Done results (macOS ARM64, synthetic data)
 
 - `npm ci --offline --no-audit --no-fund`: passed (`213` packages, zero lockfile changes).
 - `npm run lint` and `npm run typecheck`: passed with `0` errors and `0` warnings.
-- `npm test`: passed `87/87` (`7/7` Node starter tests + `80/80` Vitest unit tests, including the new A01 concurrent merge/move/omitted-field unit assertions in `tests/unit/m23-merge-and-hierarchy.test.ts` and the PR #20 native zlib archive checks in `tests/unit/rev2.test.ts`, `11/11` in `244 ms`).
+- `npm test`: passed `88/88` (`7/7` Node starter tests + `81/81` Vitest unit tests, including A01 concurrent revision-lock, conflict-fingerprint renewal, and lost-acknowledgment unit tests in `tests/unit/m23-merge-and-hierarchy.test.ts` and PR #20 native zlib archive checks in `tests/unit/rev2.test.ts`, `11/11` in `215–254 ms`).
 - `npm run build`: passed cleanly (`vite build`, zero TypeScript errors).
 - `npm run test:db`: passed `34/34` PostgreSQL integration tests.
 - `PATH="/opt/homebrew/opt/libpq@17/bin:$PATH" npm run test:backup`: passed `1/1` logical dump/restore verification.
-- `npx playwright test tests/e2e/v211-p1-hotfix.spec.mjs --repeat-each=2 --retries=0`: passed `16/16` (`4` A01–A04 tests × Chromium & WebKit × `2` repeats, `0` retries).
+- `npx playwright test tests/e2e/v211-p1-hotfix.spec.mjs --repeat-each=2 --retries=0`: passed `28/28` (`7` A01–A04 tests × Chromium & WebKit × `2` repeats, `0` retries).
 - `npm run test:smoke`: passed `2/2` (Chromium & WebKit).
-- `npx playwright test --retries=0`: passed `94/94` across Chromium & WebKit with zero retries (`3.1 min`), including all A01–A04 tests, the V2.0.1 mandatory password-change/fallback test, and all backported PR #19/#20/#21 scenarios (`v21-review-remediation.spec.mjs`, `app.spec.mjs`, `shell.spec.mjs`, `m22-term-form-and-accordion.spec.mjs`).
-- Visual inspection (sanitized screenshots captured outside the repository): verified `1280×900` Light (A01 stale-merge alert and `Done (refresh workspace)` dialog), `390×844` Dark (post-recovery Arabic RTL workspace), and `768×1024` Dark (A02 `Change your password` gate and Sign-in fallback notice) with zero horizontal overflow, legible contrast, intact RTL rendering and aligned controls.
+- `npx playwright test --retries=0`: passed `100/100` across Chromium & WebKit with zero retries (`3.4 min`), including all A01–A04 probes, V2.0.1 mandatory password-change/fallback flows, and all backported PR #19/#20/#21 scenarios.
+- Visual inspection (sanitized screenshots captured outside the repository): verified `1280×900` Light (A01 stale-merge alert and updated contextual conflict renewal list/checkbox), `390×844` Dark (post-recovery Arabic RTL workspace and narrow A01 conflict renewal dialog), and `768×1024` Dark (A02 `Change your password` gate and Sign-in fallback notice) with zero horizontal overflow, legible contrast, intact RTL rendering and aligned controls.
 - Remaining unverified gates: four-platform hosted CI release qualification, native Windows/Intel execution, hosted staging verification and production cutover. No GitHub Actions workflow was triggered, and no push, merge or deployment was performed.

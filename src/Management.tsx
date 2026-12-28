@@ -22,6 +22,9 @@ import {
 } from './domain/customerMerge'
 import {
   buildRejectedRowsCsv,
+  computeCreateConflicts,
+  computeMergeConflicts,
+  hasUnapprovedConflicts,
   planImportBatches,
   planMergeBatches,
   reconcileRemainingMergeItems,
@@ -31,7 +34,9 @@ import {
   revalidateValidEntries,
   runChunkedImport,
   runChunkedMerge,
+  toConflictMap,
   type ImportBatchProgress,
+  type ReviewedConflictItem,
 } from './domain/importBatch'
 import { UI_LABELS } from './domain/labels'
 import { downloadExportFile } from './platform/files'
@@ -198,7 +203,9 @@ export function Management({
   const [partialSnapshot, setPartialSnapshot] = useState<Snapshot | null>(null)
   const [resumeNote, setResumeNote] = useState('')
   const [resumeNeedsReview, setResumeNeedsReview] = useState(false)
+  const [pendingResumeConflicts, setPendingResumeConflicts] = useState<ReviewedConflictItem[]>([])
   const cancelRequested = useRef(false)
+  const approvedConflictsRef = useRef<Map<string, string>>(new Map())
   const pendingImportTerms = useRef<Term[]>([])
   const pendingMergeItems = useRef<CustomerMergeItem[]>([])
   const activeImportKind = useRef<'create' | 'merge_customer'>('create')
@@ -236,6 +243,8 @@ export function Management({
 
   function resetReviewState() {
     setAccepted(false)
+    approvedConflictsRef.current = new Map()
+    setPendingResumeConflicts([])
     setExcludeInvalid(false)
     setApproveNewCategories(false)
     setResolutions({})
@@ -694,6 +703,11 @@ export function Management({
             activeData,
           )
           const resolvedItems = resolveMergeItemCategories(finalPlan.commitItems, categoryMap)
+          approvedConflictsRef.current = accepted
+            ? toConflictMap(computeMergeConflicts(resolvedItems, activeData))
+            : new Map()
+          setPendingResumeConflicts([])
+          setResumeNeedsReview(false)
           setExcludedCountAtCommit(excludeInvalid ? finalPlan.counts.invalid : 0)
           pendingMergeItems.current = resolvedItems
           await executeMergeImport(resolvedItems, nextRevision, 0, accepted)
@@ -728,6 +742,11 @@ export function Management({
           activeData,
         )
         const resolvedTerms = resolveTermCategories(finalCheck.validTerms, categoryMap)
+        approvedConflictsRef.current = accepted
+          ? toConflictMap(computeCreateConflicts(resolvedTerms, activeData))
+          : new Map()
+        setPendingResumeConflicts([])
+        setResumeNeedsReview(false)
         setExcludedCountAtCommit(excludeInvalid ? finalCheck.rejected.length : 0)
         pendingImportTerms.current = resolvedTerms
         await executeCreateImport(resolvedTerms, nextRevision, 0, accepted)
@@ -788,14 +807,21 @@ export function Management({
           refresh()
           return
         }
-        if (reconciled.hasConflicts && !accepted) {
+        const mergeNeedsRenewal =
+          reconciled.hasConflicts &&
+          (!accepted || hasUnapprovedConflicts(reconciled.conflicts, approvedConflictsRef.current))
+        if (mergeNeedsRenewal) {
+          setAccepted(false)
+          approvedConflictsRef.current = new Map()
+          setPendingResumeConflicts(reconciled.conflicts)
           setResumeNeedsReview(true)
           setError(
-            'New contextual alternatives appeared while paused. Confirm review below and click Resume remaining.',
+            'New or changed contextual alternatives appeared while paused. Review them above, confirm approval, and click Resume remaining.',
           )
           setBusy(false)
           return
         }
+        setPendingResumeConflicts([])
         setResumeNeedsReview(false)
         if (reconciled.alreadySaved.length > 0) {
           setResumeNote(
@@ -806,19 +832,12 @@ export function Management({
           reconciled.remaining,
           fresh.revision,
           reconciled.alreadySaved.length,
-          accepted,
+          reconciled.hasConflicts && accepted,
         )
         return
       }
 
       const reconciled = reconcileRemainingTerms(pendingImportTerms.current, fresh)
-      if (reconciled.remaining.length === 0) {
-        setResumeNote(
-          `All ${reconciled.alreadySaved.length.toLocaleString()} valid terms are already saved in the glossary. No duplicates created.`,
-        )
-        refresh()
-        return
-      }
       if (reconciled.invalidCount > 0) {
         setError(
           `Found ${reconciled.invalidCount.toLocaleString()} validation or conflict error(s) in the ${reconciled.remaining.length.toLocaleString()} remaining term(s) after refreshing. Close to inspect the updated glossary.`,
@@ -826,14 +845,28 @@ export function Management({
         setBusy(false)
         return
       }
-      if (reconciled.hasConflicts && !accepted) {
+      if (reconciled.remaining.length === 0) {
+        setResumeNote(
+          `All ${reconciled.alreadySaved.length.toLocaleString()} valid terms are already saved in the glossary. No duplicates created.`,
+        )
+        refresh()
+        return
+      }
+      const createNeedsRenewal =
+        reconciled.hasConflicts &&
+        (!accepted || hasUnapprovedConflicts(reconciled.conflicts, approvedConflictsRef.current))
+      if (createNeedsRenewal) {
+        setAccepted(false)
+        approvedConflictsRef.current = new Map()
+        setPendingResumeConflicts(reconciled.conflicts)
         setResumeNeedsReview(true)
         setError(
-          'New contextual alternatives appeared in the glossary while paused. Confirm review below and click Resume remaining.',
+          'New or changed contextual alternatives appeared in the glossary while paused. Review them above, confirm approval, and click Resume remaining.',
         )
         setBusy(false)
         return
       }
+      setPendingResumeConflicts([])
       setResumeNeedsReview(false)
       if (reconciled.alreadySaved.length > 0) {
         setResumeNote(
@@ -844,7 +877,7 @@ export function Management({
         reconciled.remaining,
         fresh.revision,
         reconciled.alreadySaved.length,
-        accepted,
+        reconciled.hasConflicts && accepted,
       )
     } catch (e) {
       setError(`Could not reconcile with latest glossary: ${explain(e)}`)
@@ -1336,14 +1369,38 @@ export function Management({
               </p>
             )}
             {resumeNeedsReview && (
-              <label className="checkbox-inline">
-                <input
-                  type="checkbox"
-                  checked={accepted}
-                  onChange={(e) => setAccepted(e.target.checked)}
-                />
-                I reviewed the new contextual alternatives.
-              </label>
+              <div className="resume-conflicts">
+                {pendingResumeConflicts.length > 0 && (
+                  <ul className="conflict-list" aria-label="Updated contextual conflicts">
+                    {pendingResumeConflicts.slice(0, 8).map((c) => (
+                      <li key={c.key}>
+                        <strong>{c.source}</strong> → {c.target} ({name(c.productId)}) conflicts
+                        with {c.alternatives.map((a) => `“${a.target}”`).join(', ')}
+                      </li>
+                    ))}
+                    {pendingResumeConflicts.length > 8 && (
+                      <li>
+                        …and {(pendingResumeConflicts.length - 8).toLocaleString()} more
+                        conflicting entry(s).
+                      </li>
+                    )}
+                  </ul>
+                )}
+                <label className="checkbox-inline">
+                  <input
+                    type="checkbox"
+                    checked={accepted}
+                    onChange={(e) => {
+                      const checked = e.target.checked
+                      setAccepted(checked)
+                      approvedConflictsRef.current = checked
+                        ? toConflictMap(pendingResumeConflicts)
+                        : new Map()
+                    }}
+                  />
+                  I reviewed the updated contextual alternatives.
+                </label>
+              </div>
             )}
           </section>
         )}

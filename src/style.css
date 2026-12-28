@@ -1548,6 +1548,20 @@ dialog label.checkbox-inline input {
   font-size: 13px;
   color: var(--muted);
 }
+.resume-conflicts {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+}
+.conflict-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
 .import-counts {
   display: flex;
   flex-wrap: wrap;

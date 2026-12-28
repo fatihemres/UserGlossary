@@ -135,6 +135,172 @@ test('A01: concurrent Customer Glossary merge edit cannot be silently overwritte
   await expect(page.locator('tbody')).toContainText('Colleague concurrent edit')
 })
 
+test('A01 (conflict renewal & lost-ack): resume invalidates stale approval when new or edited conflicts appear while preserving already-committed rows', async ({
+  page,
+}) => {
+  test.setTimeout(90000)
+  const cAdmin = await db.connect(member)
+  const cColleague = await db.connect(colleague)
+  const accountId = (
+    await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+      { name: 'A01 Conflict Renewal Co', notes: '' },
+    ])
+  ).rows[0].id
+
+  // Seed User Glossary entry for Alpha so initial preview has a contextual conflict ONLY on Alpha
+  await cAdmin.query("select glossary_write_v2('term','create',$1)", [
+    {
+      accountId,
+      productId: null,
+      sourceLocale: 'en-US',
+      targetLocale: 'tr-TR',
+      source: 'Alpha',
+      target: 'Alfa kullanıcı',
+      partOfSpeech: 'noun',
+      provenance: 'user_contribution',
+      notes: 'Existing User Alpha note',
+      examples: [],
+    },
+  ])
+
+  await login(page, member)
+  await field(page, 'Account').selectOption(accountId)
+
+  await button(page, 'Import').click()
+  const dlg = modal(page)
+  await dlg.locator('.segment', { hasText: 'Customer Glossary' }).click()
+  await expect(dlg.getByRole('radio', { name: 'Customer Glossary', exact: true })).toBeChecked()
+
+  const tsv =
+    'Source\tTarget\tProduct\tPart of Speech\tNotes\n' +
+    'Alpha\tAlfa müşteri\tAll\tNoun\tCustomer Alpha note\n' +
+    'Beta\tBeta müşteri\tAll\tNoun\tCustomer Beta note'
+  await dlg.locator('input[type=file]').setInputFiles({
+    name: 'a01_conflict_renewal.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('\uFEFF' + tsv, 'utf8'),
+  })
+
+  // Approve ONLY Alpha's initial conflict
+  const initialReviewBox = dlg.getByRole('checkbox', { name: 'I reviewed the contextual alternatives.' })
+  await expect(initialReviewBox).toBeVisible()
+  await initialReviewBox.check()
+
+  // Colleague concurrently adds a brand-new contextual conflict on Beta before commit!
+  const betaColleagueId = (
+    await cColleague.query("select glossary_write_v2('term','create',$1) id", [
+      {
+        accountId,
+        productId: null,
+        sourceLocale: 'en-US',
+        targetLocale: 'tr-TR',
+        source: 'Beta',
+        target: 'Beta rakip v1',
+        partOfSpeech: 'noun',
+        provenance: 'customer_glossary',
+        notes: 'Colleague Beta context v1',
+        examples: [],
+      },
+    ])
+  ).rows[0].id
+
+  let mergeCalls = 0
+  await page.route('**/rest/v1/rpc/glossary_batch_v2', async (route) => {
+    const body = route.request().postDataJSON()
+    if (body?.op === 'merge_customer') mergeCalls += 1
+    await route.fallback()
+  })
+
+  // Initial commit fails cleanly on Stale revision
+  await button(dlg, 'Confirm import (2)').click()
+  await expect(dlg).toContainText('Import interrupted')
+  expect(mergeCalls).toBe(1)
+
+  // Resume #1 MUST invalidate the old approval, list Beta's new conflict, and NOT commit!
+  await button(dlg, 'Resume remaining (2)').click()
+  await expect(dlg.getByRole('alert')).toContainText(/New or changed contextual alternatives/i)
+  const renewedBox = dlg.getByRole('checkbox', {
+    name: 'I reviewed the updated contextual alternatives.',
+  })
+  await expect(renewedBox).toBeVisible()
+  await expect(renewedBox).not.toBeChecked()
+  await expect(dlg.getByRole('list', { name: 'Updated contextual conflicts' })).toContainText(
+    'Beta rakip v1',
+  )
+  expect(mergeCalls).toBe(1)
+
+  // Clicking Resume again without re-checking MUST remain blocked
+  await button(dlg, 'Resume remaining (2)').click()
+  await expect(renewedBox).not.toBeChecked()
+  expect(mergeCalls).toBe(1)
+
+  // User approves the updated conflicts, then BEFORE clicking Resume, colleague edits Beta conflict v1 -> v2!
+  await renewedBox.check()
+  await expect(renewedBox).toBeChecked()
+  await cColleague.query("select glossary_write_v2('term','edit',$1)", [
+    {
+      id: betaColleagueId,
+      revision: 1,
+      accountId,
+      productId: null,
+      sourceLocale: 'en-US',
+      targetLocale: 'tr-TR',
+      source: 'Beta',
+      target: 'Beta rakip v2',
+      partOfSpeech: 'noun',
+      provenance: 'customer_glossary',
+      notes: 'Colleague Beta context v2',
+      examples: [],
+    },
+  ])
+
+  // Resume #2 MUST invalidate approval AGAIN because Beta's conflicting entry changed revision/target!
+  await button(dlg, 'Resume remaining (2)').click()
+  await expect(renewedBox).not.toBeChecked()
+  await expect(dlg.getByRole('list', { name: 'Updated contextual conflicts' })).toContainText(
+    'Beta rakip v2',
+  )
+  expect(mergeCalls).toBe(1)
+
+  // Also simulate lost acknowledgment for Alpha (Alpha already committed while Beta remains)
+  const currentRev = (await cAdmin.query('select glossary_revision() r')).rows[0].r
+  await cAdmin.query("select glossary_write_v2('term','create',$1)", [
+    {
+      accountId,
+      productId: null,
+      sourceLocale: 'en-US',
+      targetLocale: 'tr-TR',
+      source: 'Alpha',
+      target: 'Alfa müşteri',
+      partOfSpeech: 'noun',
+      provenance: 'customer_glossary',
+      notes: 'Customer Alpha note',
+      examples: [],
+      reviewedRevision: currentRev,
+    },
+  ])
+
+  // User explicitly approves the latest conflict set and clicks Resume -> skips Alpha (already saved) and commits Beta!
+  await renewedBox.check()
+  await button(dlg, 'Resume remaining (2)').click()
+  await expect(dlg).toHaveCount(0)
+  expect(mergeCalls).toBe(2)
+
+  // Verify PostgreSQL holds Alpha (1 customer copy, zero duplicate), Beta customer, and Beta colleague v2 intact
+  const rows = (
+    await db.admin.query(
+      "select source, target, provenance, revision from public.glossary_entries where account_id = $1 and archived_at is null order by source, target",
+      [accountId],
+    )
+  ).rows
+  expect(rows).toEqual([
+    { source: 'Alpha', target: 'Alfa kullanıcı', provenance: 'user_contribution', revision: 1 },
+    { source: 'Alpha', target: 'Alfa müşteri', provenance: 'customer_glossary', revision: 1 },
+    { source: 'Beta', target: 'Beta müşteri', provenance: 'customer_glossary', revision: 1 },
+    { source: 'Beta', target: 'Beta rakip v2', provenance: 'customer_glossary', revision: 2 },
+  ])
+})
+
 test('A02: explicit sign-out during in-flight password change or re-authentication is never reversed', async ({
   page,
   browser,
@@ -273,6 +439,205 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
   } finally {
     await run2.context.close()
   }
+
+  // Case 3 (Ordering A): User A signs out during re-auth -> User B signs in FIRST -> User A's delayed HTTP 200 arrives
+  // User B's session MUST NOT be replaced or terminated, and User B's subsequent authenticated RPC must succeed!
+  const tempPw3 = await createTempUser('A02 CrossUser Late', 'a02-cross-late@example.test')
+  const run3 = await openIsolatedPage(browser)
+  try {
+    const reauthHeld = deferred()
+    const releaseReauth = deferred()
+    let seenComplete = false
+    let heldOnce = false
+
+    await run3.page.route('**/functions/v1/admin-users', async (route) => {
+      if (route.request().postDataJSON()?.action === 'complete_password_change') seenComplete = true
+      await route.fallback()
+    })
+    await run3.page.route('**/auth/v1/token**', async (route) => {
+      const body = route.request().postDataJSON()
+      if (seenComplete && !heldOnce && body?.email === 'a02-cross-late@example.test') {
+        heldOnce = true
+        reauthHeld.resolve()
+        await releaseReauth.promise
+      }
+      await route.fallback()
+    })
+
+    await run3.page.goto('/')
+    await field(run3.page, 'Email').fill('a02-cross-late@example.test')
+    await field(run3.page, 'Password').fill(tempPw3)
+    await button(run3.page, 'Sign in').click()
+    await expect(run3.page.getByRole('heading', { name: 'Change your password' })).toBeVisible()
+
+    await field(run3.page, 'New password').fill('NewPass2026c')
+    await field(run3.page, 'Confirm new password').fill('NewPass2026c')
+    await button(run3.page, 'Set new password').click()
+    await reauthHeld.promise
+
+    await run3.page.getByRole('button', { name: 'Sign out', exact: true }).first().click()
+    await expect(run3.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+
+    // User B (Deniz Kaya) signs in while User A's automatic re-auth is still pending
+    await field(run3.page, 'Email').fill('deniz@example.test')
+    await field(run3.page, 'Password').fill('synthetic-only')
+    await button(run3.page, 'Sign in').click()
+    await expect(run3.page.locator('header')).toContainText('Deniz Kaya')
+
+    // Release User A's delayed /auth/v1/token HTTP 200 response
+    const staleReauthResp = run3.page.waitForResponse(
+      (res) =>
+        res.url().includes('/auth/v1/token') &&
+        res.request().postDataJSON()?.email === 'a02-cross-late@example.test',
+    )
+    releaseReauth.resolve()
+    await staleReauthResp
+
+    // User B MUST remain authenticated and able to execute a live authenticated write!
+    await expect(run3.page.locator('header')).toContainText('Deniz Kaya')
+    await expect(run3.page.locator('header')).not.toContainText('A02 CrossUser Late')
+    await expect(run3.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+    await expect(run3.page.getByText(/Access denied/)).toHaveCount(0)
+    const acctSelect = field(run3.page, 'Account')
+    await expect(acctSelect).toBeVisible()
+    await button(run3.page, 'Add term').click()
+    const termDlg = modal(run3.page)
+    await termDlg.getByLabel(/^Source ·/).fill(`A02Intact_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
+    await termDlg.getByLabel(/^Target ·/).fill('Deniz oturumu sağlam')
+    await termDlg.getByLabel('Part of Speech').selectOption('noun')
+    await button(termDlg, 'Add term').click()
+    await expect(termDlg).toHaveCount(0)
+    await expect(run3.page.locator('header')).toContainText('Deniz Kaya')
+    expect(run3.pageErrors).toEqual([])
+  } finally {
+    await run3.context.close()
+  }
+
+  // Case 4 (Ordering B): User A signs out during re-auth -> User B starts login -> User A's delayed re-auth resolves BEFORE User B's login completes
+  const tempPw4 = await createTempUser('A02 CrossUser Race', 'a02-cross-race@example.test')
+  const run4 = await openIsolatedPage(browser)
+  try {
+    const userAReauthHeld = deferred()
+    const releaseUserAReauth = deferred()
+    const userBLoginHeld = deferred()
+    const releaseUserBLogin = deferred()
+    let seenComplete = false
+    let heldA = false
+    let heldB = false
+
+    await run4.page.route('**/functions/v1/admin-users', async (route) => {
+      if (route.request().postDataJSON()?.action === 'complete_password_change') seenComplete = true
+      await route.fallback()
+    })
+    await run4.page.route('**/auth/v1/token**', async (route) => {
+      const body = route.request().postDataJSON()
+      if (seenComplete && !heldA && body?.email === 'a02-cross-race@example.test') {
+        heldA = true
+        userAReauthHeld.resolve()
+        await releaseUserAReauth.promise
+      } else if (heldA && !heldB && body?.email === 'deniz@example.test') {
+        heldB = true
+        userBLoginHeld.resolve()
+        await releaseUserBLogin.promise
+      }
+      await route.fallback()
+    })
+
+    await run4.page.goto('/')
+    await field(run4.page, 'Email').fill('a02-cross-race@example.test')
+    await field(run4.page, 'Password').fill(tempPw4)
+    await button(run4.page, 'Sign in').click()
+    await expect(run4.page.getByRole('heading', { name: 'Change your password' })).toBeVisible()
+
+    await field(run4.page, 'New password').fill('NewPass2026d')
+    await field(run4.page, 'Confirm new password').fill('NewPass2026d')
+    await button(run4.page, 'Set new password').click()
+    await userAReauthHeld.promise
+
+    await run4.page.getByRole('button', { name: 'Sign out', exact: true }).first().click()
+    await expect(run4.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+
+    await field(run4.page, 'Email').fill('deniz@example.test')
+    await field(run4.page, 'Password').fill('synthetic-only')
+    await button(run4.page, 'Sign in').click()
+    await userBLoginHeld.promise
+
+    // Release User A's stale re-auth FIRST while User B's manual login is still pending
+    const userAResp = run4.page.waitForResponse(
+      (res) =>
+        res.url().includes('/auth/v1/token') &&
+        res.request().postDataJSON()?.email === 'a02-cross-race@example.test',
+    )
+    releaseUserAReauth.resolve()
+    await userAResp
+    // Must STILL be on Sign in waiting for User B, never logged into User A
+    await expect(run4.page.locator('header')).toHaveCount(0)
+
+    // Release User B's login SECOND -> User B signs in cleanly
+    releaseUserBLogin.resolve()
+    await expect(run4.page.locator('header')).toContainText('Deniz Kaya')
+    await expect(run4.page.locator('header')).not.toContainText('A02 CrossUser Race')
+    expect(run4.pageErrors).toEqual([])
+  } finally {
+    await run4.context.close()
+  }
+
+  // Case 5: Same-user re-login while old re-auth is still in flight
+  const tempPw5 = await createTempUser('A02 SameUser Relogin', 'a02-sameuser@example.test')
+  const run5 = await openIsolatedPage(browser)
+  try {
+    const oldReauthHeld = deferred()
+    const releaseOldReauth = deferred()
+    let seenComplete = false
+    let heldFirst = false
+
+    await run5.page.route('**/functions/v1/admin-users', async (route) => {
+      if (route.request().postDataJSON()?.action === 'complete_password_change') seenComplete = true
+      await route.fallback()
+    })
+    await run5.page.route('**/auth/v1/token**', async (route) => {
+      const body = route.request().postDataJSON()
+      if (seenComplete && !heldFirst && body?.email === 'a02-sameuser@example.test') {
+        heldFirst = true
+        oldReauthHeld.resolve()
+        await releaseOldReauth.promise
+      }
+      await route.fallback()
+    })
+
+    await run5.page.goto('/')
+    await field(run5.page, 'Email').fill('a02-sameuser@example.test')
+    await field(run5.page, 'Password').fill(tempPw5)
+    await button(run5.page, 'Sign in').click()
+    await expect(run5.page.getByRole('heading', { name: 'Change your password' })).toBeVisible()
+
+    await field(run5.page, 'New password').fill('NewPass2026e')
+    await field(run5.page, 'Confirm new password').fill('NewPass2026e')
+    await button(run5.page, 'Set new password').click()
+    await oldReauthHeld.promise
+
+    await run5.page.getByRole('button', { name: 'Sign out', exact: true }).first().click()
+    await expect(run5.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+
+    // Same user manually signs in with the new password before old re-auth completes
+    await field(run5.page, 'Email').fill('a02-sameuser@example.test')
+    await field(run5.page, 'Password').fill('NewPass2026e')
+    await button(run5.page, 'Sign in').click()
+    await expect(run5.page.locator('header')).toContainText('A02 SameUser Relogin')
+
+    // Now old re-auth resolves late -> new manual session MUST stay intact and working!
+    const oldResp = run5.page.waitForResponse((res) => res.url().includes('/auth/v1/token'))
+    releaseOldReauth.resolve()
+    await oldResp
+
+    await expect(run5.page.locator('header')).toContainText('A02 SameUser Relogin')
+    await expect(run5.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+    await run5.page.getByRole('button', { name: 'Refresh glossary', exact: true }).click()
+    await expect(run5.page.locator('header')).toContainText('A02 SameUser Relogin')
+    expect(run5.pageErrors).toEqual([])
+  } finally {
+    await run5.context.close()
+  }
 })
 
 test('A03: stale glossary_me responses and late errors never cross session boundaries', async ({
@@ -398,6 +763,171 @@ test('A03: stale glossary_me responses and late errors never cross session bound
   }
 })
 
+test('A03 (workspace & admin RPCs): stale 401/403 from obsolete sessions never sign out a newer user, while current-session denials still sign out', async ({
+  browser,
+}) => {
+  test.setTimeout(90000)
+  const run = await openIsolatedPage(browser)
+  try {
+    // 1. Delayed workspace glossary_snapshot_v2 401 from Alex arriving AFTER Elena signs in
+    const snapHeld = deferred()
+    const releaseSnap = deferred()
+    let heldSnap = false
+    await run.page.route('**/rest/v1/rpc/glossary_snapshot_v2', async (route) => {
+      if (!heldSnap) {
+        heldSnap = true
+        snapHeld.resolve()
+        await releaseSnap.promise
+        await route.fulfill({
+          status: 401,
+          json: { code: 'PGRST301', message: 'JWT required' },
+        })
+        return
+      }
+      await route.fallback()
+    })
+
+    await run.page.goto('/')
+    await field(run.page, 'Email').fill('alex@example.test')
+    await field(run.page, 'Password').fill('synthetic-only')
+    await button(run.page, 'Sign in').click()
+    await snapHeld.promise
+
+    await run.page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+
+    await field(run.page, 'Email').fill('elena@example.test')
+    await field(run.page, 'Password').fill('synthetic-only')
+    await button(run.page, 'Sign in').click()
+    await expect(run.page.locator('header')).toContainText('Elena Papadopoulou')
+
+    const snap401Done = run.page.waitForResponse(
+      (res) => res.url().includes('/rest/v1/rpc/glossary_snapshot_v2') && res.status() === 401,
+    )
+    releaseSnap.resolve()
+    await snap401Done
+
+    await expect(run.page.locator('header')).toContainText('Elena Papadopoulou')
+    await expect(run.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+    await expect(run.page.getByText(/Access denied/)).toHaveCount(0)
+
+    // 2. Delayed workspace glossary_revision 403 (Membership required) from Elena arriving AFTER Deniz signs in
+    const revHeld = deferred()
+    const releaseRev = deferred()
+    let heldRev = false
+    await run.page.route('**/rest/v1/rpc/glossary_revision', async (route) => {
+      if (!heldRev) {
+        heldRev = true
+        revHeld.resolve()
+        await releaseRev.promise
+        await route.fulfill({
+          status: 403,
+          json: { code: '42501', message: 'Membership required' },
+        })
+        return
+      }
+      await route.fallback()
+    })
+
+    // Trigger Elena's heartbeat via focus event
+    await run.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await revHeld.promise
+
+    await run.page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+
+    await field(run.page, 'Email').fill('deniz@example.test')
+    await field(run.page, 'Password').fill('synthetic-only')
+    await button(run.page, 'Sign in').click()
+    await expect(run.page.locator('header')).toContainText('Deniz Kaya')
+
+    const rev403Done = run.page.waitForResponse(
+      (res) => res.url().includes('/rest/v1/rpc/glossary_revision') && res.status() === 403,
+    )
+    releaseRev.resolve()
+    await rev403Done
+
+    await expect(run.page.locator('header')).toContainText('Deniz Kaya')
+    await expect(run.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+    await expect(run.page.getByText(/Access denied/)).toHaveCount(0)
+
+    // 3. Delayed admin-users 401 from Alex arriving AFTER Elena signs in
+    await run.page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+
+    const adminHeld = deferred()
+    const releaseAdmin = deferred()
+    let heldAdmin = false
+    await run.page.route('**/functions/v1/admin-users', async (route) => {
+      if (!heldAdmin && route.request().postDataJSON()?.action === 'list_users') {
+        heldAdmin = true
+        adminHeld.resolve()
+        await releaseAdmin.promise
+        await route.fulfill({ status: 401, json: { error: 'Session expired.' } })
+        return
+      }
+      await route.fallback()
+    })
+
+    await field(run.page, 'Email').fill('alex@example.test')
+    await field(run.page, 'Password').fill('synthetic-only')
+    await button(run.page, 'Sign in').click()
+    await run.page
+      .getByRole('navigation', { name: 'Primary navigation' })
+      .getByRole('link', { name: 'Users', exact: true })
+      .click()
+    await adminHeld.promise
+
+    await run.page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+
+    await field(run.page, 'Email').fill('elena@example.test')
+    await field(run.page, 'Password').fill('synthetic-only')
+    await button(run.page, 'Sign in').click()
+    await expect(run.page.locator('header')).toContainText('Elena Papadopoulou')
+
+    const admin401Done = run.page.waitForResponse(
+      (res) => res.url().includes('/functions/v1/admin-users') && res.status() === 401,
+    )
+    releaseAdmin.resolve()
+    await admin401Done
+
+    await expect(run.page.locator('header')).toContainText('Elena Papadopoulou')
+    await expect(run.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+    await expect(run.page.getByText(/Ask your administrator to check membership/)).toHaveCount(0)
+
+    // 4. Genuine CURRENT-session 403 (Membership required) on workspace refresh MUST STILL sign out!
+    await run.page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+    await run.page.goto('/')
+    await field(run.page, 'Email').fill('deniz@example.test')
+    await field(run.page, 'Password').fill('synthetic-only')
+    await button(run.page, 'Sign in').click()
+    await expect(run.page.locator('header')).toContainText('Deniz Kaya')
+    const refreshBtn = run.page.getByRole('button', { name: 'Refresh glossary', exact: true })
+    await expect(refreshBtn).toBeVisible()
+
+    let denyCurrent = true
+    await run.page.route('**/rest/v1/rpc/glossary_snapshot_v2', async (route) => {
+      if (denyCurrent) {
+        denyCurrent = false
+        await route.fulfill({
+          status: 403,
+          json: { code: '42501', message: 'Membership required' },
+        })
+        return
+      }
+      await route.fallback()
+    })
+    await refreshBtn.click()
+    await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+    await expect(run.page.getByRole('alert')).toContainText(/Access denied/)
+    expect(run.pageErrors).toEqual([])
+  } finally {
+    await run.context.close()
+  }
+})
+
 test('A04: parent Workspace re-renders during active multi-batch import do not cancel remaining batches', async ({
   page,
 }) => {
@@ -475,5 +1005,92 @@ test('A04: parent Workspace re-renders during active multi-batch import do not c
   ).rows[0].n
   expect(savedCount).toBe(750)
   await expect(page.locator('.totals')).toContainText('100 of 750 terms')
+  expect(pageErrors).toEqual([])
+})
+
+test('A04 (251 rows, history, intentional Stop and Resume): commits 250 rows on Stop then completes all 251 distinct rows and history on Resume', async ({
+  page,
+}) => {
+  test.setTimeout(90000)
+  const pageErrors = []
+  page.on('pageerror', (e) => pageErrors.push(e.message))
+
+  const c = await db.connect(colleague)
+  const accountId = (
+    await c.query("select glossary_write_v2('account','create',$1) id", [
+      { name: 'A04 StopResume 251 Co', notes: '' },
+    ])
+  ).rows[0].id
+
+  await login(page, colleague)
+  await field(page, 'Account').selectOption(accountId)
+
+  const lines = []
+  for (let i = 1; i <= 251; i++) {
+    lines.push(`StopResumeTerm_${i}\tDurdurDevam_${i}\tRow ${i}`)
+  }
+
+  await button(page, 'Import').click()
+  const dlg = modal(page)
+  await dlg.locator('input[type=file]').setInputFiles({
+    name: 'a04_251_rows.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('\uFEFF' + lines.join('\r\n'), 'utf8'),
+  })
+  await expect(dlg).toContainText('Preview · 251 rows · 0 errors')
+  await expect(dlg).toContainText('2 bounded batches')
+
+  const batch1Reached = deferred()
+  const releaseBatch1 = deferred()
+  let batchCalls = 0
+  await page.route('**/rest/v1/rpc/glossary_batch_v2', async (route) => {
+    batchCalls += 1
+    if (batchCalls === 1) {
+      batch1Reached.resolve()
+      await releaseBatch1.promise
+    }
+    await route.fallback()
+  })
+
+  await button(dlg, 'Confirm import (251)').click()
+  await batch1Reached.promise
+  await expect(dlg).toContainText('Importing batch 1 of 2')
+
+  // Intentionally request Stop after current batch
+  await button(dlg, 'Stop after current batch').click()
+  await expect(dlg).toContainText(/Stopping safely after the current batch finishes/i)
+  releaseBatch1.resolve()
+
+  await expect(dlg).toContainText('Import stopped')
+  await expect(dlg).toContainText('Saved: 250 of 251')
+  await expect(dlg).toContainText('Remaining: 1')
+  expect(batchCalls).toBe(1)
+
+  const midStats = (
+    await db.admin.query(
+      `select
+         (select count(distinct source)::int from public.glossary_entries where account_id = $1 and archived_at is null) entries,
+         (select count(*)::int from public.entry_history h join public.glossary_entries e on e.id = h.entry_id where e.account_id = $1) history`,
+      [accountId],
+    )
+  ).rows[0]
+  expect(midStats).toEqual({ entries: 250, history: 250 })
+
+  // Resume remaining 1 row -> commits exact 251st row without duplicating the first 250
+  await button(dlg, 'Resume remaining (1)').click()
+  await expect(dlg).toHaveCount(0, { timeout: 30000 })
+  expect(batchCalls).toBe(2)
+
+  const finalStats = (
+    await db.admin.query(
+      `select
+         (select count(*)::int from public.glossary_entries where account_id = $1 and archived_at is null) total_entries,
+         (select count(distinct source)::int from public.glossary_entries where account_id = $1 and archived_at is null) distinct_entries,
+         (select count(*)::int from public.entry_history h join public.glossary_entries e on e.id = h.entry_id where e.account_id = $1) history`,
+      [accountId],
+    )
+  ).rows[0]
+  expect(finalStats).toEqual({ total_entries: 251, distinct_entries: 251, history: 251 })
+  await expect(page.locator('.totals')).toContainText('100 of 251 terms')
   expect(pageErrors).toEqual([])
 })
