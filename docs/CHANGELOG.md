@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The accordion test now verifies keyboard focus and tooltip state before checking that one Escape collapses Deploy and returns focus to its button.
 - Release tests now time archive checks separately, identify the archived-account warning precisely and finish revision requests before closing old service worker clients.
 - In Add term, Escape dismisses a tooltip and preserves the draft. A second Escape closes the dialog even when the two presses arrive in quick succession.
 
