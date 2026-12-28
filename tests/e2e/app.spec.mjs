@@ -850,7 +850,11 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   const gammaRev = (await c.query('select revision from public.accounts where id=$1', [gammaId])).rows[0].revision
   await c.query("select glossary_write_v2('account','archive',$1)", [{ id: gammaId, revision: gammaRev }])
   await accountSelect.selectOption(gammaId)
-  await expect(dlg.getByRole('alert')).toContainText('no longer available')
+  // The revision heartbeat may also report that the glossary changed.
+  const accountAlert = dlg.getByRole('alert').filter({ hasText: /^This account / })
+  await expect(accountAlert).toHaveText(
+    'This account is no longer available. Close and refresh before trying again.',
+  )
   await expect(productSelect).toBeDisabled()
   await expect(button(dlg, 'Add term')).toBeDisabled()
   await button(dlg, 'Cancel').click()

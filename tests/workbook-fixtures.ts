@@ -1,3 +1,4 @@
+import { crc32, deflateRawSync } from 'node:zlib'
 import { strToU8, unzipSync, zipSync } from 'fflate'
 
 export function unsafeWorkbooks(original: Uint8Array) {
@@ -31,19 +32,31 @@ export function unsafeWorkbooks(original: Uint8Array) {
   return cases
 }
 
-// Equivalent synthetic fixture to the independent forged-size case. Both
-// headers understate the same 20 MiB member. Never inflate this in the test.
-export function forged(original: Uint8Array) {
-  const name = 'xl/pad.txt'
-  const bytes = zipSync(
-    { ...unzipSync(original), [name]: new Uint8Array(20 * 1024 * 1024).fill(65) },
-    { level: 9 },
-  )
-  const data = Buffer.from(bytes)
-  const local = data.indexOf(name),
-    central = data.lastIndexOf(name)
-  if (local < 30 || central <= local) throw new Error('Fixture error')
-  data.writeUInt32LE(16, local - 30 + 22)
-  data.writeUInt32LE(16, central - 46 + 24)
+// Use native DEFLATE and CRC for the large members. Store the compressed
+// bytes verbatim so fflate handles the ZIP layout without compressing twice.
+// Only the method, CRC and expanded size need updating in the two headers.
+function paddedWorkbook(original: Uint8Array, name: string, pad: Uint8Array, declared = pad.length) {
+  const compressed = deflateRawSync(pad, { level: 9 })
+  const data = Buffer.from(zipSync({ ...unzipSync(original), [name]: [compressed, { level: 0 }] }))
+  const central = data.lastIndexOf(name) - 46
+  if (central < 0 || data.readUInt32LE(central) !== 0x02014b50) throw new Error('Missing ZIP entry')
+  const local = data.readUInt32LE(central + 42)
+  if (data.readUInt32LE(local) !== 0x04034b50) throw new Error('Invalid local ZIP header')
+  const checksum = crc32(pad)
+  for (const method of [local + 8, central + 10]) {
+    data.writeUInt16LE(8, method) // DEFLATE
+    data.writeUInt32LE(checksum, method + 6)
+    data.writeUInt32LE(declared, method + 14)
+  }
   return data
+}
+
+// Both headers understate the same 20 MiB member. Never inflate this in the test.
+export function forged(original: Uint8Array) {
+  return paddedWorkbook(original, 'xl/pad.txt', new Uint8Array(20 * 1024 * 1024).fill(65), 16)
+}
+
+export function oversizedWorkbook(original: Uint8Array) {
+  // The pad alone fits the budget. The real workbook parts put the total over it.
+  return paddedWorkbook(original, 'xl/pad.xml', new Uint8Array(48 * 1024 * 1024))
 }
