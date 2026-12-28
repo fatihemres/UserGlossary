@@ -163,3 +163,11 @@ Local verification on Node 24.24.0 used a clean offline install, embedded Postgr
 - Six independent `vitest run tests/unit/rev2.test.ts --retry=0` runs passed all 66 cases. The two large-member tests took 40–47 ms and 74–82 ms respectively. A separate ZIP reader verified CRCs and the real 48 MiB member size.
 - A separate copy on an alternate loopback port passed `npm run test:smoke` (2/2) and `playwright test --workers=1 --retries=0 --repeat-each=5 -g 'M3C-01|waiting update keeps'` (20/20 across Chromium and WebKit).
 - `npm run test:e2e` passed 96/96 (48 per engine) with no retries or skips. `git diff --check` and the changed roadmap links passed. The workflow and application are unchanged. Hosted qualification, including native Intel and CodeQL for this revision, remains pending.
+
+## V2.2.0 accordion keyboard test
+
+[Ubuntu WebKit](https://github.com/fatihemres/UserGlossary/actions/runs/52244438488/job/161561134272) on `de8156a` could not find “Expand details for Deploy” after Escape. The screenshot showed Deploy still expanded and its details focused. The toggle therefore still had the “Collapse” name. The artifact does not show the pre-key state.
+
+Three ordinary local WebKit runs passed. In a controlled reproduction, hovering Copy target before focusing the details left its tooltip active across the focus scroll. The tooltip consumed Escape as designed. The original assertion failed with the same focus and expansion state. With the pointer moved clear, both Chromium and WebKit collapsed Deploy and restored focus from the same initial hover state. The test now verifies focus, absence of visible tooltips and expanded state before one real Escape. It also checks removal of the Deploy details and the two remaining expanded rows. All original assertions remain.
+
+Local macOS ARM64 validation used synthetic data. A clean offline install, lint, typecheck, build, 7 glossary tests, 93 unit tests, 34 database tests, backup/restore and both smoke tests passed. Five independent runs per engine passed (10/10) with retries disabled. The full `npm run test:e2e` suite passed 96/96 (48 Chromium and 48 WebKit). Desktop light and dark, tablet and narrow screenshots showed intact layouts and multilingual examples. No application, timeout or workflow changes were made.

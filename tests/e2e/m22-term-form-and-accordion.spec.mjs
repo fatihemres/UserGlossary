@@ -341,15 +341,23 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   await snap(page, browserName, '07-table-expanded-narrow-390')
   await page.setViewportSize({ width: 1280, height: 900 })
 
-  // Collapse via Escape inside accordion details returns focus to chevron
-  await page
+  // After reflow the pointer can hover an icon. A visible tooltip owns Escape,
+  // so start the keyboard-only collapse with the pointer clear of the table.
+  await page.mouse.move(0, 0)
+  const deployDetails = page
     .locator('tbody tr.details-row')
     .filter({ hasText: 'Üretim ortamına dağıtım' })
-    .evaluate((el) => {
-      el.setAttribute('tabindex', '-1')
-      el.focus()
-    })
+  await deployDetails.evaluate((el) => {
+    el.setAttribute('tabindex', '-1')
+    el.focus()
+  })
+  await expect(deployDetails).toBeFocused()
+  await expect(page.getByRole('tooltip')).toHaveCount(0)
+  const collapseDeploy = deployRow.getByRole('button', { name: 'Collapse details for Deploy' })
+  await expect(collapseDeploy).toHaveAttribute('aria-expanded', 'true')
   await page.keyboard.press('Escape')
+  await expect(deployDetails).toHaveCount(0)
+  await expect(page.locator('tbody tr.details-row')).toHaveCount(2)
   await expect(deployChevron).toBeFocused()
   await expect(deployChevron).toHaveAttribute('aria-expanded', 'false')
 
