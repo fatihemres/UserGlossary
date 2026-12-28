@@ -6,7 +6,7 @@ import { xml } from '../../src/formats/xml'
 import { validField, assess } from '../../src/domain/glossary'
 import { FIELD_INDEX, mapping, preview, review } from '../../src/domain/preview'
 import { DEFAULT_CATEGORY_ID } from '../../src/domain/model'
-import { forged, unsafeWorkbooks } from '../workbook-fixtures'
+import { forged, oversizedWorkbook, unsafeWorkbooks } from '../workbook-fixtures'
 
 const scope = { accountId: 'a', productId: null, sourceLocale: 'en-US', targetLocale: 'tr-TR' }
 const base = { ...scope, id: 'base', revision: 1, source: 'Call', target: 'Arama', notes: '' }
@@ -37,16 +37,28 @@ test('real formula, escaped UTF-16 relationship, macro type, DTD and object stru
   for (const [kind, file] of Object.entries(unsafeWorkbooks(bytes)))
     expect(() => parseWorkbook(file, false), kind).toThrow(/formulas|active|unsafe/)
 })
-test('actual expansion, declared expansion, archive structure, CRC, duplicates and paths are bounded', () => {
-  expect(() => parseWorkbook(forged(bytes), false)).toThrow(/exceeds declared/)
-  const files = unzipSync(bytes)
-  const extra = (name: string) => zipSync({ ...files, [name]: strToU8('x') })
-  const huge = zipSync({ ...files, 'xl/pad.xml': new Uint8Array(48 * 1024 * 1024) })
+
+test('actual workbook expansion cannot exceed the declared member size', () => {
+  const understated = forged(bytes)
+  expect(() => parseWorkbook(understated, false)).toThrow(/exceeds declared/)
+})
+
+test('declared workbook expansion is bounded across members at 48 MiB', () => {
+  const huge = oversizedWorkbook(bytes)
+  expect(() => parseWorkbook(huge, false)).toThrow(/48 MiB/)
+})
+
+test('workbook archives reject more than 200 members', () => {
   const many = zipSync({
-    ...files,
+    ...unzipSync(bytes),
     ...Object.fromEntries(Array.from({ length: 201 }, (_, i) => [i + '.xml', strToU8('<x/>')])),
   })
-  for (const file of [huge, many]) expect(() => parseWorkbook(file, false)).toThrow(/48 MiB/)
+  expect(() => parseWorkbook(many, false)).toThrow(/48 MiB expanded or 200 archive members/)
+})
+
+test('workbook archives reject truncation, duplicate names and unsafe paths', () => {
+  const files = unzipSync(bytes)
+  const extra = (name: string) => zipSync({ ...files, [name]: strToU8('x') })
   for (const file of [
     bytes.slice(0, -2),
     extra('../bad.xml'),
@@ -55,6 +67,9 @@ test('actual expansion, declared expansion, archive structure, CRC, duplicates a
     extra('xl\\bad.xml'),
   ])
     expect(() => parseWorkbook(file, false)).toThrow()
+})
+
+test('workbook archives reject CRC mismatches and unsupported compression methods', () => {
   const changed = Buffer.from(bytes)
   const central = changed.readUInt32LE(changed.length - 6)
   changed[14] ^= 1

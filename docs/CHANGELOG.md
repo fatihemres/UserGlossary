@@ -9,6 +9,7 @@ Branched from released V2.1.0 (`91f1b8602f517e560462cd818d2edbc1474ced0e`) witho
 - **A03 (Cross-session profile isolation):** Guarded `glossary_me` profile loads in `src/main.tsx` by session epoch, request sequence, and user ID, and checked the active bearer token in `src/api.ts` before emitting `access-denied`, preventing stale responses or late 401/403 errors from overwriting or signing out a subsequent user.
 - **A04 (Active multi-batch import stability):** Memoized `handleImportActive` in `src/Workspace.tsx` and stabilized `Management`'s unmount cancellation effect via `setImportActiveRef` so parent `Workspace` re-renders no longer cancel active multi-batch imports.
 - Added deterministic unit and Playwright Chromium/WebKit regression tests in `tests/unit/m23-merge-and-hierarchy.test.ts` and `tests/e2e/v211-p1-hotfix.spec.mjs`.
+- Backported approved stability corrections from PRs #19, #20, and #21 without V2.2 changes: scoped tooltip Escape dialog-cancel suppression to the current keypress (`src/Tooltip.tsx`, `tests/e2e/v21-review-remediation.spec.mjs`), sped up archive security fixtures with native zlib DEFLATE/CRC (`tests/workbook-fixtures.ts`, `tests/unit/rev2.test.ts`), scoped the archived-account alert assertion (`tests/e2e/app.spec.mjs`), synchronized WebKit service-worker teardown heartbeats (`tests/e2e/shell.spec.mjs`), and isolated accordion Escape collapse from hover tooltips after viewport changes (`tests/e2e/m22-term-form-and-accordion.spec.mjs`).
 
 ## [V2.0.1](RELEASE.md#v201-production-release) — 2026-12-25
 
