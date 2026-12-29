@@ -375,9 +375,14 @@ function App() {
       setError('Access denied. Ask your administrator to check membership, then sign in again.')
       void logout()
     }
+    const refreshOnRoleChange = () => {
+      if (!activeUserIdRef.current || signingOut.current || rotatingSession.current) return
+      void loadProfile(true)
+    }
     window.addEventListener('online', connection)
     window.addEventListener('offline', connection)
     window.addEventListener('access-denied', denied)
+    window.addEventListener('profile-refresh', refreshOnRoleChange)
     const listener = client?.auth.onAuthStateChange((_, session) => {
       if (!signingOut.current && !rotatingSession.current) {
         if (session?.access_token && abortedReauthTokensRef.current.has(session.access_token)) {
@@ -423,9 +428,10 @@ function App() {
       window.removeEventListener('online', connection)
       window.removeEventListener('offline', connection)
       window.removeEventListener('access-denied', denied)
+      window.removeEventListener('profile-refresh', refreshOnRoleChange)
       listener?.data.subscription.unsubscribe()
     }
-  }, [logout])
+  }, [logout, loadProfile])
 
   useEffect(() => {
     if (!user) return

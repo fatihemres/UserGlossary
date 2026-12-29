@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { test, expect } from '@playwright/test'
 import { colleague, member } from '../postgres.mjs'
 import {
+  authStore,
   button,
   db,
   field,
@@ -2531,5 +2533,634 @@ test('R4 (create & merge partial imports): transient refresh outage after 250 co
     } finally {
       await run.context.close()
     }
+  }
+})
+
+test('R5 (admin membership withdrawal & recovery): PostgreSQL inactive membership immediately clears Users directory/forms on ordinary and post-outage saves, blocks obsolete repopulation, and preserves R4 admin recovery', async ({
+  browser,
+}) => {
+  test.setTimeout(150000)
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  const settle = (p) =>
+    p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+
+  // Seed dedicated per-run synthetic admin and target user so this test is 100% self-contained
+  // and preserves the last-active-admin invariant alongside the seeded admin member.
+  const adminId = randomUUID()
+  const adminEmail = `r5-admin-${runTag}@example.test`
+  const adminName = `R5 Admin ${runTag}`
+  const targetId = randomUUID()
+  const targetEmail = `r5-target-${runTag}@example.test`
+  const targetName = `R5 Target ${runTag}`
+  await db.admin.query('insert into auth.users(id) values($1),($2)', [adminId, targetId])
+  await db.admin.query(
+    `insert into public.provisioned_members(user_id, active, role, display_name, must_change_password)
+     values ($1, true, 'admin', $2, false), ($3, true, 'translator', $4, false)`,
+    [adminId, adminName, targetId, targetName],
+  )
+  authStore.set(adminId, {
+    id: adminId,
+    email: adminEmail,
+    password: 'synthetic-only',
+    displayName: adminName,
+    lastSignInAt: null,
+  })
+  authStore.set(targetId, {
+    id: targetId,
+    email: targetEmail,
+    password: 'synthetic-only',
+    displayName: targetName,
+    lastSignInAt: null,
+  })
+
+  const cAdmin = await db.connect(member)
+  await cAdmin.query("select glossary_write_v2('account','create',$1)", [
+    { name: `R5 Co ${runTag}`, notes: '' },
+  ])
+
+  const auditStats = async () =>
+    (
+      await db.admin.query(
+        `select count(*)::int n,
+                count(*) filter (where actor_id = $1)::int by_admin
+         from public.admin_audit_log
+         where target_user_id = $2 and action = 'update_user'`,
+        [adminId, targetId],
+      )
+    ).rows[0]
+
+  async function openR5ClockedRun() {
+    const run = await openIsolatedPage(browser)
+    const t0 = Date.now()
+    await run.page.clock.install({ time: t0 })
+    await run.page.addInitScript(() => {
+      window.__r5Denials = 0
+      window.addEventListener('access-denied', () => {
+        window.__r5Denials += 1
+      })
+    })
+    return { ...run, t0 }
+  }
+
+  try {
+    // Case 1: Ordinary save after genuine PostgreSQL membership withdrawal clears Users directory & edit dialog immediately,
+    // and a delayed 200 OK directory response from the revoked session cannot repopulate cleared state.
+    {
+      const run = await openR5ClockedRun()
+      try {
+        let updateCalls = 0
+        run.page.on('request', (req) => {
+          if (
+            req.url().includes('/functions/v1/admin-users') &&
+            req.postDataJSON()?.action === 'update_user'
+          ) {
+            updateCalls += 1
+          }
+        })
+
+        await run.page.goto('/')
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await expect(run.page.locator('header')).toContainText(adminName)
+
+        await run.page.getByRole('link', { name: 'Users', exact: true }).click()
+        const editBtn = button(run.page, `Edit user ${targetName}`)
+        await expect(editBtn).toBeVisible()
+
+        await editBtn.click()
+        const dlg = modal(run.page)
+        await field(dlg, 'Full name').fill('Unauthorized Ordinary Edit')
+
+        // Hold outgoing update_user at the server boundary, withdraw membership in PostgreSQL, then release
+        // so background catalog preloads can never race the button click and update_user receives the genuine 403.
+        const saveAtServer = deferred()
+        const releaseSave = deferred()
+        let heldSave = false
+        await run.page.route('**/functions/v1/admin-users', async (route) => {
+          if (!heldSave && route.request().postDataJSON()?.action === 'update_user') {
+            heldSave = true
+            saveAtServer.resolve()
+            await releaseSave.promise
+          }
+          await route.fallback()
+        })
+        const ordinaryDenied = run.page.waitForResponse(
+          (res) => res.url().includes('/functions/v1/admin-users') && res.status() === 403,
+        )
+        await button(dlg, 'Save user').click()
+        await saveAtServer.promise
+        await db.admin.query('update public.provisioned_members set active = false where user_id = $1', [
+          adminId,
+        ])
+        releaseSave.resolve()
+        expect(await (await ordinaryDenied).json()).toEqual({
+          error: 'Access denied. Membership is inactive.',
+        })
+
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+        await expect(field(run.page, 'Email')).toBeEnabled()
+        await expect(field(run.page, 'Password')).toBeEnabled()
+        await expect(run.page.getByRole('alert')).toContainText(/Access denied/)
+        await expect(dlg).toHaveCount(0)
+        await expect(editBtn).toHaveCount(0)
+        await expect(run.page.getByRole('navigation', { name: 'Primary navigation' })).toHaveCount(0)
+        expect(updateCalls).toBe(1)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(1)
+        expect(await auditStats()).toEqual({ n: 0, by_admin: 0 })
+
+        // Advancing clock + focus MUST NOT resurrect the cleared directory or dialog
+        await run.page.clock.fastForward(65_000)
+        await run.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+        await settle(run.page)
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+        await expect(editBtn).toHaveCount(0)
+        await expect(dlg).toHaveCount(0)
+
+        // Sub-check: delayed 200 OK list_users response from a revoked session cannot repopulate cleared state
+        await db.admin.query('update public.provisioned_members set active = true where user_id = $1', [
+          adminId,
+        ])
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await expect(run.page.locator('header')).toContainText(adminName)
+        await run.page.getByRole('link', { name: 'Users', exact: true }).click()
+        await expect(editBtn).toBeVisible()
+
+        const listHeld = deferred()
+        const releaseList = deferred()
+        const snapHeld = deferred()
+        const releaseSnap = deferred()
+        let heldOnce = false
+        let heldSnap = false
+        await run.page.route('**/functions/v1/admin-users', async (route) => {
+          if (!heldOnce && route.request().postDataJSON()?.action === 'list_users') {
+            heldOnce = true
+            listHeld.resolve()
+            await releaseList.promise
+            return route.fulfill({
+              status: 200,
+              json: {
+                users: [
+                  {
+                    userId: targetId,
+                    email: targetEmail,
+                    displayName: targetName,
+                    role: 'translator',
+                    active: true,
+                    mustChangePassword: false,
+                    suspendedAt: null,
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                    lastSignInAt: null,
+                    permissionOverrides: {},
+                    grants: [],
+                  },
+                ],
+                auditLog: [],
+              },
+            })
+          }
+          return route.fallback()
+        })
+        await run.page.route('**/rest/v1/rpc/glossary_snapshot_v2', async (route) => {
+          if (!heldSnap && route.request().postDataJSON()?.p_account === null) {
+            heldSnap = true
+            snapHeld.resolve()
+            await releaseSnap.promise
+          }
+          await route.fallback()
+        })
+
+        // Click Refresh users while active, hold both parallel loadDirectory calls, then withdraw membership
+        // and release glossary_snapshot_v2 so it returns 403/42501 Membership required while list_users is still held.
+        await run.page.getByRole('button', { name: 'Refresh users', exact: true }).click()
+        await Promise.all([listHeld.promise, snapHeld.promise])
+        await db.admin.query('update public.provisioned_members set active = false where user_id = $1', [
+          adminId,
+        ])
+        releaseSnap.resolve()
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+
+        // Release the revoked session's late 200 list_users -> MUST NOT repopulate directory or displace Sign in
+        const lateListDone = run.page.waitForResponse(
+          (res) => res.url().includes('/functions/v1/admin-users') && res.status() === 200,
+        )
+        releaseList.resolve()
+        await (await lateListDone).finished()
+        await settle(run.page)
+
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+        await expect(editBtn).toHaveCount(0)
+        expect(run.pageErrors).toEqual([])
+      } finally {
+        await db.admin.query('update public.provisioned_members set active = true where user_id = $1', [
+          adminId,
+        ])
+        await run.context.close()
+      }
+    }
+
+    // Case 2: Recovered save after transient 503 refresh outage + genuine PostgreSQL membership withdrawal clears private state immediately
+    {
+      const run = await openR5ClockedRun()
+      try {
+        let updateCalls = 0
+        let refreshCalls = 0
+        run.page.on('request', (req) => {
+          if (
+            req.url().includes('/functions/v1/admin-users') &&
+            req.postDataJSON()?.action === 'update_user'
+          ) {
+            updateCalls += 1
+          }
+        })
+        await run.page.route('**/auth/v1/token**', async (route) => {
+          if (!route.request().url().includes('grant_type=refresh_token')) return route.fallback()
+          refreshCalls += 1
+          if (refreshCalls === 1) {
+            await run.page.clock.setSystemTime(run.t0 + 3750_000)
+            return route.fulfill({ status: 503, json: { message: 'Synthetic outage during admin save' } })
+          }
+          return route.fallback()
+        })
+
+        await run.page.goto('/')
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await expect(run.page.locator('header')).toContainText(adminName)
+        await run.page.getByRole('link', { name: 'Users', exact: true }).click()
+
+        const editBtn = button(run.page, `Edit user ${targetName}`)
+        await expect(editBtn).toBeVisible()
+        await editBtn.click()
+        const dlg = modal(run.page)
+        const saveBtn = button(dlg, 'Save user')
+        await field(dlg, 'Full name').fill('Recovered Pending Edit')
+
+        // Transient 503 outage preserves draft, keeps Save/Cancel enabled, dispatches zero writes
+        await run.page.clock.setSystemTime(run.t0 + 3700_000)
+        await saveBtn.click()
+        await expect(dlg).toContainText('Authentication service temporarily unavailable')
+        await expect(saveBtn).toBeEnabled()
+        await expect(button(dlg, 'Cancel')).toBeEnabled()
+        await expect(field(dlg, 'Full name')).toHaveValue('Recovered Pending Edit')
+        // Retry inside SDK cooldown still dispatches zero writes and keeps controls enabled
+        await saveBtn.click()
+        await settle(run.page)
+        expect(refreshCalls).toBe(1)
+        expect(updateCalls).toBe(0)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+
+        // Advance past cooldown -> refresh succeeds -> hold outgoing update_user while withdrawing membership in PostgreSQL
+        await run.page.clock.setSystemTime(run.t0 + 3860_000)
+        const okRefresh = run.page.waitForResponse(
+          (res) => res.url().includes('grant_type=refresh_token') && res.status() === 200,
+        )
+        const atServer = deferred()
+        const releaseUpdate = deferred()
+        await run.page.route(
+          '**/functions/v1/admin-users',
+          async (route) => {
+            atServer.resolve()
+            await releaseUpdate.promise
+            await route.fallback()
+          },
+          { times: 1 },
+        )
+        await saveBtn.click()
+        await (await okRefresh).finished()
+        await atServer.promise
+        await db.admin.query('update public.provisioned_members set active = false where user_id = $1', [
+          adminId,
+        ])
+        releaseUpdate.resolve()
+
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+        await expect(run.page.getByRole('alert')).toContainText(/Access denied/)
+        await expect(dlg).toHaveCount(0)
+        await expect(editBtn).toHaveCount(0)
+        expect(updateCalls).toBe(1)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(1)
+        expect(await auditStats()).toEqual({ n: 0, by_admin: 0 })
+        expect(run.pageErrors).toEqual([])
+      } finally {
+        await db.admin.query('update public.provisioned_members set active = true where user_id = $1', [
+          adminId,
+        ])
+        await run.context.close()
+      }
+    }
+
+    // Case 3: Legitimate same-user token refresh recovery on Users admin save commits exact 1 audit record (R4 intact)
+    {
+      const run = await openR5ClockedRun()
+      try {
+        let refreshCalls = 0
+        await run.page.route('**/auth/v1/token**', async (route) => {
+          if (!route.request().url().includes('grant_type=refresh_token')) return route.fallback()
+          refreshCalls += 1
+          if (refreshCalls === 1) {
+            await run.page.clock.setSystemTime(run.t0 + 3750_000)
+            return route.fulfill({ status: 503, json: { message: 'Transient 503 before admin save' } })
+          }
+          return route.fallback()
+        })
+
+        await run.page.goto('/')
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await run.page.getByRole('link', { name: 'Users', exact: true }).click()
+        await expect(button(run.page, `Edit user ${targetName}`)).toBeVisible()
+
+        await button(run.page, `Edit user ${targetName}`).click()
+        const dlg = modal(run.page)
+        const updatedName = `R5 Recovered ${runTag}`
+        await field(dlg, 'Full name').fill(updatedName)
+
+        await run.page.clock.setSystemTime(run.t0 + 3700_000)
+        await button(dlg, 'Save user').click()
+        await expect(dlg).toContainText('Authentication service temporarily unavailable')
+        expect(await auditStats()).toEqual({ n: 0, by_admin: 0 })
+
+        await run.page.clock.setSystemTime(run.t0 + 3860_000)
+        await button(dlg, 'Save user').click()
+        await expect(dlg).toHaveCount(0)
+        await expect(button(run.page, `Edit user ${updatedName}`)).toBeVisible()
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+        expect(await auditStats()).toEqual({ n: 1, by_admin: 1 })
+        expect(run.pageErrors).toEqual([])
+      } finally {
+        await run.context.close()
+      }
+    }
+
+    // Case 4: Equivalent authenticated view (Terminology Log) clears private state on PostgreSQL membership withdrawal
+    {
+      const run = await openR5ClockedRun()
+      try {
+        await run.page.goto('/')
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await run.page.getByRole('link', { name: 'Terminology Log', exact: true }).click()
+        await expect(run.page.getByRole('heading', { name: 'Terminology Log' })).toBeVisible()
+        const refreshLogBtn = run.page.getByRole('button', {
+          name: 'Refresh terminology log',
+          exact: true,
+        })
+        await expect(refreshLogBtn).toBeEnabled()
+
+        // Hold outgoing glossary_admin_audit_page_v2, withdraw membership in PostgreSQL, then release ->
+        // RPC returns 403/42501 "Administrator permission required", profile-refresh verifies glossary_me ->
+        // 403/42501 "Membership required" -> immediate sign-out & private-view cleanup!
+        const logAtServer = deferred()
+        const releaseLog = deferred()
+        await run.page.route(
+          '**/rest/v1/rpc/glossary_admin_audit_page_v2',
+          async (route) => {
+            logAtServer.resolve()
+            await releaseLog.promise
+            await route.fallback()
+          },
+          { times: 1 },
+        )
+        await refreshLogBtn.click()
+        await logAtServer.promise
+        await db.admin.query('update public.provisioned_members set active = false where user_id = $1', [
+          adminId,
+        ])
+        releaseLog.resolve()
+
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+        await expect(run.page.getByRole('alert')).toContainText(/Access denied/)
+        await expect(run.page.getByRole('heading', { name: 'Terminology Log' })).toHaveCount(0)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(1)
+        expect(run.pageErrors).toEqual([])
+      } finally {
+        await db.admin.query('update public.provisioned_members set active = true where user_id = $1', [
+          adminId,
+        ])
+        await run.context.close()
+      }
+    }
+  } finally {
+    authStore.delete(adminId)
+    authStore.delete(targetId)
+  }
+})
+
+test('R5 (denial classification & R1/R4 boundaries): distinguishes scoped refusal, admin-role downgrade, arbitrary 403, and obsolete session denials without unconditional logout', async ({
+  browser,
+}) => {
+  test.setTimeout(120000)
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  const settle = (p) =>
+    p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+
+  const adminId = randomUUID()
+  const adminEmail = `r5-cls-admin-${runTag}@example.test`
+  const adminName = `R5 Cls Admin ${runTag}`
+  const targetId = randomUUID()
+  const targetEmail = `r5-cls-target-${runTag}@example.test`
+  const targetName = `R5 Cls Target ${runTag}`
+  await db.admin.query('insert into auth.users(id) values($1),($2)', [adminId, targetId])
+  await db.admin.query(
+    `insert into public.provisioned_members(user_id, active, role, display_name, must_change_password)
+     values ($1, true, 'admin', $2, false), ($3, true, 'translator', $4, false)`,
+    [adminId, adminName, targetId, targetName],
+  )
+  authStore.set(adminId, {
+    id: adminId,
+    email: adminEmail,
+    password: 'synthetic-only',
+    displayName: adminName,
+    lastSignInAt: null,
+  })
+  authStore.set(targetId, {
+    id: targetId,
+    email: targetEmail,
+    password: 'synthetic-only',
+    displayName: targetName,
+    lastSignInAt: null,
+  })
+
+  const cAdmin = await db.connect(member)
+  await cAdmin.query("select glossary_write_v2('account','create',$1)", [
+    { name: `R5 Cls Co ${runTag}`, notes: '' },
+  ])
+
+  const auditCount = async () =>
+    (
+      await db.admin.query(
+        "select count(*)::int n from public.admin_audit_log where target_user_id = $1 and action = 'update_user'",
+        [targetId],
+      )
+    ).rows[0].n
+
+  async function openTrackedRun() {
+    const run = await openIsolatedPage(browser)
+    await run.page.addInitScript(() => {
+      window.__r5Denials = 0
+      window.addEventListener('access-denied', () => {
+        window.__r5Denials += 1
+      })
+    })
+    return run
+  }
+
+  try {
+    // Cases 1 & 2: Scoped administrator-permission 403 and arbitrary 403 keep session active and preserve draft
+    {
+      const run = await openTrackedRun()
+      try {
+        await run.page.goto('/')
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await run.page.getByRole('link', { name: 'Users', exact: true }).click()
+        await expect(button(run.page, `Edit user ${targetName}`)).toBeVisible()
+
+        await button(run.page, `Edit user ${targetName}`).click()
+        const dlg = modal(run.page)
+        const nameField = field(dlg, 'Full name')
+        const saveBtn = button(dlg, 'Save user')
+        await nameField.fill('Scoped Draft Name')
+
+        // 1) Scoped Administrator permission refusal (while DB role is still admin)
+        await run.page.route(
+          '**/functions/v1/admin-users',
+          (route) => route.fulfill({ status: 403, json: { error: 'Administrator permission required.' } }),
+          { times: 1 },
+        )
+        await saveBtn.click()
+        await expect(dlg).toContainText('Administrator permission required.')
+        await expect(nameField).toHaveValue('Scoped Draft Name')
+        await expect(saveBtn).toBeEnabled()
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+
+        // 2) Arbitrary HTTP 403 does NOT trigger unconditional logout
+        await run.page.route(
+          '**/functions/v1/admin-users',
+          (route) => route.fulfill({ status: 403, json: { error: 'Policy blocked this change.' } }),
+          { times: 1 },
+        )
+        await saveBtn.click()
+        await expect(dlg).toContainText('Policy blocked this change.')
+        await expect(nameField).toHaveValue('Scoped Draft Name')
+        await expect(saveBtn).toBeEnabled()
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+        expect(await auditCount()).toBe(0)
+
+        // 3) Genuine PostgreSQL administrator-role downgrade to project_manager (active=true):
+        // removes unauthorized Users view WITHOUT logging out the active member!
+        const downgradeAtServer = deferred()
+        const releaseDowngrade = deferred()
+        await run.page.route(
+          '**/functions/v1/admin-users',
+          async (route) => {
+            downgradeAtServer.resolve()
+            await releaseDowngrade.promise
+            await route.fallback()
+          },
+          { times: 1 },
+        )
+        await saveBtn.click()
+        await downgradeAtServer.promise
+        await db.admin.query(
+          "update public.provisioned_members set role = 'project_manager' where user_id = $1",
+          [adminId],
+        )
+        releaseDowngrade.resolve()
+
+        await expect(dlg).toHaveCount(0)
+        await expect(button(run.page, `Edit user ${targetName}`)).toHaveCount(0)
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+        await expect(run.page.locator('header .role-project_manager')).toHaveText('PM')
+        await expect(run.page.getByRole('button', { name: 'Return to Glossary', exact: true })).toBeVisible()
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+        expect(await auditCount()).toBe(0)
+
+        await run.page.getByRole('button', { name: 'Return to Glossary', exact: true }).click()
+        await expect(run.page.getByRole('heading', { name: 'Glossary' })).toBeVisible()
+        expect(run.pageErrors).toEqual([])
+      } finally {
+        await db.admin.query("update public.provisioned_members set role = 'admin' where user_id = $1", [
+          adminId,
+        ])
+        await run.context.close()
+      }
+    }
+
+    // Case 4: Obsolete session delayed 403 "Access denied. Membership is inactive." after sign-out & account switch
+    // MUST NOT sign out or disturb the newly signed-in user (R1 preserved).
+    {
+      const run = await openTrackedRun()
+      try {
+        await run.page.goto('/')
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await run.page.getByRole('link', { name: 'Users', exact: true }).click()
+        await expect(button(run.page, `Edit user ${targetName}`)).toBeVisible()
+
+        await button(run.page, `Edit user ${targetName}`).click()
+        const dlg = modal(run.page)
+        await field(dlg, 'Full name').fill('Stale Session Edit')
+
+        const inFlight = deferred()
+        const releaseDenied = deferred()
+        await run.page.route(
+          '**/functions/v1/admin-users',
+          async (route) => {
+            inFlight.resolve()
+            await releaseDenied.promise
+            await route.fulfill({
+              status: 403,
+              json: { error: 'Access denied. Membership is inactive.' },
+            })
+          },
+          { times: 1 },
+        )
+        await button(dlg, 'Save user').click()
+        await inFlight.promise
+
+        // Sign out Admin A and sign in as Colleague B (Deniz Kaya)
+        await run.page.evaluate(() => window.dispatchEvent(new Event('access-denied')))
+        await expect(field(run.page, 'Email')).toBeEnabled()
+        await run.page.evaluate(() => {
+          location.hash = '#/'
+        })
+        await field(run.page, 'Email').fill('deniz@example.test')
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await expect(run.page.locator('header')).toContainText('Deniz Kaya')
+        await expect(run.page.getByRole('heading', { name: 'Glossary' })).toBeVisible()
+
+        const denialsBeforeRelease = await run.page.evaluate(() => window.__r5Denials)
+        const staleResp = run.page.waitForResponse(
+          (res) => res.url().includes('/functions/v1/admin-users') && res.status() === 403,
+        )
+        releaseDenied.resolve()
+        await (await staleResp).finished()
+        await settle(run.page)
+
+        await expect(run.page.locator('header')).toContainText('Deniz Kaya')
+        await expect(run.page.getByRole('heading', { name: 'Glossary' })).toBeVisible()
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(denialsBeforeRelease)
+        expect(await auditCount()).toBe(0)
+        expect(run.pageErrors).toEqual([])
+      } finally {
+        await run.context.close()
+      }
+    }
+  } finally {
+    authStore.delete(adminId)
+    authStore.delete(targetId)
   }
 })

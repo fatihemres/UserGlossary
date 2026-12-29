@@ -182,9 +182,17 @@ function isScopedRbacDenialMessage(msg: string): boolean {
   return (
     msg.startsWith('Insufficient permissions') ||
     msg.startsWith('Only administrators') ||
+    msg.startsWith('Administrator permission required') ||
     msg.startsWith('Explicit confirmation') ||
     msg.startsWith('Translators can') ||
     msg.startsWith('Translators cannot')
+  )
+}
+
+function isAdminMembershipDenialMessage(msg: string): boolean {
+  return (
+    msg === 'Access denied. Membership is inactive.' ||
+    msg === 'Authorized member account required.'
   )
 }
 
@@ -274,6 +282,15 @@ async function failIfCurrent(
     window.dispatchEvent(new Event('access-denied'))
   } else if (isMembershipDenial && isAuthSessionActive(binding)) {
     window.dispatchEvent(new Event('access-denied'))
+  } else if (
+    error.code === '42501' &&
+    msg.startsWith('Administrator permission required') &&
+    isAuthSessionActive(binding)
+  ) {
+    // Admin audit RPCs use caller_role() != 'admin' for both role downgrade and
+    // membership withdrawal. Refresh the active profile via glossary_me so a
+    // downgraded member loses only admin views while a revoked member signs out.
+    window.dispatchEvent(new Event('profile-refresh'))
   }
   throw error
 }
@@ -514,11 +531,24 @@ async function adminCall<T>(
       safeAfter?: string
     }
     if (!isAuthSessionActive(binding)) throw new StaleSessionError()
+    const errMsg = typeof parsed.error === 'string' ? parsed.error : ''
     if (res.status === 401 && (await isCurrentBearer(binding, verifiedBearer))) {
       window.dispatchEvent(new Event('access-denied'))
+    } else if (
+      res.status === 403 &&
+      isAdminMembershipDenialMessage(errMsg) &&
+      isAuthSessionActive(binding)
+    ) {
+      window.dispatchEvent(new Event('access-denied'))
+    } else if (
+      res.status === 403 &&
+      errMsg.startsWith('Administrator permission required') &&
+      isAuthSessionActive(binding)
+    ) {
+      window.dispatchEvent(new Event('profile-refresh'))
     }
     if (!res.ok) {
-      throw new AdminApiError(parsed.error || 'Administration request failed.', res.status, {
+      throw new AdminApiError(errMsg || 'Administration request failed.', res.status, {
         requiresTokenWindowAck: parsed.requiresTokenWindowAck,
         safeAfter: parsed.safeAfter,
       })
@@ -612,6 +642,7 @@ export function explain(error: unknown) {
   if (
     message.startsWith('Insufficient permissions') ||
     message.startsWith('Only administrators') ||
+    message.startsWith('Administrator permission required') ||
     message.startsWith('Explicit confirmation') ||
     message.startsWith('Translators can') ||
     message.startsWith('Translators cannot')
