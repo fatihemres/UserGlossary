@@ -1499,9 +1499,10 @@ function LanguageDialog({
           session,
         )
       } catch (err) {
-        if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
-        setError(explain(err))
+        if (!mountedRef.current || !isAuthSessionActive(session)) return
         setBusy(false)
+        if (isStaleSessionError(err)) return
+        setError(explain(err))
         return
       }
       if (!mountedRef.current || !isAuthSessionActive(session)) return

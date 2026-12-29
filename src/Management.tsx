@@ -824,7 +824,11 @@ export function Management({
         },
       })
 
-      if (result.status === 'disposed' || !isOperationActive(opSession)) return
+      if (!isOperationActive(opSession)) return
+      if (result.status === 'disposed') {
+        setBusy(false)
+        return
+      }
       if (result.status === 'completed') {
         refresh()
         return
@@ -872,7 +876,11 @@ export function Management({
         },
       })
 
-      if (result.status === 'disposed' || !isOperationActive(opSession)) return
+      if (!isOperationActive(opSession)) return
+      if (result.status === 'disposed') {
+        setBusy(false)
+        return
+      }
       if (result.status === 'completed') {
         refresh()
         return
@@ -924,9 +932,10 @@ export function Management({
       if (!isOperationActive(opSession)) return
       setList(fresh)
     } catch (e) {
-      if (!isOperationActive(opSession) || isStaleSessionError(e)) return
-      setError(explain(e))
+      if (!isOperationActive(opSession)) return
       setBusy(false)
+      if (isStaleSessionError(e)) return
+      setError(explain(e))
     }
   }
 
@@ -983,10 +992,11 @@ export function Management({
           pendingMergeItems.current = resolvedItems
           await executeMergeImport(resolvedItems, nextRevision, 0, accepted, opSession)
         } catch (err) {
-          if (!isOperationActive(opSession) || isStaleSessionError(err)) return
+          if (!isOperationActive(opSession)) return
           setImportActiveRef.current?.(false)
-          setError(explain(err))
           setBusy(false)
+          if (isStaleSessionError(err)) return
+          setError(explain(err))
         }
         return
       }
@@ -1034,10 +1044,11 @@ export function Management({
         pendingImportTerms.current = resolvedTerms
         await executeCreateImport(resolvedTerms, nextRevision, 0, accepted, opSession)
       } catch (err) {
-        if (!isOperationActive(opSession) || isStaleSessionError(err)) return
+        if (!isOperationActive(opSession)) return
         setImportActiveRef.current?.(false)
-        setError(explain(err))
         setBusy(false)
+        if (isStaleSessionError(err)) return
+        setError(explain(err))
       }
       return
     }
@@ -1061,9 +1072,10 @@ export function Management({
       if (!isOperationActive(opSession)) return
       refresh()
     } catch (e) {
-      if (!isOperationActive(opSession) || isStaleSessionError(e)) return
-      setError(explain(e) + ' Refresh before retrying.')
+      if (!isOperationActive(opSession)) return
       setBusy(false)
+      if (isStaleSessionError(e)) return
+      setError(explain(e) + ' Refresh before retrying.')
     }
   }
 
@@ -1180,9 +1192,10 @@ export function Management({
         opSession,
       )
     } catch (e) {
-      if (!isOperationActive(opSession) || isStaleSessionError(e)) return
-      setError(`Could not reconcile with latest glossary: ${explain(e)}`)
+      if (!isOperationActive(opSession)) return
       setBusy(false)
+      if (isStaleSessionError(e)) return
+      setError(`Could not reconcile with latest glossary: ${explain(e)}`)
     }
   }
 

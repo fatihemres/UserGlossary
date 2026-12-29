@@ -43,6 +43,43 @@ export function isStaleSessionError(error: unknown): boolean {
   )
 }
 
+export class AuthUnavailableError extends Error {
+  readonly authUnavailable = true
+  constructor(
+    message = 'Authentication service temporarily unavailable. Wait a moment and try again.',
+  ) {
+    super(message)
+    this.name = 'AuthUnavailableError'
+  }
+}
+
+export function isAuthUnavailableError(error: unknown): error is AuthUnavailableError {
+  return (
+    error instanceof AuthUnavailableError ||
+    Boolean(
+      error &&
+        typeof error === 'object' &&
+        'authUnavailable' in error &&
+        (error as { authUnavailable?: unknown }).authUnavailable === true,
+    )
+  )
+}
+
+function isRetryableAuthLookupError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const rec = error as { name?: unknown; status?: unknown }
+  const name = typeof rec.name === 'string' ? rec.name : ''
+  const status = typeof rec.status === 'number' ? rec.status : undefined
+  return (
+    name === 'AuthRetryableFetchError' ||
+    name === 'AuthUnknownError' ||
+    name === 'AuthInvalidTokenResponseError' ||
+    name === 'AuthRefreshDiscardedError' ||
+    status === 0 ||
+    (typeof status === 'number' && status >= 500)
+  )
+}
+
 let authSessionEpoch = 0
 let authSessionUserId: string | null = null
 const signalSessionBindings = new WeakMap<AbortSignal, AuthSessionBinding>()
@@ -90,19 +127,35 @@ async function isCurrentBearer(
 async function resolveBoundBearer(binding: AuthSessionBinding): Promise<string> {
   if (!client || !isAuthSessionActive(binding)) throw new StaleSessionError()
   let sessionData: { session: { access_token?: string; user?: { id?: string } } | null }
+  let sessionError: unknown
   try {
-    const { data } = await client.auth.getSession()
-    sessionData = data
+    const res = await client.auth.getSession()
+    sessionData = res.data
+    sessionError = res.error
   } catch {
-    throw new StaleSessionError()
+    if (!isAuthSessionActive(binding)) throw new StaleSessionError()
+    throw new AuthUnavailableError()
   }
   if (!isAuthSessionActive(binding)) throw new StaleSessionError()
   const token = sessionData.session?.access_token
   const tokenUserId = sessionData.session?.user?.id
-  if (!token || tokenUserId !== binding.userId) {
-    throw new StaleSessionError()
+  if (token) {
+    if (tokenUserId !== binding.userId) {
+      throw new StaleSessionError()
+    }
+    return `Bearer ${token}`
   }
-  return `Bearer ${token}`
+  // Session binding is still owned by this mounted user, but no verified token is
+  // currently available. Separate transient auth service unavailability (recoverable;
+  // keep user signed in and preserve drafts/partial progress) from non-retryable
+  // session expiration or revocation.
+  if (isRetryableAuthLookupError(sessionError)) {
+    throw new AuthUnavailableError()
+  }
+  if (isAuthSessionActive(binding)) {
+    window.dispatchEvent(new Event('access-denied'))
+  }
+  throw new AdminApiError('Session expired. Sign in again.', 401)
 }
 
 function createBoundAbortSignal(
@@ -438,18 +491,8 @@ async function adminCall<T>(
 ): Promise<T> {
   const binding = session ?? getCurrentAuthSession()
   if (!binding || !isAuthSessionActive(binding)) throw new StaleSessionError()
-  const { data: sessionData } = await client!.auth.getSession()
+  const verifiedBearer = await resolveBoundBearer(binding)
   if (!isAuthSessionActive(binding)) throw new StaleSessionError()
-  const token = sessionData.session?.access_token
-  const tokenUserId = sessionData.session?.user?.id
-  if (!token) {
-    if (isAuthSessionActive(binding)) window.dispatchEvent(new Event('access-denied'))
-    throw new AdminApiError('Session expired. Sign in again.', 401)
-  }
-  if (tokenUserId !== binding.userId) {
-    throw new StaleSessionError()
-  }
-  const verifiedBearer = `Bearer ${token}`
   const { controller, cleanup } = createBoundAbortSignal(binding, 20000)
   const base = url.replace(/\/+$/, '')
   try {
@@ -561,6 +604,7 @@ export function resetAdminUserPassword(
 
 export function explain(error: unknown) {
   if (isStaleSessionError(error)) return ''
+  if (isAuthUnavailableError(error)) return error.message
   if (error instanceof AdminApiError) return error.message
   const { message: raw, code } = (error ?? {}) as { message?: unknown; code?: string }
   const message = typeof raw === 'string' ? raw : ''

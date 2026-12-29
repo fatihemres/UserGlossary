@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { AuthUnavailableError, explain, StaleSessionError } from '../../src/api'
 import {
   planCustomerMerge,
   type AmbiguousResolution,
@@ -555,6 +556,35 @@ describe('M2.3 Customer Glossary Merge, Automatic Categories & Language Pair Hie
     expect(mergeBatches).toBe(1)
     expect(disposedMerge.status).toBe('disposed')
     expect(mergeEvents).toEqual(['running'])
+
+    // 4. Recoverable AuthUnavailableError (transient refresh outage) publishes status='failed'
+    // rather than 'disposed', preserving committed count and remaining terms for explicit Resume
+    const unavailableEvents: string[] = []
+    let unavailableBatches = 0
+    const failedCreate = await runChunkedImport({
+      scope,
+      startRevision: 10,
+      reviewed: false,
+      terms,
+      rowLimit: 2,
+      isCancelled: () => false,
+      isDisposed: () => false,
+      isOnline: () => true,
+      submitBatch: async () => {
+        unavailableBatches += 1
+        if (unavailableBatches === 2) throw new AuthUnavailableError()
+      },
+      explainError: explain,
+      onProgress: (p) => unavailableEvents.push(p.status),
+    })
+    expect(unavailableBatches).toBe(2)
+    expect(failedCreate.status).toBe('failed')
+    expect(failedCreate.committedTerms).toBe(2)
+    expect(failedCreate.remainingTerms).toBe(2)
+    expect(failedCreate.lastError).toContain('Authentication service temporarily unavailable')
+    expect(unavailableEvents.at(-1)).toBe('failed')
+    expect(explain(new AuthUnavailableError())).toContain('Authentication service temporarily unavailable')
+    expect(explain(new StaleSessionError())).toBe('')
   })
 
   it('R2: detects identical targets with different notes and invalidates approval on notes-only changes across multi-page conflicts', () => {

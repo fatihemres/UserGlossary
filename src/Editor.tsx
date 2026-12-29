@@ -686,7 +686,13 @@ export function Editor({
         )
       }
     } catch (err) {
-      if (!mountedRef.current || snapSeq !== snapshotReqRef.current) return
+      if (
+        !mountedRef.current ||
+        !isAuthSessionActive(session) ||
+        isStaleSessionError(err) ||
+        snapSeq !== snapshotReqRef.current
+      )
+        return
       setLoadError(explain(err))
     } finally {
       if (mountedRef.current) {
@@ -892,14 +898,15 @@ export function Editor({
       if (!mountedRef.current || !isAuthSessionActive(session)) return
       saved(kind, id, archive)
     } catch (err) {
-      if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
+      setBusy(false)
+      if (isStaleSessionError(err)) return
       const msg = explain(err)
       setError(msg)
       if (/changed|review|stale|conflict/i.test(msg)) {
         setReviewed(false)
         setSnapshotStaleReason('concurrent')
       }
-      setBusy(false)
     }
   }
 

@@ -174,10 +174,14 @@ export function TerminologyAuditPage({ session, online }: Props) {
         [batchId]: { loading: false, error: '', data },
       }))
     } catch (err) {
-      if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
       setExpandedBatches((prev) => ({
         ...prev,
-        [batchId]: { loading: false, error: explain(err), data: prev[batchId]?.data ?? null },
+        [batchId]: {
+          loading: false,
+          error: isStaleSessionError(err) ? '' : explain(err),
+          data: prev[batchId]?.data ?? null,
+        },
       }))
     }
   }

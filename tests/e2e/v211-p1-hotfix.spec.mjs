@@ -1142,9 +1142,21 @@ test('R1: delayed resume, category creation, same-user re-login, and logout neve
       window.__ugHoldPattern = null
       window.__ugHeld = false
       window.__ugRelease = null
+      window.__ugDropPattern = null
       window.fetch = async (...args) => {
         const response = await original(...args)
         const url = response.url || String(args[0]?.url ?? args[0])
+        if (window.__ugDropPattern && url.includes(window.__ugDropPattern) && response.ok) {
+          window.__ugDropPattern = null
+          return new Response(
+            JSON.stringify({ message: 'Synthetic lost acknowledgment after commit' }),
+            {
+              status: 502,
+              statusText: 'Bad Gateway',
+              headers: { 'content-type': 'application/json' },
+            },
+          )
+        }
         if (window.__ugHoldPattern && url.includes(window.__ugHoldPattern) && response.ok) {
           window.__ugHoldPattern = null
           window.__ugHeld = true
@@ -1777,4 +1789,747 @@ test('R2: every contextual conflict is inspectable with scope and notes across 8
     )
   ).rows[0].n
   expect(finalMulti).toBe(12)
+})
+
+test('R4 (editor & categories): transient token refresh outage preserves drafts, clears busy controls, and recovers cleanly while enforcing revocation and ownership loss', async ({
+  browser,
+}) => {
+  test.setTimeout(120000)
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  const cAdmin = await db.connect(member)
+  const settle = (p) =>
+    p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+
+  async function openClockedRun() {
+    const run = await openIsolatedPage(browser)
+    const t0 = Date.now()
+    await run.page.clock.install({ time: t0 })
+    await run.page.addInitScript(() => {
+      const original = window.fetch.bind(window)
+      window.__ugHoldPattern = null
+      window.__ugHeld = false
+      window.__ugRelease = null
+      window.__ugDropPattern = null
+      window.fetch = async (...args) => {
+        const response = await original(...args)
+        const url = response.url || String(args[0]?.url ?? args[0])
+        if (window.__ugDropPattern && url.includes(window.__ugDropPattern) && response.ok) {
+          window.__ugDropPattern = null
+          return new Response(
+            JSON.stringify({ message: 'Synthetic lost acknowledgment after commit' }),
+            {
+              status: 502,
+              statusText: 'Bad Gateway',
+              headers: { 'content-type': 'application/json' },
+            },
+          )
+        }
+        if (window.__ugHoldPattern && url.includes(window.__ugHoldPattern) && response.ok) {
+          window.__ugHoldPattern = null
+          window.__ugHeld = true
+          await new Promise((resolve) => {
+            window.__ugRelease = () => resolve()
+          })
+        }
+        return response
+      }
+    })
+    return { ...run, t0 }
+  }
+
+  // Case 1: Add term editor recovers after transient 503 refresh outage -> Cancel works AND explicit Save commits 1 row under Alex
+  {
+    const accountId = (
+      await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+        { name: `R4 Editor Recovery ${runTag}`, notes: '' },
+      ])
+    ).rows[0].id
+    const run = await openClockedRun()
+    try {
+      let writeRequests = 0
+      let refreshCalls = 0
+      run.page.on('request', (req) => {
+        if (req.url().includes('/rest/v1/rpc/glossary_write_v2')) writeRequests += 1
+      })
+      await run.page.route('**/auth/v1/token**', async (route) => {
+        if (!route.request().url().includes('grant_type=refresh_token')) {
+          return route.fallback()
+        }
+        refreshCalls += 1
+        if (refreshCalls === 1 || refreshCalls === 3) {
+          // Advance clock 50s to exhaust GoTrue's 30s backoff budget on sustained 503
+          const curNow = await run.page.evaluate(() => Date.now())
+          await run.page.clock.setSystemTime(curNow + 50_000)
+          return route.fulfill({
+            status: 503,
+            json: { message: 'Synthetic auth service interruption' },
+          })
+        }
+        return route.fallback()
+      })
+
+      await run.page.goto('/')
+      await field(run.page, 'Email').fill('alex@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await field(run.page, 'Account').selectOption(accountId)
+
+      await button(run.page, 'Add term').click()
+      const dlg = modal(run.page)
+      const draftSource = `R4EditorTerm_${runTag}`
+      await dlg.getByLabel(/^Source ·/).fill(draftSource)
+      await dlg.getByLabel(/^Target ·/).fill('Kurtarılan taslak')
+      await dlg.getByLabel('Part of Speech').selectOption('noun')
+
+      // Expire the 3,600s access token and trigger Save during 503 outage
+      await run.page.clock.setSystemTime(run.t0 + 3700_000)
+      const failedRefresh = run.page.waitForResponse(
+        (res) => res.url().includes('grant_type=refresh_token') && res.status() === 503,
+      )
+      await button(dlg, 'Add term').click()
+      await (await failedRefresh).finished()
+      await settle(run.page)
+
+      // Zero unverified write dispatched; busy cleared; recoverable alert shown; draft intact; Cancel & Save enabled
+      expect(writeRequests).toBe(0)
+      await expect(dlg.getByRole('alert')).toContainText(/Authentication service temporarily unavailable/i)
+      await expect(button(dlg, 'Saving…')).toHaveCount(0)
+      await expect(dlg.getByLabel(/^Source ·/)).toHaveValue(draftSource)
+      await expect(button(dlg, 'Cancel')).toBeEnabled()
+      await expect(button(dlg, 'Add term')).toBeEnabled()
+
+      // Advance past GoTrue's 60s failure cooldown, restore normal refresh, and verify heartbeat recovery
+      await run.page.clock.setSystemTime(run.t0 + 3860_000)
+      const okRefresh = run.page.waitForResponse(
+        (res) => res.url().includes('grant_type=refresh_token') && res.status() === 200,
+      )
+      const okHeartbeat = run.page.waitForResponse(
+        (res) => res.url().includes('/rest/v1/rpc/glossary_revision') && res.status() === 200,
+      )
+      await run.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await (await okRefresh).finished()
+      await (await okHeartbeat).finished()
+      await settle(run.page)
+
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await expect(dlg.getByLabel(/^Source ·/)).toHaveValue(draftSource)
+      await expect(button(dlg, 'Cancel')).toBeEnabled()
+      await expect(button(dlg, 'Add term')).toBeEnabled()
+      const preSaveCount = (
+        await db.admin.query(
+          'select count(*)::int n from public.glossary_entries where account_id = $1',
+          [accountId],
+        )
+      ).rows[0].n
+      expect(preSaveCount).toBe(0)
+
+      // Explicit retry Save commits exact 1 row and 1 history record authored by Alex Morgan
+      await button(dlg, 'Add term').click()
+      await expect(dlg).toHaveCount(0)
+      expect(writeRequests).toBe(1)
+      const saved = (
+        await db.admin.query(
+          `select e.source, e.target, h.actor_id
+           from public.glossary_entries e
+           join public.entry_history h on h.entry_id = e.id
+           where e.account_id = $1`,
+          [accountId],
+        )
+      ).rows
+      expect(saved).toEqual([{ source: draftSource, target: 'Kurtarılan taslak', actor_id: member }])
+
+      // Verify Cancel also dismisses cleanly after a recoverable outage
+      await button(run.page, 'Add term').click()
+      const dlg2 = modal(run.page)
+      await dlg2.getByLabel(/^Source ·/).fill(`R4Cancel_${runTag}`)
+      await dlg2.getByLabel(/^Target ·/).fill('İptal testi')
+      await dlg2.getByLabel('Part of Speech').selectOption('noun')
+      await button(dlg2, 'Cancel').click()
+      await expect(dlg2).toHaveCount(0)
+
+      // Equivalent path: CategoriesDialog transient 503 outage clears busy, preserves draft, and recovers cleanly
+      await run.page.getByRole('button', { name: 'Recycle bin', exact: true }).click()
+      await button(modal(run.page), 'Manage categories').click()
+      const catDlg = modal(run.page)
+      await button(catDlg, 'Add category').click()
+      const catName = `R4Cat_${runTag}`
+      await catDlg.getByLabel('Name').fill(catName)
+      const nowBeforeCat = await run.page.evaluate(() => Date.now())
+      await run.page.clock.setSystemTime(nowBeforeCat + 3700_000)
+      const catFailedRefresh = run.page.waitForResponse(
+        (res) => res.url().includes('grant_type=refresh_token') && res.status() === 503,
+      )
+      await button(catDlg, 'Add category').click()
+      await (await catFailedRefresh).finished()
+      await settle(run.page)
+
+      expect(writeRequests).toBe(1)
+      await expect(catDlg.getByRole('alert')).toContainText(
+        /Authentication service temporarily unavailable/i,
+      )
+      await expect(button(catDlg, 'Saving…')).toHaveCount(0)
+      await expect(catDlg.getByLabel('Name')).toHaveValue(catName)
+      await expect(button(catDlg, 'Back')).toBeEnabled()
+      await expect(button(catDlg, 'Add category')).toBeEnabled()
+
+      const nowAfterCatFail = await run.page.evaluate(() => Date.now())
+      await run.page.clock.setSystemTime(nowAfterCatFail + 110_000)
+      const catOkRefresh = run.page.waitForResponse(
+        (res) => res.url().includes('grant_type=refresh_token') && res.status() === 200,
+      )
+      await button(catDlg, 'Add category').click()
+      await (await catOkRefresh).finished()
+      await expect(catDlg).toHaveCount(0)
+      expect(writeRequests).toBe(2)
+      const savedCat = (
+        await db.admin.query('select name from public.categories where name = $1 and archived_at is null', [
+          catName,
+        ])
+      ).rows
+      expect(savedCat).toEqual([{ name: catName }])
+      expect(run.pageErrors).toEqual([])
+    } finally {
+      await run.context.close()
+    }
+  }
+
+  // Case 2: Pre-wire ownership loss (logout & switch to User B) during editor token refresh still blocks write (R1 intact)
+  {
+    const accountId = (
+      await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+        { name: `R4 Ownership Loss ${runTag}`, notes: '' },
+      ])
+    ).rows[0].id
+    const run = await openClockedRun()
+    try {
+      let writeRequests = 0
+      run.page.on('request', (req) => {
+        if (req.url().includes('/rest/v1/rpc/glossary_write_v2')) writeRequests += 1
+      })
+      await run.page.goto('/')
+      await field(run.page, 'Email').fill('alex@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await field(run.page, 'Account').selectOption(accountId)
+
+      await button(run.page, 'Add term').click()
+      const dlg = modal(run.page)
+      await dlg.getByLabel(/^Source ·/).fill(`R4PreWire_${runTag}`)
+      await dlg.getByLabel(/^Target ·/).fill('Engellenmeli')
+      await dlg.getByLabel('Part of Speech').selectOption('noun')
+
+      await run.page.evaluate(() => {
+        window.__ugHoldPattern = '/auth/v1/token'
+      })
+      await run.page.clock.setSystemTime(run.t0 + 3700_000)
+      await button(dlg, 'Add term').click()
+      await run.page.waitForFunction(() => window.__ugHeld === true)
+
+      // Session invalidated while refresh is in flight; User B signs in
+      await run.page.evaluate(() => window.dispatchEvent(new Event('access-denied')))
+      await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+      await run.page.evaluate(() => window.__ugRelease?.())
+      await expect(field(run.page, 'Email')).toBeEnabled()
+
+      await field(run.page, 'Email').fill('deniz@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Deniz Kaya')
+      await settle(run.page)
+
+      const historyCount = (
+        await db.admin.query(
+          `select count(*)::int n
+           from public.entry_history h
+           join public.glossary_entries e on e.id = h.entry_id
+           where e.account_id = $1`,
+          [accountId],
+        )
+      ).rows[0].n
+      expect({ writeRequests, historyCount }).toEqual({ writeRequests: 0, historyCount: 0 })
+      expect(run.pageErrors).toEqual([])
+    } finally {
+      await run.context.close()
+    }
+  }
+
+  // Case 3: Non-retryable refresh revocation (HTTP 400 invalid_grant) signs out cleanly with zero writes
+  {
+    const accountId = (
+      await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+        { name: `R4 Genuine Revocation ${runTag}`, notes: '' },
+      ])
+    ).rows[0].id
+    const run = await openClockedRun()
+    try {
+      let writeRequests = 0
+      run.page.on('request', (req) => {
+        if (req.url().includes('/rest/v1/rpc/glossary_write_v2')) writeRequests += 1
+      })
+      await run.page.route('**/auth/v1/token**', async (route) => {
+        if (route.request().url().includes('grant_type=refresh_token')) {
+          return route.fulfill({
+            status: 400,
+            json: { error: 'invalid_grant', error_description: 'Refresh token revoked' },
+          })
+        }
+        return route.fallback()
+      })
+
+      await run.page.goto('/')
+      await field(run.page, 'Email').fill('alex@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await field(run.page, 'Account').selectOption(accountId)
+
+      await button(run.page, 'Add term').click()
+      const dlg = modal(run.page)
+      await dlg.getByLabel(/^Source ·/).fill(`R4Revoked_${runTag}`)
+      await dlg.getByLabel(/^Target ·/).fill('Oturum iptal')
+      await dlg.getByLabel('Part of Speech').selectOption('noun')
+
+      await run.page.clock.setSystemTime(run.t0 + 3700_000)
+      await button(dlg, 'Add term').click()
+      await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+      await expect(field(run.page, 'Email')).toBeEnabled()
+      expect(writeRequests).toBe(0)
+      const rowCount = (
+        await db.admin.query(
+          'select count(*)::int n from public.glossary_entries where account_id = $1',
+          [accountId],
+        )
+      ).rows[0].n
+      expect(rowCount).toBe(0)
+      expect(run.pageErrors).toEqual([])
+    } finally {
+      await run.context.close()
+    }
+  }
+})
+
+test('R4 (create & merge partial imports): transient refresh outage after 250 committed rows exposes Done/Resume, reconciles lost-ack without duplicates, and enforces logout during recovery', async ({
+  browser,
+}) => {
+  test.setTimeout(150000)
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  const cAdmin = await db.connect(member)
+  const settle = (p) =>
+    p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+
+  const dbStats = async (accountId) =>
+    (
+      await db.admin.query(
+        `select
+           (select count(*)::int from public.glossary_entries where account_id = $1 and archived_at is null) entries,
+           (select count(distinct source)::int from public.glossary_entries where account_id = $1 and archived_at is null) distinct_entries,
+           (select count(*)::int from public.entry_history h join public.glossary_entries e on e.id = h.entry_id where e.account_id = $1 and h.actor_id = $2) by_a,
+           (select count(*)::int from public.entry_history h join public.glossary_entries e on e.id = h.entry_id where e.account_id = $1 and h.actor_id = $3) by_b`,
+        [accountId, member, colleague],
+      )
+    ).rows[0]
+
+  async function openClockedHoldRun() {
+    const run = await openIsolatedPage(browser)
+    const t0 = Date.now()
+    await run.page.clock.install({ time: t0 })
+    await run.page.addInitScript(() => {
+      const original = window.fetch.bind(window)
+      window.__ugHoldPattern = null
+      window.__ugHeld = false
+      window.__ugRelease = null
+      window.__ugDropPattern = null
+      window.fetch = async (...args) => {
+        const response = await original(...args)
+        const url = response.url || String(args[0]?.url ?? args[0])
+        if (window.__ugDropPattern && url.includes(window.__ugDropPattern) && response.ok) {
+          window.__ugDropPattern = null
+          return new Response(
+            JSON.stringify({ message: 'Synthetic lost acknowledgment after commit' }),
+            {
+              status: 502,
+              statusText: 'Bad Gateway',
+              headers: { 'content-type': 'application/json' },
+            },
+          )
+        }
+        if (window.__ugHoldPattern && url.includes(window.__ugHoldPattern) && response.ok) {
+          window.__ugHoldPattern = null
+          window.__ugHeld = true
+          await new Promise((resolve) => {
+            window.__ugRelease = () => resolve()
+          })
+        }
+        return response
+      }
+    })
+    return { ...run, t0 }
+  }
+
+  // 1 & 2: Both create and merge_customer 251-row imports recover cleanly after 503 refresh outage between Batch 1 (250) and Batch 2 (1)
+  for (const mode of ['create', 'merge']) {
+    const accountId = (
+      await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+        { name: `R4 Partial ${mode} ${runTag}`, notes: '' },
+      ])
+    ).rows[0].id
+    const run = await openClockedHoldRun()
+    try {
+      let batchCalls = 0
+      let refreshCalls = 0
+      run.page.on('request', (req) => {
+        if (req.url().includes('/rest/v1/rpc/glossary_batch_v2')) batchCalls += 1
+      })
+      await run.page.route('**/auth/v1/token**', async (route) => {
+        if (!route.request().url().includes('grant_type=refresh_token')) {
+          return route.fallback()
+        }
+        refreshCalls += 1
+        if (refreshCalls === 1) {
+          await run.page.clock.setSystemTime(run.t0 + 3750_000)
+          return route.fulfill({
+            status: 503,
+            json: { message: 'Synthetic auth outage between batches' },
+          })
+        }
+        return route.fallback()
+      })
+
+      await run.page.goto('/')
+      await field(run.page, 'Email').fill('alex@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await field(run.page, 'Account').selectOption(accountId)
+
+      await button(run.page, 'Import').click()
+      const dlg = modal(run.page)
+      if (mode === 'merge') {
+        await dlg.locator('.segment', { hasText: 'Customer Glossary' }).click()
+        await expect(dlg.getByRole('radio', { name: 'Customer Glossary', exact: true })).toBeChecked()
+      }
+      const rows = [
+        'Source\tTarget\tProduct\tCategory\tPart of Speech\tNotes',
+        ...Array.from(
+          { length: 251 },
+          (_, i) => `R4Part_${mode}_${i}\tR4Tgt_${mode}_${i}\tAll\t\tNoun\tContext ${i}`,
+        ),
+      ]
+      await dlg.locator('input[type=file]').setInputFiles({
+        name: `r4_partial_${mode}.txt`,
+        mimeType: 'text/plain',
+        buffer: Buffer.from('\uFEFF' + rows.join('\n'), 'utf8'),
+      })
+      await expect(dlg).toContainText('2 bounded batches')
+
+      await run.page.evaluate(() => {
+        window.__ugHoldPattern = '/rpc/glossary_batch_v2'
+      })
+      await button(dlg, 'Confirm import (251)').click()
+      await run.page.waitForFunction(() => window.__ugHeld === true)
+      expect(await dbStats(accountId)).toEqual({ entries: 250, distinct_entries: 250, by_a: 250, by_b: 0 })
+
+      // Expire credentials before releasing Batch 1 so Batch 2 hits 503 refresh outage
+      await run.page.clock.setSystemTime(run.t0 + 3700_000)
+      const failedRefresh = run.page.waitForResponse(
+        (res) => res.url().includes('grant_type=refresh_token') && res.status() === 503,
+      )
+      await run.page.evaluate(() => window.__ugRelease?.())
+      await (await failedRefresh).finished()
+      await settle(run.page)
+
+      // Zero 2nd batch sent while unverified; import transitions cleanly to recoverable interrupted state
+      expect(batchCalls).toBe(1)
+      await expect(dlg).toContainText('Import interrupted')
+      await expect(dlg).toContainText('Saved: 250 of 251')
+      await expect(dlg).toContainText('Remaining: 1')
+      await expect(dlg.getByRole('alert')).toContainText(/Authentication service temporarily unavailable/i)
+      await expect(button(dlg, 'Stop after current batch')).toHaveCount(0)
+      await expect(button(dlg, 'Done (refresh workspace)')).toBeEnabled()
+      await expect(button(dlg, 'Resume remaining (1)')).toBeEnabled()
+
+      // Advance past GoTrue's 60s failure cache and restore normal same-user refresh
+      await run.page.clock.setSystemTime(run.t0 + 3860_000)
+      const okRefresh = run.page.waitForResponse(
+        (res) => res.url().includes('grant_type=refresh_token') && res.status() === 200,
+      )
+      const okHeartbeat = run.page.waitForResponse(
+        (res) => res.url().includes('/rest/v1/rpc/glossary_revision') && res.status() === 200,
+      )
+      await run.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await (await okRefresh).finished()
+      await (await okHeartbeat).finished()
+      await settle(run.page)
+
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await expect(button(dlg, 'Resume remaining (1)')).toBeEnabled()
+
+      // Explicit Resume reconciles the 250 committed rows and submits ONLY the 1 remaining row
+      await button(dlg, 'Resume remaining (1)').click()
+      await expect(dlg).toHaveCount(0, { timeout: 30000 })
+      expect(batchCalls).toBe(2)
+      expect(await dbStats(accountId)).toEqual({ entries: 251, distinct_entries: 251, by_a: 251, by_b: 0 })
+      expect(run.pageErrors).toEqual([])
+    } finally {
+      await run.context.close()
+    }
+  }
+
+  // 3: Logout / user switch during post-outage Resume recovery still blocks writes under User B (R1 + R4 together)
+  {
+    const accountId = (
+      await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+        { name: `R4 Logout During Recovery ${runTag}`, notes: '' },
+      ])
+    ).rows[0].id
+    const run = await openClockedHoldRun()
+    try {
+      let batchCalls = 0
+      let refreshCalls = 0
+      run.page.on('request', (req) => {
+        if (req.url().includes('/rest/v1/rpc/glossary_batch_v2')) batchCalls += 1
+      })
+      await run.page.route('**/auth/v1/token**', async (route) => {
+        if (!route.request().url().includes('grant_type=refresh_token')) {
+          return route.fallback()
+        }
+        refreshCalls += 1
+        if (refreshCalls === 1) {
+          await run.page.clock.setSystemTime(run.t0 + 3750_000)
+          return route.fulfill({ status: 503, json: { message: 'Transient 503' } })
+        }
+        return route.fallback()
+      })
+
+      await run.page.goto('/')
+      await field(run.page, 'Email').fill('alex@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await field(run.page, 'Account').selectOption(accountId)
+
+      await button(run.page, 'Import').click()
+      const dlg = modal(run.page)
+      const rows = [
+        'Source\tTarget\tProduct\tCategory\tPart of Speech\tNotes',
+        ...Array.from({ length: 251 }, (_, i) => `R4Log_${i}\tR4LogTgt_${i}\tAll\t\tNoun\tCtx ${i}`),
+      ]
+      await dlg.locator('input[type=file]').setInputFiles({
+        name: 'r4_logout_recovery.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('\uFEFF' + rows.join('\n'), 'utf8'),
+      })
+
+      await run.page.evaluate(() => {
+        window.__ugHoldPattern = '/rpc/glossary_batch_v2'
+      })
+      await button(dlg, 'Confirm import (251)').click()
+      await run.page.waitForFunction(() => window.__ugHeld === true)
+      await run.page.clock.setSystemTime(run.t0 + 3700_000)
+      const failedRefresh = run.page.waitForResponse(
+        (res) => res.url().includes('grant_type=refresh_token') && res.status() === 503,
+      )
+      await run.page.evaluate(() => window.__ugRelease?.())
+      await (await failedRefresh).finished()
+      await expect(button(dlg, 'Resume remaining (1)')).toBeEnabled()
+
+      // Advance past cooldown, click Resume while holding the snapshot, then sign out A & sign in B
+      await run.page.clock.setSystemTime(run.t0 + 3860_000)
+      await run.page.evaluate(() => {
+        window.__ugHoldPattern = '/rpc/glossary_snapshot_v2'
+        window.__ugHeld = false
+      })
+      await button(dlg, 'Resume remaining (1)').click()
+      await run.page.waitForFunction(() => window.__ugHeld === true)
+
+      await run.page.evaluate(() => window.dispatchEvent(new Event('access-denied')))
+      await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+      await field(run.page, 'Email').fill('deniz@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Deniz Kaya')
+
+      // Releasing A's delayed recovery snapshot MUST NOT submit Batch 2 under B!
+      await run.page.evaluate(() => window.__ugRelease?.())
+      await settle(run.page)
+      expect(batchCalls).toBe(1)
+      expect(await dbStats(accountId)).toEqual({ entries: 250, distinct_entries: 250, by_a: 250, by_b: 0 })
+      expect(run.pageErrors).toEqual([])
+    } finally {
+      await run.context.close()
+    }
+  }
+
+  // 4: Lost-acknowledgment (502 after 250 DB commits) + transient 503 on Resume attempt 1 -> zero blind retry, zero duplicates on Resume attempt 2
+  {
+    const accountId = (
+      await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+        { name: `R4 LostAck Recovery ${runTag}`, notes: '' },
+      ])
+    ).rows[0].id
+    const run = await openClockedHoldRun()
+    try {
+      let batchCalls = 0
+      let refreshCalls = 0
+      run.page.on('request', (req) => {
+        if (req.url().includes('/rest/v1/rpc/glossary_batch_v2')) batchCalls += 1
+      })
+      await run.page.route('**/auth/v1/token**', async (route) => {
+        if (!route.request().url().includes('grant_type=refresh_token')) {
+          return route.fallback()
+        }
+        refreshCalls += 1
+        if (refreshCalls === 1) {
+          await run.page.clock.setSystemTime(run.t0 + 3750_000)
+          return route.fulfill({ status: 503, json: { message: 'Transient 503 during lost-ack resume' } })
+        }
+        return route.fallback()
+      })
+
+      await run.page.goto('/')
+      await field(run.page, 'Email').fill('alex@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await field(run.page, 'Account').selectOption(accountId)
+
+      await button(run.page, 'Import').click()
+      const dlg = modal(run.page)
+      const rows = [
+        'Source\tTarget\tProduct\tCategory\tPart of Speech\tNotes',
+        ...Array.from(
+          { length: 251 },
+          (_, i) => `R4LostAck_${i}\tR4LostAckTgt_${i}\tAll\t\tNoun\tCtx ${i}`,
+        ),
+      ]
+      await dlg.locator('input[type=file]').setInputFiles({
+        name: 'r4_lost_ack.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('\uFEFF' + rows.join('\n'), 'utf8'),
+      })
+      // Let Batch 1 commit all 250 rows in real PostgreSQL, then replace its 200 ack with HTTP 502
+      await run.page.evaluate(() => {
+        window.__ugDropPattern = '/rpc/glossary_batch_v2'
+      })
+      await button(dlg, 'Confirm import (251)').click()
+
+      // Commit status unknown: must NOT blindly retry Batch 1; 250 rows are already in DB
+      await expect(dlg).toContainText('Import interrupted')
+      await expect(dlg).toContainText('Saved: 0 of 251')
+      await expect(dlg).toContainText('Remaining: 251')
+      expect(batchCalls).toBe(1)
+      expect(await dbStats(accountId)).toEqual({ entries: 250, distinct_entries: 250, by_a: 250, by_b: 0 })
+
+      // Resume attempt 1 hits transient 503 refresh outage -> clears busy, stays recoverable, zero batch call
+      await run.page.clock.setSystemTime(run.t0 + 3700_000)
+      const failedRefresh = run.page.waitForResponse(
+        (res) => res.url().includes('grant_type=refresh_token') && res.status() === 503,
+      )
+      await button(dlg, 'Resume remaining (251)').click()
+      await (await failedRefresh).finished()
+      await settle(run.page)
+
+      expect(batchCalls).toBe(1)
+      await expect(dlg.getByRole('alert')).toContainText(/Authentication service temporarily unavailable/i)
+      await expect(button(dlg, 'Done (refresh workspace)')).toBeEnabled()
+      await expect(button(dlg, 'Resume remaining (251)')).toBeEnabled()
+
+      // Advance past cooldown -> Resume attempt 2 refreshes, reconciles the 250 committed rows, and writes ONLY row 251
+      await run.page.clock.setSystemTime(run.t0 + 3860_000)
+      await button(dlg, 'Resume remaining (251)').click()
+      await expect(dlg).toHaveCount(0, { timeout: 30000 })
+      expect(batchCalls).toBe(2)
+      expect(await dbStats(accountId)).toEqual({ entries: 251, distinct_entries: 251, by_a: 251, by_b: 0 })
+      expect(run.pageErrors).toEqual([])
+    } finally {
+      await run.context.close()
+    }
+  }
+
+  // 5: Genuine membership revocation (HTTP 403 Membership required) during recovery signs out cleanly with zero Batch 2 write
+  {
+    const accountId = (
+      await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+        { name: `R4 Membership Revoked ${runTag}`, notes: '' },
+      ])
+    ).rows[0].id
+    const run = await openClockedHoldRun()
+    try {
+      let batchCalls = 0
+      let refreshCalls = 0
+      let revokeSnapshot = false
+      run.page.on('request', (req) => {
+        if (req.url().includes('/rest/v1/rpc/glossary_batch_v2')) batchCalls += 1
+      })
+      await run.page.route('**/auth/v1/token**', async (route) => {
+        if (!route.request().url().includes('grant_type=refresh_token')) {
+          return route.fallback()
+        }
+        refreshCalls += 1
+        if (refreshCalls === 1) {
+          await run.page.clock.setSystemTime(run.t0 + 3750_000)
+          return route.fulfill({ status: 503, json: { message: 'Transient 503 before revocation' } })
+        }
+        return route.fallback()
+      })
+      await run.page.route('**/rest/v1/rpc/glossary_snapshot_v2', async (route) => {
+        if (revokeSnapshot) {
+          revokeSnapshot = false
+          return route.fulfill({
+            status: 403,
+            json: { code: '42501', message: 'Membership required' },
+          })
+        }
+        return route.fallback()
+      })
+
+      await run.page.goto('/')
+      await field(run.page, 'Email').fill('alex@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await field(run.page, 'Account').selectOption(accountId)
+
+      await button(run.page, 'Import').click()
+      const dlg = modal(run.page)
+      const rows = [
+        'Source\tTarget\tProduct\tCategory\tPart of Speech\tNotes',
+        ...Array.from(
+          { length: 251 },
+          (_, i) => `R4Rev403_${i}\tR4Rev403Tgt_${i}\tAll\t\tNoun\tCtx ${i}`,
+        ),
+      ]
+      await dlg.locator('input[type=file]').setInputFiles({
+        name: 'r4_revoked_403.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('\uFEFF' + rows.join('\n'), 'utf8'),
+      })
+      await run.page.evaluate(() => {
+        window.__ugHoldPattern = '/rpc/glossary_batch_v2'
+      })
+      await button(dlg, 'Confirm import (251)').click()
+      await run.page.waitForFunction(() => window.__ugHeld === true)
+      await run.page.clock.setSystemTime(run.t0 + 3700_000)
+      const failedRefresh = run.page.waitForResponse(
+        (res) => res.url().includes('grant_type=refresh_token') && res.status() === 503,
+      )
+      await run.page.evaluate(() => window.__ugRelease?.())
+      await (await failedRefresh).finished()
+      await expect(button(dlg, 'Resume remaining (1)')).toBeEnabled()
+
+      // Advance past cooldown; genuine membership revocation on recovery snapshot signs out immediately
+      await run.page.clock.setSystemTime(run.t0 + 3860_000)
+      revokeSnapshot = true
+      await button(dlg, 'Resume remaining (1)').click()
+      await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+      await expect(run.page.getByRole('alert')).toContainText(/Access denied/)
+      expect(batchCalls).toBe(1)
+      expect(await dbStats(accountId)).toEqual({ entries: 250, distinct_entries: 250, by_a: 250, by_b: 0 })
+      expect(run.pageErrors).toEqual([])
+    } finally {
+      await run.context.close()
+    }
+  }
 })

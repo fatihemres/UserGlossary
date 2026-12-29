@@ -105,7 +105,9 @@ export function CategoriesDialog({ session, categories, online, close, refresh }
       if (!mountedRef.current || !isAuthSessionActive(session)) return
       refresh()
     } catch (err) {
-      if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
+      setBusy(false)
+      if (isStaleSessionError(err)) return
       const msg = (err as { message?: unknown })?.message
       if (view.mode === 'archive' && msg === 'Active dependents' && !needsReassign) {
         setNeedsReassign(true)
@@ -114,7 +116,6 @@ export function CategoriesDialog({ session, categories, online, close, refresh }
       } else {
         setError(explain(err))
       }
-      setBusy(false)
     }
   }
 
