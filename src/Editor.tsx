@@ -39,7 +39,14 @@ import {
   canSoftDeleteEntry,
   writableProductScope,
 } from './domain/permissions'
-import { explain, read, write } from './api'
+import {
+  explain,
+  isAuthSessionActive,
+  isStaleSessionError,
+  read,
+  write,
+  type AuthSessionBinding,
+} from './api'
 import { CategoriesDialog } from './CategoriesDialog'
 import { ProvenanceControl } from './ProvenanceControl'
 import { IconButton, suppressNextDialogCancel, consumeDialogCancelSuppression } from './Tooltip'
@@ -166,6 +173,7 @@ type RequestScope = {
 export type Edit = { kind: 'term'; row?: Entry } | { kind: 'account' | 'product'; row?: Named }
 type Props = {
   sessionId?: number
+  session: AuthSessionBinding
   edit: Edit
   profile: MemberProfile
   data: Snapshot
@@ -188,6 +196,7 @@ type Props = {
 
 export function Editor({
   sessionId = 0,
+  session,
   edit,
   profile,
   data,
@@ -346,15 +355,19 @@ export function Editor({
         : remoteData
     const baselineRevision = baselineSnapshot?.revision ?? data.revision
 
-    const fresh = await read({
-      accountId: targetAccountId,
-      productId: null,
-      sourceLocale: scope.sourceLocale,
-      targetLocale: scope.targetLocale,
-    })
-    // Discard late or out-of-order responses if editor closed, switched accounts, or adopted a newer snapshot.
+    const fresh = await read(
+      {
+        accountId: targetAccountId,
+        productId: null,
+        sourceLocale: scope.sourceLocale,
+        targetLocale: scope.targetLocale,
+      },
+      session,
+    )
+    // Discard late or out-of-order responses if editor closed, session changed, switched accounts, or adopted a newer snapshot.
     if (
       !mountedRef.current ||
+      !isAuthSessionActive(session) ||
       catSeq !== categoryReqRef.current ||
       snapSeq !== snapshotReqRef.current ||
       accountIdRef.current !== targetAccountId
@@ -414,14 +427,18 @@ export function Editor({
     setLoadError('')
     setRecoveryNotice('')
     try {
-      const fresh = await read({
-        accountId: targetAccountId,
-        productId: null,
-        sourceLocale: scope.sourceLocale,
-        targetLocale: scope.targetLocale,
-      })
+      const fresh = await read(
+        {
+          accountId: targetAccountId,
+          productId: null,
+          sourceLocale: scope.sourceLocale,
+          targetLocale: scope.targetLocale,
+        },
+        session,
+      )
       if (
         !mountedRef.current ||
+        !isAuthSessionActive(session) ||
         snapSeq !== snapshotReqRef.current ||
         catSeq !== categoryReqRef.current ||
         (isTerm && accountIdRef.current !== targetAccountId)
@@ -503,17 +520,30 @@ export function Editor({
         setRecoveryNotice('Loaded latest glossary state. Your draft has been preserved.')
       }
     } catch (err) {
-      if (!mountedRef.current || snapSeq !== snapshotReqRef.current) return
+      if (
+        !mountedRef.current ||
+        !isAuthSessionActive(session) ||
+        isStaleSessionError(err) ||
+        snapSeq !== snapshotReqRef.current
+      )
+        return
       setError(explain(err))
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && isAuthSessionActive(session)) {
         setRecoveringSeq((cur) => (cur === snapSeq ? null : cur))
       }
     }
   }
 
   async function createInlineCategory() {
-    if (inlineCatBusy || !canCreateCategory || !networkOnline || !navigator.onLine) return
+    if (
+      inlineCatBusy ||
+      !canCreateCategory ||
+      !networkOnline ||
+      !navigator.onLine ||
+      !isAuthSessionActive(session)
+    )
+      return
     const trimmedName = inlineCatName.trim()
     const trimmedNotes = inlineCatNotes.trim()
     if (!trimmedName || !validField(trimmedName, 100) || !validField(trimmedNotes)) {
@@ -525,13 +555,18 @@ export function Editor({
     setInlineCatError('')
     setInlineCatNotice('')
     try {
-      const createdId = await write('category', 'create', {
-        name: trimmedName,
-        notes: trimmedNotes,
-      })
-      if (!mountedRef.current) return
+      const createdId = await write(
+        'category',
+        'create',
+        {
+          name: trimmedName,
+          notes: trimmedNotes,
+        },
+        session,
+      )
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
       const nextCats = await refreshCategoriesInPlace(createdId)
-      if (!mountedRef.current) return
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
       // If user switched accounts while category creation was in flight, keep the newly
       // created category available without clobbering the destination account snapshot.
       const created = nextCats?.find((c) => c.id === createdId)
@@ -569,10 +604,10 @@ export function Editor({
       setInlineCatNotes('')
       setInlineCatNotice(`Category "${created?.name ?? trimmedName}" created and selected.`)
     } catch (err) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
       setInlineCatError(explain(err))
     } finally {
-      if (mountedRef.current) setInlineCatBusy(false)
+      if (mountedRef.current && isAuthSessionActive(session)) setInlineCatBusy(false)
     }
   }
 
@@ -613,13 +648,17 @@ export function Editor({
     }
     setLoadingAccountSeq(snapSeq)
     try {
-      const next = await read({
-        accountId: nextAccountId,
-        productId: null,
-        sourceLocale: scope.sourceLocale,
-        targetLocale: scope.targetLocale,
-      })
-      if (!mountedRef.current || snapSeq !== snapshotReqRef.current) return
+      const next = await read(
+        {
+          accountId: nextAccountId,
+          productId: null,
+          sourceLocale: scope.sourceLocale,
+          targetLocale: scope.targetLocale,
+        },
+        session,
+      )
+      if (!mountedRef.current || !isAuthSessionActive(session) || snapSeq !== snapshotReqRef.current)
+        return
       onRevisionObserved?.(next.revision)
       if (next.accountId !== nextAccountId) {
         setLoadError('This account is no longer available. Close and refresh before trying again.')
@@ -827,6 +866,7 @@ export function Editor({
       !destinationReady ||
       !networkOnline ||
       !navigator.onLine ||
+      !isAuthSessionActive(session) ||
       (archive ? !online : invalid)
     )
       return
@@ -847,11 +887,12 @@ export function Editor({
         kind,
         archive ? 'archive' : row ? 'edit' : 'create',
         archive ? identity : item,
+        session,
       )
-      if (!mountedRef.current) return
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
       saved(kind, id, archive)
     } catch (err) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
       const msg = explain(err)
       setError(msg)
       if (/changed|review|stale|conflict/i.test(msg)) {
@@ -1439,6 +1480,7 @@ export function Editor({
       </form>
       {manageCatsOpen && canCreateCategory && (
         <CategoriesDialog
+          session={session}
           categories={activeCategories}
           online={networkOnline}
           close={() => setManageCatsOpen(false)}

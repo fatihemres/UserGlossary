@@ -1,7 +1,17 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { Dialog } from './Editor'
 import { ProvenanceControl } from './ProvenanceControl'
-import { batch, read, records, explain, write } from './api'
+import {
+  batch,
+  explain,
+  isAuthSessionActive,
+  isStaleSessionError,
+  read,
+  records,
+  StaleSessionError,
+  write,
+  type AuthSessionBinding,
+} from './api'
 import { parseFile } from './formats'
 import { headers, maxBatchRows, maxBytes, maxRows, type Grid } from './formats/common'
 import { parseDelimited } from './formats/text'
@@ -65,6 +75,7 @@ export type Mode = 'import' | 'archive' | 'move' | 'trash' | 'history'
 type Props = {
   mode: Mode
   userId: string
+  session: AuthSessionBinding
   profile: MemberProfile
   scope: Scope
   data: Snapshot
@@ -107,6 +118,193 @@ const SECONDARY_MAPPING_INDICES = [
   FIELD_INDEX.targetLocale,
 ]
 const PREVIEW_PAGE_SIZE = 100
+const CONFLICT_PAGE_SIZE = 10
+
+function conflictReviewToken(item: ReviewedConflictItem): string {
+  return `${item.key}\0${item.fingerprint}`
+}
+
+function ConflictReviewPanel({
+  conflicts,
+  reviewKey,
+  headingLabel,
+  listLabel,
+  checkboxLabel,
+  accepted,
+  disabled,
+  productName,
+  onAcceptChange,
+}: {
+  conflicts: readonly ReviewedConflictItem[]
+  reviewKey: string
+  headingLabel: string
+  listLabel: string
+  checkboxLabel: string
+  accepted: boolean
+  disabled?: boolean
+  productName: (id: string | null) => string
+  onAcceptChange: (checked: boolean, reviewedConflicts: readonly ReviewedConflictItem[]) => void
+}) {
+  const [navState, setNavState] = useState<{
+    key: string
+    page: number
+    showAll: boolean
+    viewed: ReadonlySet<string>
+  }>(() => ({
+    key: reviewKey,
+    page: 0,
+    showAll: false,
+    viewed: new Set(conflicts.slice(0, CONFLICT_PAGE_SIZE).map(conflictReviewToken)),
+  }))
+
+  const activeState =
+    navState.key === reviewKey
+      ? navState
+      : {
+          key: reviewKey,
+          page: 0,
+          showAll: false,
+          viewed: new Set(conflicts.slice(0, CONFLICT_PAGE_SIZE).map(conflictReviewToken)),
+        }
+
+  const total = conflicts.length
+  const totalPages = Math.max(1, Math.ceil(total / CONFLICT_PAGE_SIZE))
+  const page = Math.min(activeState.page, totalPages - 1)
+  const start = activeState.showAll ? 0 : page * CONFLICT_PAGE_SIZE
+  const end = activeState.showAll ? total : Math.min(total, start + CONFLICT_PAGE_SIZE)
+  const visibleConflicts = activeState.showAll ? conflicts : conflicts.slice(start, end)
+
+  const viewedTokens = new Set(activeState.viewed)
+  for (const item of visibleConflicts) viewedTokens.add(conflictReviewToken(item))
+  const viewedCount = conflicts.reduce(
+    (acc, item) => acc + (viewedTokens.has(conflictReviewToken(item)) ? 1 : 0),
+    0,
+  )
+  const allInspected = total > 0 && viewedCount === total
+
+  function goToPage(nextPage: number) {
+    const clamped = Math.max(0, Math.min(totalPages - 1, nextPage))
+    const nextStart = clamped * CONFLICT_PAGE_SIZE
+    const nextSlice = conflicts.slice(nextStart, nextStart + CONFLICT_PAGE_SIZE)
+    const nextViewed = new Set(viewedTokens)
+    for (const item of nextSlice) nextViewed.add(conflictReviewToken(item))
+    setNavState({
+      key: reviewKey,
+      page: clamped,
+      showAll: false,
+      viewed: nextViewed,
+    })
+  }
+
+  function toggleShowAll() {
+    const nextShowAll = !activeState.showAll
+    const nextViewed = new Set(viewedTokens)
+    if (nextShowAll) {
+      for (const item of conflicts) nextViewed.add(conflictReviewToken(item))
+    }
+    setNavState({
+      key: reviewKey,
+      page,
+      showAll: nextShowAll,
+      viewed: nextViewed,
+    })
+  }
+
+  return (
+    <section className="conflict-review-panel" aria-label={headingLabel}>
+      <div className="conflict-review-head">
+        <strong>
+          {headingLabel} ({total.toLocaleString()})
+        </strong>
+        <span className="conflict-review-range">
+          {activeState.showAll || totalPages === 1
+            ? `Showing all ${total.toLocaleString()} of ${total.toLocaleString()}`
+            : `Showing ${(start + 1).toLocaleString()}–${end.toLocaleString()} of ${total.toLocaleString()} (Page ${page + 1} of ${totalPages})`}
+        </span>
+      </div>
+      <ul className="conflict-list" aria-label={listLabel} tabIndex={0}>
+        {visibleConflicts.map((c) => (
+          <li key={c.key} className="conflict-item">
+            <div className="conflict-incoming">
+              <strong dir="auto">
+                <bdi>{c.source}</bdi>
+              </strong>{' '}
+              →{' '}
+              <span dir="auto">
+                <bdi>{c.target}</bdi>
+              </span>{' '}
+              <span className="conflict-meta">
+                (Scope: {productName(c.productId)} · Note:{' '}
+                <bdi>{c.notes.trim() ? c.notes : '(no note)'}</bdi>)
+              </span>
+            </div>
+            <div className="conflict-alternatives">
+              <span className="conflict-alt-label">Conflicts with:</span>
+              {c.alternatives.map((a, idx) => (
+                <div
+                  key={a.id ? `${a.id}:${a.revision}` : `${idx}:${a.target}:${a.notes}`}
+                  className="conflict-alt-row"
+                >
+                  <bdi>“{a.target}”</bdi>{' '}
+                  <span className="conflict-meta">
+                    · Scope: {productName(a.productId)} · Note:{' '}
+                    <bdi>{a.notes.trim() ? a.notes : '(no note)'}</bdi>
+                  </span>
+                </div>
+              ))}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {totalPages > 1 && (
+        <div className="conflict-pagination" role="group" aria-label="Conflict review pages">
+          {!activeState.showAll && (
+            <>
+              <button
+                type="button"
+                disabled={disabled || page === 0}
+                onClick={() => goToPage(page - 1)}
+              >
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={disabled || page >= totalPages - 1}
+                onClick={() => goToPage(page + 1)}
+              >
+                Next
+              </button>
+            </>
+          )}
+          <button type="button" disabled={disabled} onClick={toggleShowAll}>
+            {activeState.showAll
+              ? 'Show paginated'
+              : `Show all (${total.toLocaleString()})`}
+          </button>
+        </div>
+      )}
+      {!allInspected && (
+        <p className="field-hint" role="status">
+          Inspect all {total.toLocaleString()} contextual conflicts before approving (
+          {viewedCount.toLocaleString()} of {total.toLocaleString()} viewed). Use Next or Show all
+          to review remaining conflicts.
+        </p>
+      )}
+      <label className="checkbox-inline">
+        <input
+          type="checkbox"
+          disabled={disabled || !allInspected}
+          checked={accepted && allInspected}
+          onChange={(e) => {
+            const checked = e.target.checked && allInspected
+            onAcceptChange(checked, checked ? conflicts : [])
+          }}
+        />
+        {checkboxLabel}
+      </label>
+    </section>
+  )
+}
 
 type PreviewFilter =
   | 'all'
@@ -121,6 +319,7 @@ type PreviewFilter =
 export function Management({
   mode,
   userId,
+  session,
   profile,
   scope,
   data,
@@ -204,7 +403,10 @@ export function Management({
   const [resumeNote, setResumeNote] = useState('')
   const [resumeNeedsReview, setResumeNeedsReview] = useState(false)
   const [pendingResumeConflicts, setPendingResumeConflicts] = useState<ReviewedConflictItem[]>([])
-  const cancelRequested = useRef(false)
+  const [resumeReviewVersion, setResumeReviewVersion] = useState(0)
+  // Keep intentional user Stop completely distinct from terminal mount/session disposal.
+  const stopRequested = useRef(false)
+  const disposed = useRef(false)
   const approvedConflictsRef = useRef<Map<string, string>>(new Map())
   const pendingImportTerms = useRef<Term[]>([])
   const pendingMergeItems = useRef<CustomerMergeItem[]>([])
@@ -213,33 +415,44 @@ export function Management({
   const activeData = partialSnapshot ?? data
   const account = activeData.accounts.find((a) => a.id === scope.accountId)!
 
+  const isOperationActive = (opSession: AuthSessionBinding) =>
+    !disposed.current && isAuthSessionActive(opSession)
+
   const setImportActiveRef = useRef(setImportActive)
   useEffect(() => {
     setImportActiveRef.current = setImportActive
   }, [setImportActive])
 
   useEffect(() => {
+    disposed.current = false
     return () => {
-      cancelRequested.current = true
+      disposed.current = true
       setImportActiveRef.current?.(false)
     }
   }, [])
 
   useEffect(() => {
-    if (!online || (mode !== 'trash' && !history)) return
+    if (!online || (mode !== 'trash' && !history) || !isAuthSessionActive(session)) return
     let active = true
     setList(undefined)
-    records({ ...scope, accountId: scope.accountId || null, entryId: history, catalog })
+    records({ ...scope, accountId: scope.accountId || null, entryId: history, catalog }, session)
       .then((rows) => {
-        if (active) setList(rows)
+        if (active && !disposed.current && isAuthSessionActive(session)) setList(rows)
       })
       .catch((e) => {
-        if (active) setError(explain(e))
+        if (
+          active &&
+          !disposed.current &&
+          isAuthSessionActive(session) &&
+          !isStaleSessionError(e)
+        ) {
+          setError(explain(e))
+        }
       })
     return () => {
       active = false
     }
-  }, [mode, scope, history, catalog, online])
+  }, [mode, scope, history, catalog, online, session])
 
   function resetReviewState() {
     setAccepted(false)
@@ -254,6 +467,8 @@ export function Management({
   }
 
   async function parse(file?: File) {
+    const opSession = session
+    if (!isOperationActive(opSession)) return
     const current = ++generation.current
     setGrid(undefined)
     resetReviewState()
@@ -267,17 +482,17 @@ export function Management({
       if (!file && new TextEncoder().encode(paste).length > maxBytes)
         throw new Error('Paste up to 16 MiB.')
       const result = file ? await parseFile(file) : parseDelimited(paste, '\t', header, 'tsv')
-      if (generation.current === current) {
+      if (generation.current === current && isOperationActive(opSession)) {
         setGrid(result)
         const nextMap = mapping(result, scope)
         setMap(nextMap)
         setPreserveFileProvenance(nextMap[FIELD_INDEX.provenance] >= 0)
       }
     } catch (e) {
-      if (generation.current === current)
+      if (generation.current === current && isOperationActive(opSession))
         setError(e instanceof Error ? e.message : 'Could not parse the glossary.')
     } finally {
-      if (generation.current === current) setBusy(false)
+      if (generation.current === current && isOperationActive(opSession)) setBusy(false)
     }
   }
 
@@ -531,6 +746,7 @@ export function Management({
   async function ensureCategories(
     proposed: ProposedCategory[],
     currentSnapshot: Snapshot,
+    opSession: AuthSessionBinding,
   ): Promise<{ categoryMap: Map<string, string>; nextRevision: number }> {
     const categoryMap = new Map<string, string>()
     for (const c of currentSnapshot.categories ?? []) {
@@ -538,15 +754,21 @@ export function Management({
     }
     let nextRevision = currentSnapshot.revision
     for (const item of proposed) {
+      if (!isOperationActive(opSession)) throw new StaleSessionError()
       if (categoryMap.has(item.key)) continue
       try {
-        const id = await write('category', 'create', { name: item.name, notes: '' })
+        const id = await write('category', 'create', { name: item.name, notes: '' }, opSession)
+        if (!isOperationActive(opSession)) throw new StaleSessionError()
         categoryMap.set(item.key, id)
         nextRevision += 1
       } catch (err) {
+        if (!isOperationActive(opSession) || isStaleSessionError(err)) {
+          throw new StaleSessionError()
+        }
         const code = (err as { code?: string })?.code
         if (code === '23505') {
-          const fresh = await read(scope)
+          const fresh = await read(scope, opSession)
+          if (!isOperationActive(opSession)) throw new StaleSessionError()
           for (const c of fresh.categories ?? []) {
             categoryMap.set(foldCategory(c.name), c.id)
           }
@@ -565,6 +787,7 @@ export function Management({
         throw err
       }
     }
+    if (!isOperationActive(opSession)) throw new StaleSessionError()
     return { categoryMap, nextRevision }
   }
 
@@ -573,13 +796,15 @@ export function Management({
     startRevision: number,
     skippedExisting: number,
     reviewedFlag: boolean,
+    opSession: AuthSessionBinding,
   ) {
+    if (!isOperationActive(opSession)) return
     activeImportKind.current = 'create'
     setBusy(true)
     setError('')
     setResumeNote('')
     setCancelling(false)
-    cancelRequested.current = false
+    stopRequested.current = false
     setImportActiveRef.current?.(true)
 
     try {
@@ -589,13 +814,17 @@ export function Management({
         reviewed: reviewedFlag,
         terms: termsToCommit,
         skippedExisting,
-        isCancelled: () => cancelRequested.current,
+        isCancelled: () => stopRequested.current,
+        isDisposed: () => !isOperationActive(opSession),
         isOnline: () => navigator.onLine,
-        submitBatch: (ctx, chunk) => batch('create', ctx, chunk),
+        submitBatch: (ctx, chunk) => batch('create', ctx, chunk, opSession),
         explainError: explain,
-        onProgress: (p) => setProgress(p),
+        onProgress: (p) => {
+          if (isOperationActive(opSession)) setProgress(p)
+        },
       })
 
+      if (result.status === 'disposed' || !isOperationActive(opSession)) return
       if (result.status === 'completed') {
         refresh()
         return
@@ -603,8 +832,10 @@ export function Management({
       setBusy(false)
       if (result.lastError) setError(result.lastError)
     } finally {
-      setImportActiveRef.current?.(false)
-      setCancelling(false)
+      if (isOperationActive(opSession)) {
+        setImportActiveRef.current?.(false)
+        setCancelling(false)
+      }
     }
   }
 
@@ -613,13 +844,15 @@ export function Management({
     startRevision: number,
     skippedExisting: number,
     reviewedFlag: boolean,
+    opSession: AuthSessionBinding,
   ) {
+    if (!isOperationActive(opSession)) return
     activeImportKind.current = 'merge_customer'
     setBusy(true)
     setError('')
     setResumeNote('')
     setCancelling(false)
-    cancelRequested.current = false
+    stopRequested.current = false
     setImportActiveRef.current?.(true)
 
     try {
@@ -629,13 +862,17 @@ export function Management({
         reviewed: reviewedFlag,
         items: mergeItems,
         skippedExisting,
-        isCancelled: () => cancelRequested.current,
+        isCancelled: () => stopRequested.current,
+        isDisposed: () => !isOperationActive(opSession),
         isOnline: () => navigator.onLine,
-        submitBatch: (ctx, chunk) => batch('merge_customer', ctx, chunk),
+        submitBatch: (ctx, chunk) => batch('merge_customer', ctx, chunk, opSession),
         explainError: explain,
-        onProgress: (p) => setProgress(p),
+        onProgress: (p) => {
+          if (isOperationActive(opSession)) setProgress(p)
+        },
       })
 
+      if (result.status === 'disposed' || !isOperationActive(opSession)) return
       if (result.status === 'completed') {
         refresh()
         return
@@ -643,36 +880,59 @@ export function Management({
       setBusy(false)
       if (result.lastError) setError(result.lastError)
     } finally {
-      setImportActiveRef.current?.(false)
-      setCancelling(false)
+      if (isOperationActive(opSession)) {
+        setImportActiveRef.current?.(false)
+        setCancelling(false)
+      }
     }
   }
 
   async function confirmPermanentDelete() {
-    if (!permDelete || !permDeleteConfirmed || !canPermanentDelete || !online || !navigator.onLine || busy)
+    const opSession = session
+    if (
+      !permDelete ||
+      !permDeleteConfirmed ||
+      !canPermanentDelete ||
+      !online ||
+      !navigator.onLine ||
+      busy ||
+      !isOperationActive(opSession)
+    )
       return
     setBusy(true)
     setError('')
     try {
-      await write('term', 'permanent_delete', {
-        id: permDelete.id,
-        revision: permDelete.revision,
-        confirmPermanentDelete: true,
-      })
+      await write(
+        'term',
+        'permanent_delete',
+        {
+          id: permDelete.id,
+          revision: permDelete.revision,
+          confirmPermanentDelete: true,
+        },
+        opSession,
+      )
+      if (!isOperationActive(opSession)) return
       setPermDelete(undefined)
       setPermDeleteConfirmed(false)
       setBusy(false)
       // Reload Recycle Bin list and refresh workspace revision
-      const fresh = await records({ ...scope, accountId: scope.accountId || null, catalog: false })
+      const fresh = await records(
+        { ...scope, accountId: scope.accountId || null, catalog: false },
+        opSession,
+      )
+      if (!isOperationActive(opSession)) return
       setList(fresh)
     } catch (e) {
+      if (!isOperationActive(opSession) || isStaleSessionError(e)) return
       setError(explain(e))
       setBusy(false)
     }
   }
 
   async function submit() {
-    if (!online || !navigator.onLine || busy) return
+    const opSession = session
+    if (!online || !navigator.onLine || busy || !isOperationActive(opSession)) return
     if (mode === 'import') {
       if (isCustomerMerge) {
         if (!canWriteCustomerGlossary) {
@@ -701,17 +961,29 @@ export function Management({
           const { categoryMap, nextRevision } = await ensureCategories(
             finalPlan.proposedCategories,
             activeData,
+            opSession,
           )
+          if (!isOperationActive(opSession)) return
           const resolvedItems = resolveMergeItemCategories(finalPlan.commitItems, categoryMap)
-          approvedConflictsRef.current = accepted
-            ? toConflictMap(computeMergeConflicts(resolvedItems, activeData))
-            : new Map()
+          const actualConflicts = computeMergeConflicts(resolvedItems, activeData)
+          if (
+            actualConflicts.length > 0 &&
+            (!accepted || hasUnapprovedConflicts(actualConflicts, approvedConflictsRef.current))
+          ) {
+            setImportActiveRef.current?.(false)
+            setAccepted(false)
+            approvedConflictsRef.current = new Map()
+            setError('Confirm review of all contextual alternatives before importing.')
+            setBusy(false)
+            return
+          }
           setPendingResumeConflicts([])
           setResumeNeedsReview(false)
           setExcludedCountAtCommit(excludeInvalid ? finalPlan.counts.invalid : 0)
           pendingMergeItems.current = resolvedItems
-          await executeMergeImport(resolvedItems, nextRevision, 0, accepted)
+          await executeMergeImport(resolvedItems, nextRevision, 0, accepted, opSession)
         } catch (err) {
+          if (!isOperationActive(opSession) || isStaleSessionError(err)) return
           setImportActiveRef.current?.(false)
           setError(explain(err))
           setBusy(false)
@@ -740,17 +1012,29 @@ export function Management({
         const { categoryMap, nextRevision } = await ensureCategories(
           finalCheck.proposedCategories,
           activeData,
+          opSession,
         )
+        if (!isOperationActive(opSession)) return
         const resolvedTerms = resolveTermCategories(finalCheck.validTerms, categoryMap)
-        approvedConflictsRef.current = accepted
-          ? toConflictMap(computeCreateConflicts(resolvedTerms, activeData))
-          : new Map()
+        const actualConflicts = computeCreateConflicts(resolvedTerms, activeData)
+        if (
+          actualConflicts.length > 0 &&
+          (!accepted || hasUnapprovedConflicts(actualConflicts, approvedConflictsRef.current))
+        ) {
+          setImportActiveRef.current?.(false)
+          setAccepted(false)
+          approvedConflictsRef.current = new Map()
+          setError('Confirm review of all contextual alternatives before importing.')
+          setBusy(false)
+          return
+        }
         setPendingResumeConflicts([])
         setResumeNeedsReview(false)
         setExcludedCountAtCommit(excludeInvalid ? finalCheck.rejected.length : 0)
         pendingImportTerms.current = resolvedTerms
-        await executeCreateImport(resolvedTerms, nextRevision, 0, accepted)
+        await executeCreateImport(resolvedTerms, nextRevision, 0, accepted, opSession)
       } catch (err) {
+        if (!isOperationActive(opSession) || isStaleSessionError(err)) return
         setImportActiveRef.current?.(false)
         setError(explain(err))
         setBusy(false)
@@ -761,22 +1045,31 @@ export function Management({
     setError('')
     try {
       if (restore?.kind)
-        await write(restore.kind, 'restore', { id: restore.id, revision: restore.revision })
+        await write(
+          restore.kind,
+          'restore',
+          { id: restore.id, revision: restore.revision },
+          opSession,
+        )
       else
         await batch(
           op,
           { ...scope, destination: dest || null, revision: activeData.revision, reviewed: accepted },
           items.map((t) => ({ id: (t as Entry).id, revision: (t as Entry).revision })),
+          opSession,
         )
+      if (!isOperationActive(opSession)) return
       refresh()
     } catch (e) {
+      if (!isOperationActive(opSession) || isStaleSessionError(e)) return
       setError(explain(e) + ' Refresh before retrying.')
       setBusy(false)
     }
   }
 
   async function resumeImport() {
-    if (!navigator.onLine || busy) return
+    const opSession = session
+    if (!navigator.onLine || busy || !isOperationActive(opSession)) return
     const isMergeResume = activeImportKind.current === 'merge_customer'
     if (isMergeResume && !pendingMergeItems.current.length) return
     if (!isMergeResume && !pendingImportTerms.current.length) return
@@ -784,7 +1077,8 @@ export function Management({
     setError('')
     setResumeNote('')
     try {
-      const fresh = await read(scope)
+      const fresh = await read(scope, opSession)
+      if (!isOperationActive(opSession)) return
       if (fresh.accountId !== scope.accountId) {
         setError('Destination account is no longer available. Close and refresh the workspace.')
         setBusy(false)
@@ -814,6 +1108,7 @@ export function Management({
           setAccepted(false)
           approvedConflictsRef.current = new Map()
           setPendingResumeConflicts(reconciled.conflicts)
+          setResumeReviewVersion((v) => v + 1)
           setResumeNeedsReview(true)
           setError(
             'New or changed contextual alternatives appeared while paused. Review them above, confirm approval, and click Resume remaining.',
@@ -828,11 +1123,13 @@ export function Management({
             `Verified against latest glossary: ${reconciled.alreadySaved.length.toLocaleString()} already-applied change(s) skipped safely; applying ${reconciled.remaining.length.toLocaleString()} remaining.`,
           )
         }
+        if (!isOperationActive(opSession)) return
         await executeMergeImport(
           reconciled.remaining,
           fresh.revision,
           reconciled.alreadySaved.length,
           reconciled.hasConflicts && accepted,
+          opSession,
         )
         return
       }
@@ -859,6 +1156,7 @@ export function Management({
         setAccepted(false)
         approvedConflictsRef.current = new Map()
         setPendingResumeConflicts(reconciled.conflicts)
+        setResumeReviewVersion((v) => v + 1)
         setResumeNeedsReview(true)
         setError(
           'New or changed contextual alternatives appeared in the glossary while paused. Review them above, confirm approval, and click Resume remaining.',
@@ -873,13 +1171,16 @@ export function Management({
           `Verified against latest glossary: ${reconciled.alreadySaved.length.toLocaleString()} already-saved term(s) skipped safely; importing ${reconciled.remaining.length.toLocaleString()} remaining.`,
         )
       }
+      if (!isOperationActive(opSession)) return
       await executeCreateImport(
         reconciled.remaining,
         fresh.revision,
         reconciled.alreadySaved.length,
         reconciled.hasConflicts && accepted,
+        opSession,
       )
     } catch (e) {
+      if (!isOperationActive(opSession) || isStaleSessionError(e)) return
       setError(`Could not reconcile with latest glossary: ${explain(e)}`)
       setBusy(false)
     }
@@ -896,6 +1197,36 @@ export function Management({
   const isImporting = mode === 'import' && progress?.status === 'running'
   const isPausedPartial =
     mode === 'import' && (progress?.status === 'cancelled' || progress?.status === 'failed')
+
+  const initialConflicts = useMemo<ReviewedConflictItem[]>(() => {
+    if (mode !== 'import' || !effectiveConflict || isImporting || isPausedPartial) return []
+    if (mergePlan) return computeMergeConflicts(mergePlan.commitItems, activeData)
+    const terms = revalidation?.validTerms ?? []
+    return computeCreateConflicts(terms, activeData)
+  }, [mode, effectiveConflict, isImporting, isPausedPartial, mergePlan, revalidation, activeData])
+
+  const initialConflictReviewKey = useMemo(
+    () =>
+      initialConflicts.length === 0
+        ? ''
+        : `initial:${initialConflicts.map(conflictReviewToken).join('\n')}`,
+    [initialConflicts],
+  )
+  const prevInitialConflictKeyRef = useRef(initialConflictReviewKey)
+  useEffect(() => {
+    if (isImporting || isPausedPartial) return
+    if (prevInitialConflictKeyRef.current !== initialConflictReviewKey) {
+      prevInitialConflictKeyRef.current = initialConflictReviewKey
+      setAccepted(false)
+      approvedConflictsRef.current = new Map()
+    }
+  }, [initialConflictReviewKey, isImporting, isPausedPartial])
+
+  const resumeConflictReviewKey = useMemo(
+    () =>
+      `resume:${resumeReviewVersion}:${pendingResumeConflicts.map(conflictReviewToken).join('\n')}`,
+    [resumeReviewVersion, pendingResumeConflicts],
+  )
 
   function handleClose() {
     if (busy) return
@@ -1368,38 +1699,24 @@ export function Management({
                 remaining items without creating duplicates.
               </p>
             )}
-            {resumeNeedsReview && (
+            {resumeNeedsReview && pendingResumeConflicts.length > 0 && (
               <div className="resume-conflicts">
-                {pendingResumeConflicts.length > 0 && (
-                  <ul className="conflict-list" aria-label="Updated contextual conflicts">
-                    {pendingResumeConflicts.slice(0, 8).map((c) => (
-                      <li key={c.key}>
-                        <strong>{c.source}</strong> → {c.target} ({name(c.productId)}) conflicts
-                        with {c.alternatives.map((a) => `“${a.target}”`).join(', ')}
-                      </li>
-                    ))}
-                    {pendingResumeConflicts.length > 8 && (
-                      <li>
-                        …and {(pendingResumeConflicts.length - 8).toLocaleString()} more
-                        conflicting entry(s).
-                      </li>
-                    )}
-                  </ul>
-                )}
-                <label className="checkbox-inline">
-                  <input
-                    type="checkbox"
-                    checked={accepted}
-                    onChange={(e) => {
-                      const checked = e.target.checked
-                      setAccepted(checked)
-                      approvedConflictsRef.current = checked
-                        ? toConflictMap(pendingResumeConflicts)
-                        : new Map()
-                    }}
-                  />
-                  I reviewed the updated contextual alternatives.
-                </label>
+                <ConflictReviewPanel
+                  conflicts={pendingResumeConflicts}
+                  reviewKey={resumeConflictReviewKey}
+                  headingLabel="Updated contextual conflicts"
+                  listLabel="Updated contextual conflicts"
+                  checkboxLabel="I reviewed the updated contextual alternatives."
+                  accepted={accepted}
+                  disabled={busy}
+                  productName={name}
+                  onAcceptChange={(checked, reviewedConflicts) => {
+                    setAccepted(checked)
+                    approvedConflictsRef.current = checked
+                      ? toConflictMap(reviewedConflicts)
+                      : new Map()
+                  }}
+                />
               </div>
             )}
           </section>
@@ -1940,16 +2257,34 @@ export function Management({
               </p>
             )}
 
-            {effectiveConflict && (
-              <label>
-                <input
-                  type="checkbox"
-                  checked={accepted}
-                  onChange={(e) => setAccepted(e.target.checked)}
-                />{' '}
-                I reviewed the contextual alternatives.
-              </label>
-            )}
+            {effectiveConflict &&
+              (mode === 'import' && initialConflicts.length > 0 ? (
+                <ConflictReviewPanel
+                  conflicts={initialConflicts}
+                  reviewKey={initialConflictReviewKey}
+                  headingLabel="Contextual alternatives to review"
+                  listLabel="Contextual conflicts to review"
+                  checkboxLabel="I reviewed the contextual alternatives."
+                  accepted={accepted}
+                  disabled={busy}
+                  productName={name}
+                  onAcceptChange={(checked, reviewedConflicts) => {
+                    setAccepted(checked)
+                    approvedConflictsRef.current = checked
+                      ? toConflictMap(reviewedConflicts)
+                      : new Map()
+                  }}
+                />
+              ) : (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={accepted}
+                    onChange={(e) => setAccepted(e.target.checked)}
+                  />{' '}
+                  I reviewed the contextual alternatives.
+                </label>
+              ))}
           </>
         )}
         {tooBig && (
@@ -1969,7 +2304,7 @@ export function Management({
               className="danger plain"
               disabled={cancelling}
               onClick={() => {
-                cancelRequested.current = true
+                stopRequested.current = true
                 setCancelling(true)
               }}
             >

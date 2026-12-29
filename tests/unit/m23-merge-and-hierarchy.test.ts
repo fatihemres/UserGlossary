@@ -11,6 +11,8 @@ import {
   reconcileRemainingMergeItems,
   reconcileRemainingTerms,
   resolveMergeItemCategories,
+  runChunkedImport,
+  runChunkedMerge,
   toConflictMap,
 } from '../../src/domain/importBatch'
 import {
@@ -464,6 +466,172 @@ describe('M2.3 Customer Glossary Merge, Automatic Categories & Language Pair Hie
     const rCreateNew = reconcileRemainingTerms(createTerms, snapWithBetaConflict)
     expect(rCreateNew.invalidCount).toBe(0)
     expect(hasUnapprovedConflicts(rCreateNew.conflicts, initialCreateMap)).toBe(true)
+  })
+
+  it('R1: distinguishes intentional Stop from terminal disposal in chunked create and merge execution', async () => {
+    const terms = Array.from({ length: 4 }, (_, idx) => ({
+      ...scope,
+      id: '',
+      source: `Term_${idx}`,
+      target: `Hedef_${idx}`,
+      notes: `Note ${idx}`,
+      partOfSpeech: 'noun' as const,
+      provenance: 'user_contribution' as const,
+      categoryId: DEFAULT_CATEGORY_ID,
+      examples: [],
+    }))
+
+    // 1. Intentional Stop halts cleanly between batches with status='cancelled' and progress notification
+    let stopFlag = false
+    const stopStatuses: string[] = []
+    let stopBatches = 0
+    const stopped = await runChunkedImport({
+      scope,
+      startRevision: 10,
+      reviewed: false,
+      terms,
+      rowLimit: 2,
+      isCancelled: () => stopFlag,
+      isDisposed: () => false,
+      isOnline: () => true,
+      submitBatch: async () => {
+        stopBatches += 1
+        stopFlag = true
+      },
+      explainError: () => 'err',
+      onProgress: (p) => stopStatuses.push(p.status),
+    })
+    expect(stopBatches).toBe(1)
+    expect(stopped.status).toBe('cancelled')
+    expect(stopped.committedTerms).toBe(2)
+    expect(stopped.remainingTerms).toBe(2)
+    expect(stopStatuses.at(-1)).toBe('cancelled')
+
+    // 2. Terminal disposal halts immediately with status='disposed' and suppresses post-disposal progress/writes
+    let disposedFlag = false
+    const disposedEvents: string[] = []
+    let disposedBatches = 0
+    const disposedRes = await runChunkedImport({
+      scope,
+      startRevision: 10,
+      reviewed: false,
+      terms,
+      rowLimit: 2,
+      isCancelled: () => false,
+      isDisposed: () => disposedFlag,
+      isOnline: () => true,
+      submitBatch: async () => {
+        disposedBatches += 1
+        disposedFlag = true
+      },
+      explainError: () => 'err',
+      onProgress: (p) => disposedEvents.push(p.status),
+    })
+    expect(disposedBatches).toBe(1)
+    expect(disposedRes.status).toBe('disposed')
+    // Only the pre-batch 'running' notification fires; post-disposal completion/progress is suppressed
+    expect(disposedEvents).toEqual(['running'])
+
+    // 3. StaleSessionError from submitBatch in merge mode also terminates as 'disposed' without UI failure noise
+    const mergeItems = terms.map((term) => ({ mergeAction: 'create' as const, term }))
+    const mergeEvents: string[] = []
+    let mergeBatches = 0
+    const disposedMerge = await runChunkedMerge({
+      scope,
+      startRevision: 10,
+      reviewed: false,
+      items: mergeItems,
+      rowLimit: 2,
+      isCancelled: () => false,
+      isDisposed: () => false,
+      isOnline: () => true,
+      submitBatch: async () => {
+        mergeBatches += 1
+        throw Object.assign(new Error('Session changed'), { staleSession: true })
+      },
+      explainError: () => 'unexpected',
+      onProgress: (p) => mergeEvents.push(p.status),
+    })
+    expect(mergeBatches).toBe(1)
+    expect(disposedMerge.status).toBe('disposed')
+    expect(mergeEvents).toEqual(['running'])
+  })
+
+  it('R2: detects identical targets with different notes and invalidates approval on notes-only changes across multi-page conflicts', () => {
+    // 12 existing entries where entry #12 has the EXACT same target as incoming but a different note and product scope
+    const twelveExisting: Entry[] = Array.from({ length: 12 }, (_, idx) => ({
+      ...scope,
+      id: `e-r2-${idx}`,
+      revision: 1,
+      productId: idx === 11 ? mobileId : null,
+      categoryId: DEFAULT_CATEGORY_ID,
+      source: `R2Term_${idx}`,
+      target: idx === 11 ? 'Ücret' : `ExistingTarget_${idx}`,
+      partOfSpeech: 'noun',
+      provenance: 'user_contribution',
+      notes: idx === 11 ? 'Existing invoice context' : `Existing note ${idx}`,
+      examples: [],
+    }))
+    const baseSnap: Snapshot = {
+      ...snapshot,
+      revision: 40,
+      entries: [...snapshot.entries, ...twelveExisting],
+    }
+    const incomingItems = Array.from({ length: 12 }, (_, idx) => ({
+      mergeAction: 'create' as const,
+      term: {
+        ...scope,
+        id: '',
+        productId: null,
+        categoryId: DEFAULT_CATEGORY_ID,
+        source: `R2Term_${idx}`,
+        target: idx === 11 ? 'Ücret' : `IncomingTarget_${idx}`,
+        partOfSpeech: 'noun' as const,
+        provenance: 'customer_glossary' as const,
+        notes: idx === 11 ? 'Incoming battery context' : `Incoming note ${idx}`,
+        examples: [],
+      },
+    }))
+
+    const mergeConflicts = computeMergeConflicts(incomingItems, baseSnap)
+    expect(mergeConflicts).toHaveLength(12)
+    const identicalTargetConflict = mergeConflicts.find((c) => c.source === 'R2Term_11')!
+    expect(identicalTargetConflict.target).toBe('Ücret')
+    expect(identicalTargetConflict.notes).toBe('Incoming battery context')
+    expect(identicalTargetConflict.alternatives).toEqual([
+      expect.objectContaining({
+        id: 'e-r2-11',
+        productId: mobileId,
+        target: 'Ücret',
+        notes: 'Existing invoice context',
+      }),
+    ])
+
+    const approvedMap = toConflictMap(mergeConflicts)
+    expect(hasUnapprovedConflicts(mergeConflicts, approvedMap)).toBe(false)
+
+    // Notes-only change on existing alternative #12 (identical target 'Ücret', only note changes)
+    const notesOnlyChangedSnap: Snapshot = {
+      ...baseSnap,
+      revision: 41,
+      entries: baseSnap.entries.map((e) =>
+        e.id === 'e-r2-11'
+          ? { ...e, notes: 'Updated invoice context v2', revision: 2 }
+          : e,
+      ),
+    }
+    const mergeAfterNotesEdit = reconcileRemainingMergeItems(incomingItems, notesOnlyChangedSnap)
+    expect(mergeAfterNotesEdit.invalidCount).toBe(0)
+    expect(mergeAfterNotesEdit.conflicts).toHaveLength(12)
+    expect(hasUnapprovedConflicts(mergeAfterNotesEdit.conflicts, approvedMap)).toBe(true)
+
+    // Create-import path also detects identical targets with different notes and invalidates on notes-only edit
+    const incomingTerms = incomingItems.map((i) => i.term)
+    const createApproved = toConflictMap(computeCreateConflicts(incomingTerms, baseSnap))
+    const createAfterNotesEdit = reconcileRemainingTerms(incomingTerms, notesOnlyChangedSnap)
+    expect(createAfterNotesEdit.invalidCount).toBe(0)
+    expect(createAfterNotesEdit.conflicts).toHaveLength(12)
+    expect(hasUnapprovedConflicts(createAfterNotesEdit.conflicts, createApproved)).toBe(true)
   })
 
   it('computes Account > Product > Language pair hierarchy independently with All inheritance', () => {

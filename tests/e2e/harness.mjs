@@ -107,6 +107,39 @@ export async function installRoutes(page, fixedUserId = null) {
       })
     }
     const body = req.postData() ? req.postDataJSON() : {}
+    const isRefresh =
+      url.includes('grant_type=refresh_token') ||
+      (typeof body.refresh_token === 'string' && !body.email)
+    if (isRefresh) {
+      const refToken = String(body.refresh_token ?? '')
+      const refreshUid = refToken.startsWith('synthetic-refresh-')
+        ? refToken.slice('synthetic-refresh-'.length)
+        : null
+      const matchedRefresh = refreshUid ? authStore.get(refreshUid) : null
+      if (!matchedRefresh) {
+        return route.fulfill({
+          status: 400,
+          json: { error: 'invalid_grant', error_description: 'Invalid refresh token' },
+        })
+      }
+      const nextToken =
+        'synthetic-session-' + matchedRefresh.id + '-' + Math.random().toString(36).slice(2)
+      activeTokens.set(nextToken, matchedRefresh.id)
+      return route.fulfill({
+        json: {
+          access_token: nextToken,
+          refresh_token: 'synthetic-refresh-' + matchedRefresh.id,
+          token_type: 'bearer',
+          expires_in: 3600,
+          user: {
+            id: matchedRefresh.id,
+            email: matchedRefresh.email,
+            role: 'authenticated',
+            aud: 'authenticated',
+          },
+        },
+      })
+    }
     const email = String(body.email ?? '')
       .trim()
       .toLowerCase()

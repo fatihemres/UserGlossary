@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Check,
   Copy,
@@ -18,12 +18,15 @@ import {
   AdminApiError,
   createAdminUser,
   explain,
+  isAuthSessionActive,
+  isStaleSessionError,
   listAdminUsers,
   reactivateAdminUser,
   read,
   resetAdminUserPassword,
   suspendAdminUser,
   updateAdminUser,
+  type AuthSessionBinding,
 } from './api'
 import { UI_LABELS } from './domain/labels'
 import {
@@ -71,10 +74,18 @@ type AccountCatalog = {
 
 type Props = {
   currentUserId: string
+  session: AuthSessionBinding
   online: boolean
 }
 
-export function UsersPage({ currentUserId, online }: Props) {
+export function UsersPage({ currentUserId, session, online }: Props) {
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const [view, setView] = useState<SubView>({ mode: 'list' })
   const [users, setUsers] = useState<AdminUserRecord[]>([])
   const [accounts, setAccounts] = useState<Named[]>([])
@@ -113,28 +124,35 @@ export function UsersPage({ currentUserId, online }: Props) {
   const [ackTokenWindow, setAckTokenWindow] = useState(false)
   const [safeAfterIso, setSafeAfterIso] = useState('')
 
-  const ensureAccountCatalog = useCallback(async (accountId: string) => {
-    if (!accountId || !navigator.onLine) return
-    try {
-      const snap = await read({
-        accountId,
-        productId: null,
-        sourceLocale: 'en-US',
-        targetLocale: 'tr-TR',
-      })
-      if (snap.accountId === accountId) {
-        setCatalogByAccount((prev) => ({
-          ...prev,
-          [accountId]: { products: snap.products, pairs: snap.languagePairs ?? [] },
-        }))
+  const ensureAccountCatalog = useCallback(
+    async (accountId: string) => {
+      if (!accountId || !navigator.onLine || !isAuthSessionActive(session)) return
+      try {
+        const snap = await read(
+          {
+            accountId,
+            productId: null,
+            sourceLocale: 'en-US',
+            targetLocale: 'tr-TR',
+          },
+          session,
+        )
+        if (!mountedRef.current || !isAuthSessionActive(session)) return
+        if (snap.accountId === accountId) {
+          setCatalogByAccount((prev) => ({
+            ...prev,
+            [accountId]: { products: snap.products, pairs: snap.languagePairs ?? [] },
+          }))
+        }
+      } catch {
+        /* Best-effort catalog preload. */
       }
-    } catch {
-      /* Best-effort catalog preload. */
-    }
-  }, [])
+    },
+    [session],
+  )
 
   const loadDirectory = useCallback(async () => {
-    if (!navigator.onLine) {
+    if (!navigator.onLine || !isAuthSessionActive(session)) {
       setLoading(false)
       return
     }
@@ -142,9 +160,13 @@ export function UsersPage({ currentUserId, online }: Props) {
     setError('')
     try {
       const [dir, snap] = await Promise.all([
-        listAdminUsers(),
-        read({ accountId: null, productId: null, sourceLocale: 'en-US', targetLocale: 'tr-TR' }),
+        listAdminUsers(session),
+        read(
+          { accountId: null, productId: null, sourceLocale: 'en-US', targetLocale: 'tr-TR' },
+          session,
+        ),
       ])
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
       setUsers(dir.users)
       setAccounts(snap.accounts)
       const initialCatalog: Record<string, AccountCatalog> = {}
@@ -162,11 +184,12 @@ export function UsersPage({ currentUserId, online }: Props) {
       }
       for (const id of acctIds) void ensureAccountCatalog(id)
     } catch (err) {
+      if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
       setError(explain(err))
     } finally {
-      setLoading(false)
+      if (mountedRef.current && isAuthSessionActive(session)) setLoading(false)
     }
-  }, [ensureAccountCatalog])
+  }, [ensureAccountCatalog, session])
 
   useEffect(() => {
     void loadDirectory()
@@ -439,7 +462,7 @@ export function UsersPage({ currentUserId, online }: Props) {
 
   async function submitForm(e: FormEvent) {
     e.preventDefault()
-    if (busy || !online || !navigator.onLine) return
+    if (busy || !online || !navigator.onLine || !isAuthSessionActive(session)) return
     setError('')
     setBanner('')
 
@@ -451,14 +474,18 @@ export function UsersPage({ currentUserId, online }: Props) {
       }
       setBusy(true)
       try {
-        await createAdminUser({
-          email: email.trim(),
-          displayName: displayName.trim(),
-          role,
-          temporaryPassword: tempPassword,
-          permissionOverrides: role === 'admin' ? {} : permissionOverrides,
-          grants: role === 'admin' ? [] : grants,
-        })
+        await createAdminUser(
+          {
+            email: email.trim(),
+            displayName: displayName.trim(),
+            role,
+            temporaryPassword: tempPassword,
+            permissionOverrides: role === 'admin' ? {} : permissionOverrides,
+            grants: role === 'admin' ? [] : grants,
+          },
+          session,
+        )
+        if (!mountedRef.current || !isAuthSessionActive(session)) return
         setBanner(
           `Created ${displayName.trim()} (${ROLE_FULL_LABELS[role]}). Share the temporary password securely; password change is enforced on first sign-in.`,
         )
@@ -466,9 +493,10 @@ export function UsersPage({ currentUserId, online }: Props) {
         setView({ mode: 'list' })
         await loadDirectory()
       } catch (err) {
+        if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
         setError(explain(err))
       } finally {
-        setBusy(false)
+        if (mountedRef.current && isAuthSessionActive(session)) setBusy(false)
       }
       return
     }
@@ -476,20 +504,25 @@ export function UsersPage({ currentUserId, online }: Props) {
     if (view.mode === 'edit') {
       setBusy(true)
       try {
-        await updateAdminUser({
-          userId: view.user.userId,
-          displayName: displayName.trim(),
-          role,
-          permissionOverrides: role === 'admin' ? {} : permissionOverrides,
-          grants: role === 'admin' ? [] : grants,
-        })
+        await updateAdminUser(
+          {
+            userId: view.user.userId,
+            displayName: displayName.trim(),
+            role,
+            permissionOverrides: role === 'admin' ? {} : permissionOverrides,
+            grants: role === 'admin' ? [] : grants,
+          },
+          session,
+        )
+        if (!mountedRef.current || !isAuthSessionActive(session)) return
         setBanner(`Updated ${displayName.trim()} (${ROLE_FULL_LABELS[role]}).`)
         setView({ mode: 'list' })
         await loadDirectory()
       } catch (err) {
+        if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
         setError(explain(err))
       } finally {
-        setBusy(false)
+        if (mountedRef.current && isAuthSessionActive(session)) setBusy(false)
       }
       return
     }
@@ -502,10 +535,14 @@ export function UsersPage({ currentUserId, online }: Props) {
       }
       setBusy(true)
       try {
-        await resetAdminUserPassword({
-          userId: view.user.userId,
-          temporaryPassword: tempPassword,
-        })
+        await resetAdminUserPassword(
+          {
+            userId: view.user.userId,
+            temporaryPassword: tempPassword,
+          },
+          session,
+        )
+        if (!mountedRef.current || !isAuthSessionActive(session)) return
         setBanner(
           `Password reset for ${view.user.displayName}. Existing sessions were revoked and password change is required at next sign-in.`,
         )
@@ -513,9 +550,10 @@ export function UsersPage({ currentUserId, online }: Props) {
         setView({ mode: 'list' })
         await loadDirectory()
       } catch (err) {
+        if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
         setError(explain(err))
       } finally {
-        setBusy(false)
+        if (mountedRef.current && isAuthSessionActive(session)) setBusy(false)
       }
       return
     }
@@ -523,18 +561,23 @@ export function UsersPage({ currentUserId, online }: Props) {
     if (view.mode === 'suspend') {
       setBusy(true)
       try {
-        await suspendAdminUser({
-          userId: view.user.userId,
-          suspectedCompromise,
-          reason: suspendReason.trim(),
-        })
+        await suspendAdminUser(
+          {
+            userId: view.user.userId,
+            suspectedCompromise,
+            reason: suspendReason.trim(),
+          },
+          session,
+        )
+        if (!mountedRef.current || !isAuthSessionActive(session)) return
         setBanner(`Suspended ${view.user.displayName}. Workspace access and sessions revoked.`)
         setView({ mode: 'list' })
         await loadDirectory()
       } catch (err) {
+        if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
         setError(explain(err))
       } finally {
-        setBusy(false)
+        if (mountedRef.current && isAuthSessionActive(session)) setBusy(false)
       }
       return
     }
@@ -542,20 +585,25 @@ export function UsersPage({ currentUserId, online }: Props) {
     if (view.mode === 'reactivate') {
       setBusy(true)
       try {
-        await reactivateAdminUser({
-          userId: view.user.userId,
-          acknowledgeTokenWindow: ackTokenWindow,
-        })
+        await reactivateAdminUser(
+          {
+            userId: view.user.userId,
+            acknowledgeTokenWindow: ackTokenWindow,
+          },
+          session,
+        )
+        if (!mountedRef.current || !isAuthSessionActive(session)) return
         setBanner(`Reactivated ${view.user.displayName}.`)
         setView({ mode: 'list' })
         await loadDirectory()
       } catch (err) {
+        if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
         if (err instanceof AdminApiError && err.requiresTokenWindowAck && err.safeAfter) {
           setSafeAfterIso(err.safeAfter)
         }
         setError(explain(err))
       } finally {
-        setBusy(false)
+        if (mountedRef.current && isAuthSessionActive(session)) setBusy(false)
       }
     }
   }

@@ -2,7 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Archive, Pencil, Plus } from 'lucide-react'
 import { Dialog } from './Editor'
 import { IconButton } from './Tooltip'
-import { explain, write } from './api'
+import {
+  explain,
+  isAuthSessionActive,
+  isStaleSessionError,
+  write,
+  type AuthSessionBinding,
+} from './api'
 import { validField } from './domain/glossary'
 import type { Category } from './domain/model'
 
@@ -13,13 +19,14 @@ type View =
   | { mode: 'archive'; row: Category }
 
 type Props = {
+  session: AuthSessionBinding
   categories: Category[]
   online: boolean
   close: () => void
   refresh: () => void
 }
 
-export function CategoriesDialog({ categories, online, close, refresh }: Props) {
+export function CategoriesDialog({ session, categories, online, close, refresh }: Props) {
   const [view, setView] = useState<View>({ mode: 'list' })
   const [name, setName] = useState('')
   const [notes, setNotes] = useState('')
@@ -57,30 +64,48 @@ export function CategoriesDialog({ categories, online, close, refresh }: Props) 
 
   async function submit(e: FormEvent) {
     e.preventDefault()
-    if (busy || !online || !navigator.onLine || invalid || view.mode === 'list') return
+    if (
+      busy ||
+      !online ||
+      !navigator.onLine ||
+      invalid ||
+      view.mode === 'list' ||
+      !isAuthSessionActive(session)
+    )
+      return
     setBusy(true)
     setError('')
     try {
       if (view.mode === 'create') {
-        await write('category', 'create', { name, notes })
+        await write('category', 'create', { name, notes }, session)
       } else if (view.mode === 'edit') {
-        await write('category', 'edit', {
-          id: view.row.id,
-          revision: view.row.revision,
-          name,
-          notes,
-        })
+        await write(
+          'category',
+          'edit',
+          {
+            id: view.row.id,
+            revision: view.row.revision,
+            name,
+            notes,
+          },
+          session,
+        )
       } else if (view.mode === 'archive') {
-        await write('category', 'archive', {
-          id: view.row.id,
-          revision: view.row.revision,
-          reassignToGeneral: confirmReassign,
-        })
+        await write(
+          'category',
+          'archive',
+          {
+            id: view.row.id,
+            revision: view.row.revision,
+            reassignToGeneral: confirmReassign,
+          },
+          session,
+        )
       }
-      if (!mountedRef.current) return
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
       refresh()
     } catch (err) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
       const msg = (err as { message?: unknown })?.message
       if (view.mode === 'archive' && msg === 'Active dependents' && !needsReassign) {
         setNeedsReassign(true)

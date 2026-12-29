@@ -517,7 +517,7 @@ export function reconcileRemainingMergeItems(
 }
 
 export type ImportBatchProgress = {
-  status: 'running' | 'cancelled' | 'failed' | 'completed'
+  status: 'running' | 'cancelled' | 'disposed' | 'failed' | 'completed'
   totalTerms: number
   committedTerms: number
   skippedExisting: number
@@ -537,6 +537,7 @@ export type ChunkedImportDeps = {
   rowLimit?: number
   byteLimit?: number
   isCancelled: () => boolean
+  isDisposed?: () => boolean
   isOnline: () => boolean
   submitBatch: (
     context: Scope & { destination: null; revision: number; reviewed: boolean; batchId?: string },
@@ -544,6 +545,15 @@ export type ChunkedImportDeps = {
   ) => Promise<void>
   explainError: (err: unknown) => string
   onProgress: (progress: ImportBatchProgress) => void
+}
+
+function isDisposedError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      'staleSession' in err &&
+      (err as { staleSession?: unknown }).staleSession === true,
+  )
 }
 
 async function runBatchSequence<T>(opts: {
@@ -554,6 +564,7 @@ async function runBatchSequence<T>(opts: {
   startRevision: number
   reviewed: boolean
   isCancelled: () => boolean
+  isDisposed?: () => boolean
   isOnline: () => boolean
   submitBatch: (
     context: Scope & { destination: null; revision: number; reviewed: boolean; batchId?: string },
@@ -588,6 +599,10 @@ async function runBatchSequence<T>(opts: {
     lastError,
   })
 
+  if (opts.isDisposed?.()) {
+    return makeProgress('disposed', 0)
+  }
+
   if (batches.length === 0) {
     const done = makeProgress('completed', 0)
     opts.onProgress(done)
@@ -595,6 +610,9 @@ async function runBatchSequence<T>(opts: {
   }
 
   for (let i = 0; i < batches.length; i++) {
+    if (opts.isDisposed?.()) {
+      return makeProgress('disposed', i)
+    }
     if (opts.isCancelled()) {
       const stopped = makeProgress('cancelled', i)
       opts.onProgress(stopped)
@@ -623,6 +641,9 @@ async function runBatchSequence<T>(opts: {
         },
         chunk,
       )
+      if (opts.isDisposed?.()) {
+        return makeProgress('disposed', i + 1)
+      }
       committedTerms += chunk.length
       completedBatches = i + 1
       revision += chunk.length
@@ -630,6 +651,9 @@ async function runBatchSequence<T>(opts: {
         makeProgress(completedBatches === batches.length ? 'completed' : 'running', i + 1),
       )
     } catch (err) {
+      if (opts.isDisposed?.() || isDisposedError(err)) {
+        return makeProgress('disposed', i + 1)
+      }
       const failed = makeProgress(
         'failed',
         i + 1,
@@ -656,6 +680,7 @@ export async function runChunkedImport(deps: ChunkedImportDeps): Promise<ImportB
     startRevision: deps.startRevision,
     reviewed: deps.reviewed,
     isCancelled: deps.isCancelled,
+    isDisposed: deps.isDisposed,
     isOnline: deps.isOnline,
     submitBatch: deps.submitBatch,
     explainError: deps.explainError,
@@ -672,6 +697,7 @@ export type ChunkedMergeDeps = {
   rowLimit?: number
   byteLimit?: number
   isCancelled: () => boolean
+  isDisposed?: () => boolean
   isOnline: () => boolean
   submitBatch: (
     context: Scope & { destination: null; revision: number; reviewed: boolean; batchId?: string },
@@ -695,6 +721,7 @@ export async function runChunkedMerge(deps: ChunkedMergeDeps): Promise<ImportBat
     startRevision: deps.startRevision,
     reviewed: deps.reviewed,
     isCancelled: deps.isCancelled,
+    isDisposed: deps.isDisposed,
     isOnline: deps.isOnline,
     submitBatch: deps.submitBatch,
     explainError: deps.explainError,

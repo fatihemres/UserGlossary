@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
 import { IconButton } from './Tooltip'
-import { accessAuditPage, explain, listAdminUsers } from './api'
+import {
+  accessAuditPage,
+  explain,
+  isAuthSessionActive,
+  isStaleSessionError,
+  listAdminUsers,
+  type AuthSessionBinding,
+} from './api'
 import { UI_LABELS } from './domain/labels'
 import type { AdminAuditRecord, AdminUserRecord, MemberRole, PaginatedResult } from './domain/model'
 import { ROLE_FULL_LABELS, ROLE_LABELS } from './domain/permissions'
@@ -25,10 +32,18 @@ const ACCESS_AUDIT_BADGE: Record<string, string> = {
 }
 
 type Props = {
+  session: AuthSessionBinding
   online: boolean
 }
 
-export function AuditHistoryPage({ online }: Props) {
+export function AuditHistoryPage({ session, online }: Props) {
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const [users, setUsers] = useState<AdminUserRecord[]>([])
   const [result, setResult] = useState<PaginatedResult<AdminAuditRecord>>({
     items: [],
@@ -50,11 +65,11 @@ export function AuditHistoryPage({ online }: Props) {
   const [pageSize, setPageSize] = useState(25)
 
   useEffect(() => {
-    if (!navigator.onLine) return
+    if (!navigator.onLine || !isAuthSessionActive(session)) return
     let active = true
-    listAdminUsers()
+    listAdminUsers(session)
       .then((dir) => {
-        if (active) setUsers(dir.users)
+        if (active && mountedRef.current && isAuthSessionActive(session)) setUsers(dir.users)
       })
       .catch(() => {
         /* User filter preload is best-effort. */
@@ -62,32 +77,37 @@ export function AuditHistoryPage({ online }: Props) {
     return () => {
       active = false
     }
-  }, [])
+  }, [session])
 
   const loadPage = useCallback(async () => {
-    if (!navigator.onLine) {
+    if (!navigator.onLine || !isAuthSessionActive(session)) {
       setLoading(false)
       return
     }
     setLoading(true)
     setError('')
     try {
-      const data = await accessAuditPage({
-        userId: userId || undefined,
-        action: action || undefined,
-        dateFrom: dateFrom ? `${dateFrom}T00:00:00.000Z` : undefined,
-        dateTo: dateTo ? `${dateTo}T23:59:59.999Z` : undefined,
-        query: query.trim() || undefined,
-        page,
-        pageSize,
-      })
+      const data = await accessAuditPage(
+        {
+          userId: userId || undefined,
+          action: action || undefined,
+          dateFrom: dateFrom ? `${dateFrom}T00:00:00.000Z` : undefined,
+          dateTo: dateTo ? `${dateTo}T23:59:59.999Z` : undefined,
+          query: query.trim() || undefined,
+          page,
+          pageSize,
+        },
+        session,
+      )
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
       setResult(data)
     } catch (err) {
+      if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
       setError(explain(err))
     } finally {
-      setLoading(false)
+      if (mountedRef.current && isAuthSessionActive(session)) setLoading(false)
     }
-  }, [userId, action, dateFrom, dateTo, query, page, pageSize])
+  }, [userId, action, dateFrom, dateTo, query, page, pageSize, session])
 
   useEffect(() => {
     void loadPage()

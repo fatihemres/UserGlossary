@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronLeft,
@@ -12,11 +12,14 @@ import { Dialog } from './Editor'
 import { IconButton } from './Tooltip'
 import {
   explain,
+  isAuthSessionActive,
+  isStaleSessionError,
   listAdminUsers,
   read,
   terminologyAuditBatch,
   terminologyAuditPage,
   write,
+  type AuthSessionBinding,
 } from './api'
 import {
   buildTerminologyAuditDiffs,
@@ -44,10 +47,18 @@ type BatchExpansion = {
 }
 
 type Props = {
+  session: AuthSessionBinding
   online: boolean
 }
 
-export function TerminologyAuditPage({ online }: Props) {
+export function TerminologyAuditPage({ session, online }: Props) {
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const [users, setUsers] = useState<AdminUserRecord[]>([])
   const [accounts, setAccounts] = useState<Named[]>([])
   const [result, setResult] = useState<PaginatedResult<TerminologyAuditPageItem>>({
@@ -80,14 +91,17 @@ export function TerminologyAuditPage({ online }: Props) {
   const [permDeleteBusy, setPermDeleteBusy] = useState(false)
 
   useEffect(() => {
-    if (!navigator.onLine) return
+    if (!navigator.onLine || !isAuthSessionActive(session)) return
     let active = true
     Promise.all([
-      listAdminUsers(),
-      read({ accountId: null, productId: null, sourceLocale: 'en-US', targetLocale: 'tr-TR' }),
+      listAdminUsers(session),
+      read(
+        { accountId: null, productId: null, sourceLocale: 'en-US', targetLocale: 'tr-TR' },
+        session,
+      ),
     ])
       .then(([dir, snap]) => {
-        if (!active) return
+        if (!active || !mountedRef.current || !isAuthSessionActive(session)) return
         setUsers(dir.users)
         setAccounts(snap.accounts)
       })
@@ -97,34 +111,39 @@ export function TerminologyAuditPage({ online }: Props) {
     return () => {
       active = false
     }
-  }, [])
+  }, [session])
 
   const loadPage = useCallback(async () => {
-    if (!navigator.onLine) {
+    if (!navigator.onLine || !isAuthSessionActive(session)) {
       setLoading(false)
       return
     }
     setLoading(true)
     setError('')
     try {
-      const data = await terminologyAuditPage({
-        userId: userId || undefined,
-        action: action || undefined,
-        operationSource: operationSource || undefined,
-        accountId: accountId || undefined,
-        dateFrom: dateFrom ? `${dateFrom}T00:00:00.000Z` : undefined,
-        dateTo: dateTo ? `${dateTo}T23:59:59.999Z` : undefined,
-        query: query.trim() || undefined,
-        page,
-        pageSize,
-      })
+      const data = await terminologyAuditPage(
+        {
+          userId: userId || undefined,
+          action: action || undefined,
+          operationSource: operationSource || undefined,
+          accountId: accountId || undefined,
+          dateFrom: dateFrom ? `${dateFrom}T00:00:00.000Z` : undefined,
+          dateTo: dateTo ? `${dateTo}T23:59:59.999Z` : undefined,
+          query: query.trim() || undefined,
+          page,
+          pageSize,
+        },
+        session,
+      )
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
       setResult(data)
     } catch (err) {
+      if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
       setError(explain(err))
     } finally {
-      setLoading(false)
+      if (mountedRef.current && isAuthSessionActive(session)) setLoading(false)
     }
-  }, [userId, action, operationSource, accountId, dateFrom, dateTo, query, page, pageSize])
+  }, [userId, action, operationSource, accountId, dateFrom, dateTo, query, page, pageSize, session])
 
   useEffect(() => {
     void loadPage()
@@ -142,17 +161,20 @@ export function TerminologyAuditPage({ online }: Props) {
   }
 
   async function loadBatchDetails(batchId: string, batchPage = 1) {
+    if (!isAuthSessionActive(session)) return
     setExpandedBatches((prev) => ({
       ...prev,
       [batchId]: { loading: true, error: '', data: prev[batchId]?.data ?? null },
     }))
     try {
-      const data = await terminologyAuditBatch(batchId, batchPage, 25)
+      const data = await terminologyAuditBatch(batchId, batchPage, 25, session)
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
       setExpandedBatches((prev) => ({
         ...prev,
         [batchId]: { loading: false, error: '', data },
       }))
     } catch (err) {
+      if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
       setExpandedBatches((prev) => ({
         ...prev,
         [batchId]: { loading: false, error: explain(err), data: prev[batchId]?.data ?? null },
@@ -181,22 +203,35 @@ export function TerminologyAuditPage({ online }: Props) {
   }
 
   async function restoreEntry(rec: TerminologyAuditRecord) {
-    if (!online || !navigator.onLine || rec.currentState !== 'archived' || !rec.currentRevision)
+    if (
+      !online ||
+      !navigator.onLine ||
+      !isAuthSessionActive(session) ||
+      rec.currentState !== 'archived' ||
+      !rec.currentRevision
+    )
       return
     setRestoringId(rec.entryId)
     setError('')
     setBanner('')
     try {
-      await write('term', 'restore', {
-        id: rec.entryId,
-        revision: rec.currentRevision,
-      })
+      await write(
+        'term',
+        'restore',
+        {
+          id: rec.entryId,
+          revision: rec.currentRevision,
+        },
+        session,
+      )
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
       setBanner(`Restored "${rec.source}" → "${rec.target}" (${rec.accountName}).`)
       await refreshAfterMutation(rec.batchId)
     } catch (err) {
+      if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
       setError(explain(err))
     } finally {
-      setRestoringId(null)
+      if (mountedRef.current && isAuthSessionActive(session)) setRestoringId(null)
     }
   }
 
@@ -206,6 +241,7 @@ export function TerminologyAuditPage({ online }: Props) {
       !permDeleteConfirmed ||
       !online ||
       !navigator.onLine ||
+      !isAuthSessionActive(session) ||
       permDeleteBusy ||
       !permDeleteTarget.currentRevision
     )
@@ -214,11 +250,17 @@ export function TerminologyAuditPage({ online }: Props) {
     setError('')
     setBanner('')
     try {
-      await write('term', 'permanent_delete', {
-        id: permDeleteTarget.entryId,
-        revision: permDeleteTarget.currentRevision,
-        confirmPermanentDelete: true,
-      })
+      await write(
+        'term',
+        'permanent_delete',
+        {
+          id: permDeleteTarget.entryId,
+          revision: permDeleteTarget.currentRevision,
+          confirmPermanentDelete: true,
+        },
+        session,
+      )
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
       const label = `"${permDeleteTarget.source}" → "${permDeleteTarget.target}"`
       const targetBatchId = permDeleteTarget.batchId
       setPermDeleteTarget(null)
@@ -228,9 +270,10 @@ export function TerminologyAuditPage({ online }: Props) {
       )
       await refreshAfterMutation(targetBatchId)
     } catch (err) {
+      if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
       setError(explain(err))
     } finally {
-      setPermDeleteBusy(false)
+      if (mountedRef.current && isAuthSessionActive(session)) setPermDeleteBusy(false)
     }
   }
 

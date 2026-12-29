@@ -17,7 +17,16 @@ import {
   Search,
   X,
 } from 'lucide-react'
-import { explain, exportRead, read, revision, write } from './api'
+import {
+  explain,
+  exportRead,
+  isAuthSessionActive,
+  isStaleSessionError,
+  read,
+  revision,
+  write,
+  type AuthSessionBinding,
+} from './api'
 import { Dialog, Editor, SyncNotice, type Edit } from './Editor'
 import { LocaleCombobox } from './LocaleCombobox'
 import { filterTerms, searchTerms, type Scope, type SearchOptions } from './domain/glossary'
@@ -144,10 +153,12 @@ function Picker({
 
 export function Workspace({
   userId,
+  session,
   profile,
   onRefreshProfile,
 }: {
   userId: string
+  session: AuthSessionBinding
   profile: MemberProfile
   onRefreshProfile?: () => void
 }) {
@@ -228,8 +239,8 @@ export function Workspace({
       if (!background) setCount(100)
       try {
         if (!exporting && (background || syncProfile)) refreshProfileRef.current?.()
-        let result = exporting ? await exportRead(next) : await read(next)
-        if (request !== requests.current.sequence) return
+        let result = exporting ? await exportRead(next, session) : await read(next, session)
+        if (request !== requests.current.sequence || !isAuthSessionActive(session)) return
         let updated: Selection = {
           ...next,
           accountId: result.accountId,
@@ -268,8 +279,8 @@ export function Workspace({
               sourceLocale: avail[0].sourceLocale,
               targetLocale: avail[0].targetLocale,
             }
-            result = await read(updated)
-            if (request !== requests.current.sequence) return
+            result = await read(updated, session)
+            if (request !== requests.current.sequence || !isAuthSessionActive(session)) return
           }
         }
         setStale(false)
@@ -310,15 +321,20 @@ export function Workspace({
           setError('Scope changed. Check your selection before exporting.')
         }
       } catch (err) {
-        if (request !== requests.current.sequence) return
+        if (
+          request !== requests.current.sequence ||
+          !isAuthSessionActive(session) ||
+          isStaleSessionError(err)
+        )
+          return
         if (exporting) refreshProfileRef.current?.()
         setStale(true)
         setError(explain(err))
       } finally {
-        if (request === requests.current.sequence) setLoading(false)
+        if (request === requests.current.sequence && isAuthSessionActive(session)) setLoading(false)
       }
     },
-    [prefKey],
+    [prefKey, session],
   )
   // Coalesce focus and visibility notifications. A newer read or disconnect
   // supersedes a heartbeat. Freeze a draft's original snapshot until dismissal.
@@ -328,16 +344,28 @@ export function Workspace({
     importActive.current = active
   }, [])
   const check = useEffectEvent(async () => {
-    if (document.hidden || !navigator.onLine || loading || checking.current || importActive.current)
+    if (
+      document.hidden ||
+      !navigator.onLine ||
+      loading ||
+      checking.current ||
+      importActive.current ||
+      !isAuthSessionActive(session)
+    )
       return
     const seq = requests.current.sequence
     checking.current = true
     try {
-      const latest = await revision()
-      if (seq !== requests.current.sequence) return
+      const latest = await revision(session)
+      if (seq !== requests.current.sequence || !isAuthSessionActive(session)) return
       reconcile(latest)
     } catch (err) {
-      if (seq !== requests.current.sequence) return
+      if (
+        seq !== requests.current.sequence ||
+        !isAuthSessionActive(session) ||
+        isStaleSessionError(err)
+      )
+        return
       requests.current.sequence++
       setStale(true)
       if (!dialog && !manage && !manual) setError(explain(err))
@@ -427,18 +455,28 @@ export function Workspace({
   // Bind delivery to the exact view that started the operation. A close,
   // navigation, disconnect or unmount invalidates pending output.
   async function current() {
-    if (disabled || !navigator.onLine) return false
+    if (disabled || !navigator.onLine || !isAuthSessionActive(session)) return false
     const seq = requests.current.sequence
     const expectedRevision =
       dialog === 'export' && exportData ? exportData.revision : data?.revision
     try {
-      const latest = await revision()
-      if (seq !== requests.current.sequence || !navigator.onLine) return false
+      const latest = await revision(session)
+      if (
+        seq !== requests.current.sequence ||
+        !navigator.onLine ||
+        !isAuthSessionActive(session)
+      )
+        return false
       setLatestRevision((prev) => (prev === null ? latest : Math.max(prev, latest)))
       if (latest === expectedRevision) return true
       setChanged(true)
-    } catch {
-      if (seq !== requests.current.sequence) return false
+    } catch (err) {
+      if (
+        seq !== requests.current.sequence ||
+        !isAuthSessionActive(session) ||
+        isStaleSessionError(err)
+      )
+        return false
     }
     requests.current.sequence++
     setStale(true)
@@ -1253,6 +1291,7 @@ export function Workspace({
                   key={editorSessionId}
                   sessionId={editorSessionId}
                   edit={dialog}
+                  session={session}
                   profile={profile}
                   data={data}
                   scope={selected}
@@ -1321,6 +1360,7 @@ export function Workspace({
               {dialog === 'languages' && canPairs && (
                 <LanguageDialog
                   disabled={disabled}
+                  session={session}
                   scope={scope}
                   accountName={account?.name ?? ''}
                   productName={currentProductLabel}
@@ -1331,6 +1371,7 @@ export function Workspace({
               )}
               {dialog === 'categories' && canCats && (
                 <CategoriesDialog
+                  session={session}
                   categories={data.categories ?? []}
                   online={!disabled}
                   close={close}
@@ -1353,6 +1394,7 @@ export function Workspace({
                 <Management
                   mode={manage}
                   userId={userId}
+                  session={session}
                   profile={profile}
                   data={data}
                   scope={selected}
@@ -1404,6 +1446,7 @@ export function Workspace({
 
 function LanguageDialog({
   disabled,
+  session,
   scope,
   accountName,
   productName,
@@ -1412,6 +1455,7 @@ function LanguageDialog({
   close,
 }: {
   disabled: boolean
+  session: AuthSessionBinding
   scope: Selection
   accountName: string
   productName: string
@@ -1432,7 +1476,7 @@ function LanguageDialog({
   }, [])
 
   async function applyPair(srcRaw: string, tgtRaw: string) {
-    if (disabled || busy) return
+    if (disabled || busy || !isAuthSessionActive(session)) return
     const sourceLocale = locale(srcRaw)
     const targetLocale = locale(tgtRaw)
     if (!sourceLocale || !targetLocale || sourceLocale === targetLocale) {
@@ -1443,22 +1487,27 @@ function LanguageDialog({
     if (scope.accountId && navigator.onLine) {
       setBusy(true)
       try {
-        await write('language_pair', 'create', {
-          accountId: scope.accountId,
-          productId: scope.productId,
-          sourceLocale,
-          targetLocale,
-        })
+        await write(
+          'language_pair',
+          'create',
+          {
+            accountId: scope.accountId,
+            productId: scope.productId,
+            sourceLocale,
+            targetLocale,
+          },
+          session,
+        )
       } catch (err) {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || !isAuthSessionActive(session) || isStaleSessionError(err)) return
         setError(explain(err))
         setBusy(false)
         return
       }
-      if (!mountedRef.current) return
+      if (!mountedRef.current || !isAuthSessionActive(session)) return
       setBusy(false)
     }
-    if (!mountedRef.current) return
+    if (!mountedRef.current || !isAuthSessionActive(session)) return
     change({ ...scope, sourceLocale, targetLocale })
   }
 

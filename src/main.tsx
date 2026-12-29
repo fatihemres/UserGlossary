@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { User } from '@supabase/supabase-js'
 import {
@@ -16,7 +16,9 @@ import {
   completePasswordChange,
   explain,
   getAuthSessionEpoch,
+  isStaleSessionError,
   me,
+  type AuthSessionBinding,
 } from './api'
 import { UI_LABELS } from './domain/labels'
 import type { MemberProfile } from './domain/model'
@@ -99,6 +101,11 @@ function App() {
     parseRoute(window.location.hash, window.location.pathname),
   )
   const [sessionEpoch, setSessionEpoch] = useState(0)
+  const currentUserId = user?.id ?? null
+  const activeSession = useMemo<AuthSessionBinding | null>(
+    () => (currentUserId ? { epoch: sessionEpoch, userId: currentUserId } : null),
+    [currentUserId, sessionEpoch],
+  )
   const activeUserIdRef = useRef<string | null>(null)
   const profileReqRef = useRef(0)
   const signingOut = useRef(false)
@@ -126,7 +133,7 @@ function App() {
   }, [])
 
   const logout = useCallback(async () => {
-    const nextEpoch = advanceAuthSessionEpoch()
+    const nextEpoch = advanceAuthSessionEpoch(null)
     setSessionEpoch(nextEpoch)
     profileReqRef.current += 1
     activeUserIdRef.current = null
@@ -164,13 +171,14 @@ function App() {
     const expectedEpoch = getAuthSessionEpoch()
     const expectedUserId = activeUserIdRef.current
     if (!expectedUserId || signingOut.current) return
+    const binding: AuthSessionBinding = { epoch: expectedEpoch, userId: expectedUserId }
     const reqId = ++profileReqRef.current
     if (!silent) {
       setProfileLoading(true)
       setProfileError('')
     }
     try {
-      const next = await me()
+      const next = await me(binding)
       if (
         expectedEpoch !== getAuthSessionEpoch() ||
         reqId !== profileReqRef.current ||
@@ -184,6 +192,7 @@ function App() {
       setProfileError('')
     } catch (err) {
       if (
+        isStaleSessionError(err) ||
         expectedEpoch !== getAuthSessionEpoch() ||
         reqId !== profileReqRef.current ||
         activeUserIdRef.current !== expectedUserId ||
@@ -215,6 +224,7 @@ function App() {
       if (!expectedUserId || activeUserIdRef.current !== expectedUserId || signingOut.current) {
         return
       }
+      const binding: AuthSessionBinding = { epoch: startEpoch, userId: expectedUserId }
       const isSuperseded = () =>
         getAuthSessionEpoch() !== startEpoch ||
         activeUserIdRef.current !== expectedUserId ||
@@ -243,7 +253,7 @@ function App() {
         if (isSuperseded()) return
         await client!.auth.signOut({ scope: 'local' }).catch(() => {})
         if (isSuperseded()) return
-        const nextEpoch = advanceAuthSessionEpoch()
+        const nextEpoch = advanceAuthSessionEpoch(null)
         setSessionEpoch(nextEpoch)
         profileReqRef.current += 1
         activeUserIdRef.current = null
@@ -260,9 +270,9 @@ function App() {
       // Update the password on the server first. If the user explicitly signs out while
       // this request is in flight, abandon the flow so sign-out can never be reversed.
       try {
-        await completePasswordChange(newPassword)
+        await completePasswordChange(newPassword, binding)
       } catch (err) {
-        if (isSuperseded()) return
+        if (isSuperseded() || isStaleSessionError(err)) return
         throw err
       }
       if (isSuperseded()) return
@@ -298,7 +308,7 @@ function App() {
                 if (reauthAccessToken) abortedReauthTokensRef.current.add(reauthAccessToken)
                 await cleanupExactReauthToken(reauthAccessToken)
               } else {
-                const next = await me()
+                const next = await me(binding)
                 if (isSuperseded()) {
                   if (reauthAccessToken) abortedReauthTokensRef.current.add(reauthAccessToken)
                   await cleanupExactReauthToken(reauthAccessToken)
@@ -390,7 +400,7 @@ function App() {
         const prevUserId = activeUserIdRef.current
         const nextUserId = nextUser?.id ?? null
         if (nextUserId !== prevUserId) {
-          const nextEpoch = advanceAuthSessionEpoch()
+          const nextEpoch = advanceAuthSessionEpoch(nextUserId)
           setSessionEpoch(nextEpoch)
           profileReqRef.current += 1
           activeUserIdRef.current = nextUserId
@@ -399,8 +409,14 @@ function App() {
           setProfile(null)
           setProfileError('')
           setProfileLoading(Boolean(nextUser))
+          setUser(nextUser)
+        } else {
+          // Legitimate token rotation for the active user preserves the existing
+          // session epoch and mounted workspace without treating it as a new login.
+          setUser((prev) =>
+            prev?.id === nextUser?.id && prev?.email === nextUser?.email ? prev : nextUser,
+          )
         }
-        setUser(nextUser)
       }
     })
     return () => {
@@ -425,7 +441,7 @@ function App() {
     if (!navigator.onLine) return
     const form = new FormData(event.currentTarget)
     const email = String(form.get('email')).trim()
-    const loginEpoch = advanceAuthSessionEpoch()
+    const loginEpoch = advanceAuthSessionEpoch(null)
     manualLoginEmailRef.current = email.toLowerCase()
     setBusy(true)
     setError('')
@@ -576,17 +592,31 @@ function App() {
             </button>
           </section>
         </main>
-      ) : profile ? (
+      ) : profile && activeSession ? (
         route === 'admin-users' ? (
-          <UsersPage key={`${user.id}:${sessionEpoch}`} currentUserId={user.id} online={online} />
+          <UsersPage
+            key={`${user.id}:${sessionEpoch}`}
+            currentUserId={user.id}
+            session={activeSession}
+            online={online}
+          />
         ) : route === 'admin-terminology-audit' ? (
-          <TerminologyAuditPage key={`${user.id}:${sessionEpoch}`} online={online} />
+          <TerminologyAuditPage
+            key={`${user.id}:${sessionEpoch}`}
+            session={activeSession}
+            online={online}
+          />
         ) : route === 'admin-audit-history' ? (
-          <AuditHistoryPage key={`${user.id}:${sessionEpoch}`} online={online} />
+          <AuditHistoryPage
+            key={`${user.id}:${sessionEpoch}`}
+            session={activeSession}
+            online={online}
+          />
         ) : (
           <Workspace
             key={`${user.id}:${sessionEpoch}`}
             userId={user.id}
+            session={activeSession}
             profile={profile}
             onRefreshProfile={refreshProfile}
           />

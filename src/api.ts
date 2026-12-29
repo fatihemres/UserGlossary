@@ -18,40 +18,110 @@ import type {
 const url = import.meta.env.VITE_SUPABASE_URL
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY
 
+export type AuthSessionBinding = {
+  readonly epoch: number
+  readonly userId: string
+}
+
+export class StaleSessionError extends Error {
+  readonly staleSession = true
+  constructor(message = 'Session changed before operation completed.') {
+    super(message)
+    this.name = 'StaleSessionError'
+  }
+}
+
+export function isStaleSessionError(error: unknown): boolean {
+  return (
+    error instanceof StaleSessionError ||
+    Boolean(
+      error &&
+        typeof error === 'object' &&
+        'staleSession' in error &&
+        (error as { staleSession?: unknown }).staleSession === true,
+    )
+  )
+}
+
 let authSessionEpoch = 0
+let authSessionUserId: string | null = null
+const signalSessionBindings = new WeakMap<AbortSignal, AuthSessionBinding>()
 
 export function getAuthSessionEpoch(): number {
   return authSessionEpoch
 }
 
-export function advanceAuthSessionEpoch(): number {
+export function getCurrentAuthSession(): AuthSessionBinding | null {
+  if (!authSessionUserId) return null
+  return { epoch: authSessionEpoch, userId: authSessionUserId }
+}
+
+export function isAuthSessionActive(binding?: AuthSessionBinding | null): boolean {
+  if (!binding) return false
+  return binding.epoch === authSessionEpoch && binding.userId === authSessionUserId
+}
+
+export function advanceAuthSessionEpoch(nextUserId: string | null = null): number {
   authSessionEpoch += 1
+  authSessionUserId = nextUserId
   return authSessionEpoch
 }
 
-async function currentBearerAuth(): Promise<string | null> {
-  if (!client) return null
+async function isCurrentBearer(
+  binding: AuthSessionBinding | null,
+  sentAuth: string | null,
+): Promise<boolean> {
+  if (!client || !isAuthSessionActive(binding) || !sentAuth) return false
   try {
     const { data } = await client.auth.getSession()
-    const token = data.session?.access_token
-    return token ? `Bearer ${token}` : null
+    if (!isAuthSessionActive(binding)) return false
+    const activeToken = data.session?.access_token
+    const activeUserId = data.session?.user?.id
+    return Boolean(
+      activeToken &&
+        activeUserId === binding!.userId &&
+        sentAuth === `Bearer ${activeToken}`,
+    )
   } catch {
-    return null
+    return false
   }
 }
 
-async function isCurrentAuthSession(
-  reqEpoch: number,
-  sentAuth: string | null,
-): Promise<boolean> {
-  if (!client || reqEpoch !== authSessionEpoch || !sentAuth) return false
+async function resolveBoundBearer(binding: AuthSessionBinding): Promise<string> {
+  if (!client || !isAuthSessionActive(binding)) throw new StaleSessionError()
+  let sessionData: { session: { access_token?: string; user?: { id?: string } } | null }
   try {
     const { data } = await client.auth.getSession()
-    if (reqEpoch !== authSessionEpoch) return false
-    const activeToken = data.session?.access_token
-    return Boolean(activeToken && sentAuth === `Bearer ${activeToken}`)
+    sessionData = data
   } catch {
-    return false
+    throw new StaleSessionError()
+  }
+  if (!isAuthSessionActive(binding)) throw new StaleSessionError()
+  const token = sessionData.session?.access_token
+  const tokenUserId = sessionData.session?.user?.id
+  if (!token || tokenUserId !== binding.userId) {
+    throw new StaleSessionError()
+  }
+  return `Bearer ${token}`
+}
+
+function createBoundAbortSignal(
+  binding: AuthSessionBinding,
+  timeoutMs?: number,
+): { controller: AbortController; cleanup: () => void } {
+  const controller = new AbortController()
+  const timer =
+    typeof timeoutMs === 'number' && timeoutMs > 0
+      ? setTimeout(() => {
+          controller.abort(new DOMException('Request timed out', 'TimeoutError'))
+        }, timeoutMs)
+      : undefined
+  signalSessionBindings.set(controller.signal, binding)
+  return {
+    controller,
+    cleanup: () => {
+      if (timer !== undefined) clearTimeout(timer)
+    },
   }
 }
 
@@ -73,7 +143,18 @@ export const client =
         auth: { persistSession: false, detectSessionInUrl: false },
         global: {
           fetch: async (input, init) => {
-            const reqEpoch = authSessionEpoch
+            const boundSession = init?.signal ? signalSessionBindings.get(init.signal) : undefined
+            if (boundSession && !isAuthSessionActive(boundSession)) {
+              throw new DOMException('Superseded session request', 'AbortError')
+            }
+            if (init?.signal?.aborted) {
+              throw new DOMException('Aborted request', 'AbortError')
+            }
+            const reqEpoch = boundSession?.epoch ?? authSessionEpoch
+            const reqUserId = boundSession?.userId ?? authSessionUserId
+            const effectiveBinding: AuthSessionBinding | null = reqUserId
+              ? { epoch: reqEpoch, userId: reqUserId }
+              : null
             const reqUrl =
               typeof input === 'string'
                 ? input
@@ -99,17 +180,22 @@ export const client =
                 headers: result.headers,
               })
             }
+            if (boundSession && !isAuthSessionActive(boundSession)) {
+              throw new DOMException('Superseded session response', 'AbortError')
+            }
             if ((result.status === 401 || result.status === 403) && targetUrl.includes('/rest/v1/')) {
-              let shouldSignalDenied = result.status === 401
-              if (result.status === 403) {
+              if (result.status === 401) {
+                if (await isCurrentBearer(effectiveBinding, sentAuth)) {
+                  window.dispatchEvent(new Event('access-denied'))
+                }
+              } else {
                 const parsed = (await result.clone().json().catch(() => null)) as {
                   message?: unknown
                 } | null
                 const msg = typeof parsed?.message === 'string' ? parsed.message : ''
-                shouldSignalDenied = !isScopedRbacDenialMessage(msg)
-              }
-              if (shouldSignalDenied && (await isCurrentAuthSession(reqEpoch, sentAuth))) {
-                window.dispatchEvent(new Event('access-denied'))
+                if (!isScopedRbacDenialMessage(msg) && isAuthSessionActive(effectiveBinding)) {
+                  window.dispatchEvent(new Event('access-denied'))
+                }
               }
             }
             return result
@@ -120,17 +206,20 @@ export const client =
 
 async function failIfCurrent(
   error: { code?: string; message?: string },
-  reqEpoch: number,
+  binding: AuthSessionBinding,
   sentAuth: string | null,
 ): Promise<never> {
+  if (!isAuthSessionActive(binding)) throw new StaleSessionError()
   const msg = typeof error.message === 'string' ? error.message : ''
   // Trigger global sign-out only on membership/session denial (not scoped RBAC denials)
   // and only when the failing RPC belongs to the currently active auth session.
-  const isSessionOrMembershipDenial =
-    ['PGRST301', 'PGRST302', 'PGRST303'].includes(error.code ?? '') ||
-    (error.code === '42501' &&
-      (!msg || msg === 'Membership required' || msg.startsWith('Client upgrade required')))
-  if (isSessionOrMembershipDenial && (await isCurrentAuthSession(reqEpoch, sentAuth))) {
+  const isJwtDenial = ['PGRST301', 'PGRST302', 'PGRST303'].includes(error.code ?? '')
+  const isMembershipDenial =
+    error.code === '42501' &&
+    (!msg || msg === 'Membership required' || msg.startsWith('Client upgrade required'))
+  if (isJwtDenial && (await isCurrentBearer(binding, sentAuth))) {
+    window.dispatchEvent(new Event('access-denied'))
+  } else if (isMembershipDenial && isAuthSessionActive(binding)) {
     window.dispatchEvent(new Event('access-denied'))
   }
   throw error
@@ -140,29 +229,39 @@ async function callRpc<T>(
   fn: string,
   args?: Record<string, unknown>,
   timeoutMs?: number,
+  session?: AuthSessionBinding,
 ): Promise<T> {
-  const reqEpoch = authSessionEpoch
-  const sentAuth = await currentBearerAuth()
-  const base = args ? client!.rpc(fn, args) : client!.rpc(fn)
-  const query = timeoutMs ? base.abortSignal(AbortSignal.timeout(timeoutMs)) : base
-  const { data, error } = await query
-  if (error) await failIfCurrent(error, reqEpoch, sentAuth)
-  return data as T
+  const binding = session ?? getCurrentAuthSession()
+  if (!binding || !isAuthSessionActive(binding)) throw new StaleSessionError()
+  const verifiedBearer = await resolveBoundBearer(binding)
+  if (!isAuthSessionActive(binding)) throw new StaleSessionError()
+  const { controller, cleanup } = createBoundAbortSignal(binding, timeoutMs)
+  try {
+    if (!isAuthSessionActive(binding) || controller.signal.aborted) throw new StaleSessionError()
+    const base = args ? client!.rpc(fn, args) : client!.rpc(fn)
+    const query = base.setHeader('Authorization', verifiedBearer).abortSignal(controller.signal)
+    const { data, error } = await query
+    if (!isAuthSessionActive(binding)) throw new StaleSessionError()
+    if (error) await failIfCurrent(error, binding, verifiedBearer)
+    return data as T
+  } finally {
+    cleanup()
+  }
 }
 
-export async function me(): Promise<MemberProfile> {
-  const data = await callRpc<MemberProfile>('glossary_me', undefined, 12000)
+export async function me(session?: AuthSessionBinding): Promise<MemberProfile> {
+  const data = await callRpc<MemberProfile>('glossary_me', undefined, 12000, session)
   if (!data || typeof data.userId !== 'string') throw new Error('Missing member profile')
   return data
 }
 
-export async function revision() {
-  const data = await callRpc<number>('glossary_revision', undefined, 12000)
+export async function revision(session?: AuthSessionBinding) {
+  const data = await callRpc<number>('glossary_revision', undefined, 12000, session)
   if (!Number.isSafeInteger(data)) throw new Error('Missing revision')
   return data
 }
 
-export async function read(scope: Selection) {
+export async function read(scope: Selection, session?: AuthSessionBinding) {
   const data = await callRpc<Snapshot>(
     'glossary_snapshot_v2',
     {
@@ -171,12 +270,13 @@ export async function read(scope: Selection) {
       p_target: scope.targetLocale,
     },
     30000,
+    session,
   )
   if (!data || !Array.isArray(data.entries)) throw new Error('Missing snapshot')
   return data
 }
 
-export async function exportRead(scope: Selection) {
+export async function exportRead(scope: Selection, session?: AuthSessionBinding) {
   const data = await callRpc<Snapshot>(
     'glossary_export_snapshot_v2',
     {
@@ -186,47 +286,65 @@ export async function exportRead(scope: Selection) {
       p_target: scope.targetLocale,
     },
     30000,
+    session,
   )
   if (!data || !Array.isArray(data.entries)) throw new Error('Missing export snapshot')
   return data
 }
 
-export async function terminologyAudit(filters: {
-  userId?: string
-  action?: string
-  operationSource?: string
-  accountId?: string
-  dateFrom?: string
-  dateTo?: string
-  query?: string
-  limit?: number
-} = {}) {
-  const data = await callRpc<TerminologyAuditRecord[]>('glossary_admin_audit_v2', { filters }, 20000)
+export async function terminologyAudit(
+  filters: {
+    userId?: string
+    action?: string
+    operationSource?: string
+    accountId?: string
+    dateFrom?: string
+    dateTo?: string
+    query?: string
+    limit?: number
+  } = {},
+  session?: AuthSessionBinding,
+) {
+  const data = await callRpc<TerminologyAuditRecord[]>(
+    'glossary_admin_audit_v2',
+    { filters },
+    20000,
+    session,
+  )
   if (!Array.isArray(data)) throw new Error('Missing audit records')
   return data
 }
 
-export async function terminologyAuditPage(filters: {
-  userId?: string
-  action?: string
-  operationSource?: string
-  accountId?: string
-  dateFrom?: string
-  dateTo?: string
-  query?: string
-  page?: number
-  pageSize?: number
-} = {}) {
+export async function terminologyAuditPage(
+  filters: {
+    userId?: string
+    action?: string
+    operationSource?: string
+    accountId?: string
+    dateFrom?: string
+    dateTo?: string
+    query?: string
+    page?: number
+    pageSize?: number
+  } = {},
+  session?: AuthSessionBinding,
+) {
   const data = await callRpc<PaginatedResult<TerminologyAuditPageItem>>(
     'glossary_admin_audit_page_v2',
     { filters },
     20000,
+    session,
   )
   if (!data || !Array.isArray(data.items)) throw new Error('Missing audit page')
   return data
 }
 
-export async function terminologyAuditBatch(batchId: string, page = 1, pageSize = 25) {
+export async function terminologyAuditBatch(
+  batchId: string,
+  page = 1,
+  pageSize = 25,
+  session?: AuthSessionBinding,
+) {
   const data = await callRpc<PaginatedResult<TerminologyAuditRecord>>(
     'glossary_admin_audit_batch_v2',
     {
@@ -235,38 +353,53 @@ export async function terminologyAuditBatch(batchId: string, page = 1, pageSize 
       p_page_size: pageSize,
     },
     20000,
+    session,
   )
   if (!data || !Array.isArray(data.items)) throw new Error('Missing batch audit details')
   return data
 }
 
-export async function accessAuditPage(filters: {
-  userId?: string
-  action?: string
-  dateFrom?: string
-  dateTo?: string
-  query?: string
-  page?: number
-  pageSize?: number
-} = {}) {
+export async function accessAuditPage(
+  filters: {
+    userId?: string
+    action?: string
+    dateFrom?: string
+    dateTo?: string
+    query?: string
+    page?: number
+    pageSize?: number
+  } = {},
+  session?: AuthSessionBinding,
+) {
   const data = await callRpc<PaginatedResult<AdminAuditRecord>>(
     'glossary_admin_access_audit_v2',
     { filters },
     20000,
+    session,
   )
   if (!data || !Array.isArray(data.items)) throw new Error('Missing access audit page')
   return data
 }
 
-export async function write(kind: Kind, action: Action, item: object) {
-  return callRpc<string>('glossary_write_v2', { kind, action, item })
+export async function write(
+  kind: Kind,
+  action: Action,
+  item: object,
+  session?: AuthSessionBinding,
+) {
+  return callRpc<string>('glossary_write_v2', { kind, action, item }, undefined, session)
 }
 
-export async function batch(op: string, context: object, items: object[]) {
-  await callRpc<unknown>('glossary_batch_v2', { op, context, items })
+export async function batch(
+  op: string,
+  context: object,
+  items: object[],
+  session?: AuthSessionBinding,
+) {
+  await callRpc<unknown>('glossary_batch_v2', { op, context, items }, undefined, session)
 }
 
-export async function records(context: object) {
+export async function records(context: object, session?: AuthSessionBinding) {
   return callRpc<
     (import('./domain/model').Entry & {
       kind?: 'account' | 'product' | 'category'
@@ -280,7 +413,7 @@ export async function records(context: object) {
       actorName?: string | null
       operation: string
     })[]
-  >('glossary_records_v2', { context })
+  >('glossary_records_v2', { context }, undefined, session)
 }
 
 export class AdminApiError extends Error {
@@ -299,94 +432,135 @@ export class AdminApiError extends Error {
   }
 }
 
-async function adminCall<T>(payload: Record<string, unknown>): Promise<T> {
-  const reqEpoch = authSessionEpoch
+async function adminCall<T>(
+  payload: Record<string, unknown>,
+  session?: AuthSessionBinding,
+): Promise<T> {
+  const binding = session ?? getCurrentAuthSession()
+  if (!binding || !isAuthSessionActive(binding)) throw new StaleSessionError()
   const { data: sessionData } = await client!.auth.getSession()
+  if (!isAuthSessionActive(binding)) throw new StaleSessionError()
   const token = sessionData.session?.access_token
+  const tokenUserId = sessionData.session?.user?.id
   if (!token) {
-    if (reqEpoch === authSessionEpoch) window.dispatchEvent(new Event('access-denied'))
+    if (isAuthSessionActive(binding)) window.dispatchEvent(new Event('access-denied'))
     throw new AdminApiError('Session expired. Sign in again.', 401)
   }
+  if (tokenUserId !== binding.userId) {
+    throw new StaleSessionError()
+  }
+  const verifiedBearer = `Bearer ${token}`
+  const { controller, cleanup } = createBoundAbortSignal(binding, 20000)
   const base = url.replace(/\/+$/, '')
-  const res = await fetch(`${base}/functions/v1/admin-users`, {
-    method: 'POST',
-    cache: 'no-store',
-    headers: {
-      apikey: key,
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(20000),
-  })
-  const parsed = (await res.json().catch(() => ({}))) as {
-    error?: string
-    requiresTokenWindowAck?: boolean
-    safeAfter?: string
-  }
-  if (res.status === 401 && (await isCurrentAuthSession(reqEpoch, `Bearer ${token}`))) {
-    window.dispatchEvent(new Event('access-denied'))
-  }
-  if (!res.ok) {
-    throw new AdminApiError(parsed.error || 'Administration request failed.', res.status, {
-      requiresTokenWindowAck: parsed.requiresTokenWindowAck,
-      safeAfter: parsed.safeAfter,
+  try {
+    if (!isAuthSessionActive(binding) || controller.signal.aborted) throw new StaleSessionError()
+    const res = await fetch(`${base}/functions/v1/admin-users`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {
+        apikey: key,
+        Authorization: verifiedBearer,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
     })
+    const parsed = (await res.json().catch(() => ({}))) as {
+      error?: string
+      requiresTokenWindowAck?: boolean
+      safeAfter?: string
+    }
+    if (!isAuthSessionActive(binding)) throw new StaleSessionError()
+    if (res.status === 401 && (await isCurrentBearer(binding, verifiedBearer))) {
+      window.dispatchEvent(new Event('access-denied'))
+    }
+    if (!res.ok) {
+      throw new AdminApiError(parsed.error || 'Administration request failed.', res.status, {
+        requiresTokenWindowAck: parsed.requiresTokenWindowAck,
+        safeAfter: parsed.safeAfter,
+      })
+    }
+    return parsed as T
+  } catch (err) {
+    if (!isAuthSessionActive(binding) || isStaleSessionError(err)) {
+      throw new StaleSessionError()
+    }
+    throw err
+  } finally {
+    cleanup()
   }
-  return parsed as T
 }
 
-export function completePasswordChange(newPassword: string) {
-  return adminCall<{ ok: true }>({ action: 'complete_password_change', newPassword })
+export function completePasswordChange(newPassword: string, session?: AuthSessionBinding) {
+  return adminCall<{ ok: true }>({ action: 'complete_password_change', newPassword }, session)
 }
 
-export function listAdminUsers() {
-  return adminCall<{ users: AdminUserRecord[]; auditLog: AdminAuditRecord[] }>({
-    action: 'list_users',
-  })
+export function listAdminUsers(session?: AuthSessionBinding) {
+  return adminCall<{ users: AdminUserRecord[]; auditLog: AdminAuditRecord[] }>(
+    {
+      action: 'list_users',
+    },
+    session,
+  )
 }
 
-export function createAdminUser(input: {
-  email: string
-  displayName: string
-  role: MemberRole
-  temporaryPassword: string
-  permissionOverrides?: PermissionMap
-  grants: MemberGrant[]
-}) {
-  return adminCall<{ ok: true; userId: string }>({ action: 'create_user', ...input })
+export function createAdminUser(
+  input: {
+    email: string
+    displayName: string
+    role: MemberRole
+    temporaryPassword: string
+    permissionOverrides?: PermissionMap
+    grants: MemberGrant[]
+  },
+  session?: AuthSessionBinding,
+) {
+  return adminCall<{ ok: true; userId: string }>({ action: 'create_user', ...input }, session)
 }
 
-export function updateAdminUser(input: {
-  userId: string
-  displayName: string
-  role: MemberRole
-  permissionOverrides?: PermissionMap
-  grants: MemberGrant[]
-}) {
-  return adminCall<{ ok: true }>({ action: 'update_user', ...input })
+export function updateAdminUser(
+  input: {
+    userId: string
+    displayName: string
+    role: MemberRole
+    permissionOverrides?: PermissionMap
+    grants: MemberGrant[]
+  },
+  session?: AuthSessionBinding,
+) {
+  return adminCall<{ ok: true }>({ action: 'update_user', ...input }, session)
 }
 
-export function suspendAdminUser(input: {
-  userId: string
-  suspectedCompromise: boolean
-  reason: string
-}) {
-  return adminCall<{ ok: true }>({ action: 'suspend_user', ...input })
+export function suspendAdminUser(
+  input: {
+    userId: string
+    suspectedCompromise: boolean
+    reason: string
+  },
+  session?: AuthSessionBinding,
+) {
+  return adminCall<{ ok: true }>({ action: 'suspend_user', ...input }, session)
 }
 
-export function reactivateAdminUser(input: {
-  userId: string
-  acknowledgeTokenWindow: boolean
-}) {
-  return adminCall<{ ok: true }>({ action: 'reactivate_user', ...input })
+export function reactivateAdminUser(
+  input: {
+    userId: string
+    acknowledgeTokenWindow: boolean
+  },
+  session?: AuthSessionBinding,
+) {
+  return adminCall<{ ok: true }>({ action: 'reactivate_user', ...input }, session)
 }
 
-export function resetAdminUserPassword(input: { userId: string; temporaryPassword: string }) {
-  return adminCall<{ ok: true }>({ action: 'reset_password', ...input })
+export function resetAdminUserPassword(
+  input: { userId: string; temporaryPassword: string },
+  session?: AuthSessionBinding,
+) {
+  return adminCall<{ ok: true }>({ action: 'reset_password', ...input }, session)
 }
 
 export function explain(error: unknown) {
+  if (isStaleSessionError(error)) return ''
   if (error instanceof AdminApiError) return error.message
   const { message: raw, code } = (error ?? {}) as { message?: unknown; code?: string }
   const message = typeof raw === 'string' ? raw : ''

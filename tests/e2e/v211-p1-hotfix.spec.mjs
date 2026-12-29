@@ -37,11 +37,12 @@ async function openIsolatedPage(browser) {
 test('A01: concurrent Customer Glossary merge edit cannot be silently overwritten via resume', async ({
   page,
 }) => {
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
   const cAdmin = await db.connect(member)
   const cColleague = await db.connect(colleague)
   const accountId = (
     await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
-      { name: 'A01 Merge Co', notes: '' },
+      { name: `A01 Merge Co ${runTag}`, notes: '' },
     ])
   ).rows[0].id
   const entryId = (
@@ -139,11 +140,12 @@ test('A01 (conflict renewal & lost-ack): resume invalidates stale approval when 
   page,
 }) => {
   test.setTimeout(90000)
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
   const cAdmin = await db.connect(member)
   const cColleague = await db.connect(colleague)
   const accountId = (
     await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
-      { name: 'A01 Conflict Renewal Co', notes: '' },
+      { name: `A01 Conflict Renewal Co ${runTag}`, notes: '' },
     ])
   ).rows[0].id
 
@@ -306,6 +308,15 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
   browser,
 }) => {
   test.setTimeout(90000)
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  // R3: Seed a dedicated synthetic account so A02 is 100% self-contained when executed standalone or reordered
+  const cAdmin = await db.connect(member)
+  const a02AccountId = (
+    await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+      { name: `A02 Session Isolation Co ${runTag}`, notes: '' },
+    ])
+  ).rows[0].id
+
   await login(page, member)
   const nav = page.getByRole('navigation', { name: 'Primary navigation' })
   await nav.getByRole('link', { name: 'Users', exact: true }).click()
@@ -324,7 +335,8 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
   }
 
   // Case 1: Sign out while complete_password_change Edge Function request is still in flight
-  const tempPw1 = await createTempUser('A02 Early Signout', 'a02-early@example.test')
+  const email1 = `a02-early-${runTag}@example.test`
+  const tempPw1 = await createTempUser('A02 Early Signout', email1)
   const run1 = await openIsolatedPage(browser)
   try {
     const completeReached = deferred()
@@ -347,7 +359,7 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     })
 
     await run1.page.goto('/')
-    await field(run1.page, 'Email').fill('a02-early@example.test')
+    await field(run1.page, 'Email').fill(email1)
     await field(run1.page, 'Password').fill(tempPw1)
     await button(run1.page, 'Sign in').click()
     await expect(run1.page.getByRole('heading', { name: 'Change your password' })).toBeVisible()
@@ -379,7 +391,8 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
   }
 
   // Case 2: Sign out while automatic post-change signInWithPassword re-authentication is in flight
-  const tempPw2 = await createTempUser('A02 Mid Reauth', 'a02-reauth@example.test')
+  const email2 = `a02-reauth-${runTag}@example.test`
+  const tempPw2 = await createTempUser('A02 Mid Reauth', email2)
   const run2 = await openIsolatedPage(browser)
   try {
     const reauthReached = deferred()
@@ -402,7 +415,7 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     })
 
     await run2.page.goto('/')
-    await field(run2.page, 'Email').fill('a02-reauth@example.test')
+    await field(run2.page, 'Email').fill(email2)
     await field(run2.page, 'Password').fill(tempPw2)
     await button(run2.page, 'Sign in').click()
     await expect(run2.page.getByRole('heading', { name: 'Change your password' })).toBeVisible()
@@ -430,7 +443,7 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     await expect(run2.page.getByText(/Password updated/)).toHaveCount(0)
 
     // Subsequent manual sign-in with the new password succeeds cleanly
-    await field(run2.page, 'Email').fill('a02-reauth@example.test')
+    await field(run2.page, 'Email').fill(email2)
     await field(run2.page, 'Password').fill('NewPass2026b')
     await button(run2.page, 'Sign in').click()
     await expect(run2.page.locator('header')).toContainText('A02 Mid Reauth')
@@ -442,7 +455,8 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
 
   // Case 3 (Ordering A): User A signs out during re-auth -> User B signs in FIRST -> User A's delayed HTTP 200 arrives
   // User B's session MUST NOT be replaced or terminated, and User B's subsequent authenticated RPC must succeed!
-  const tempPw3 = await createTempUser('A02 CrossUser Late', 'a02-cross-late@example.test')
+  const email3 = `a02-cross-late-${runTag}@example.test`
+  const tempPw3 = await createTempUser('A02 CrossUser Late', email3)
   const run3 = await openIsolatedPage(browser)
   try {
     const reauthHeld = deferred()
@@ -456,7 +470,7 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     })
     await run3.page.route('**/auth/v1/token**', async (route) => {
       const body = route.request().postDataJSON()
-      if (seenComplete && !heldOnce && body?.email === 'a02-cross-late@example.test') {
+      if (seenComplete && !heldOnce && body?.email === email3) {
         heldOnce = true
         reauthHeld.resolve()
         await releaseReauth.promise
@@ -465,7 +479,7 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     })
 
     await run3.page.goto('/')
-    await field(run3.page, 'Email').fill('a02-cross-late@example.test')
+    await field(run3.page, 'Email').fill(email3)
     await field(run3.page, 'Password').fill(tempPw3)
     await button(run3.page, 'Sign in').click()
     await expect(run3.page.getByRole('heading', { name: 'Change your password' })).toBeVisible()
@@ -488,33 +502,47 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     const staleReauthResp = run3.page.waitForResponse(
       (res) =>
         res.url().includes('/auth/v1/token') &&
-        res.request().postDataJSON()?.email === 'a02-cross-late@example.test',
+        res.request().postDataJSON()?.email === email3,
     )
     releaseReauth.resolve()
     await staleReauthResp
 
-    // User B MUST remain authenticated and able to execute a live authenticated write!
+    // User B MUST remain authenticated and able to execute a live authenticated write in our seeded account!
     await expect(run3.page.locator('header')).toContainText('Deniz Kaya')
     await expect(run3.page.locator('header')).not.toContainText('A02 CrossUser Late')
     await expect(run3.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
     await expect(run3.page.getByText(/Access denied/)).toHaveCount(0)
     const acctSelect = field(run3.page, 'Account')
     await expect(acctSelect).toBeVisible()
+    await acctSelect.selectOption(a02AccountId)
+    await expect(acctSelect).toHaveValue(a02AccountId)
+    const createdSource = `A02Intact_${runTag}`
     await button(run3.page, 'Add term').click()
     const termDlg = modal(run3.page)
-    await termDlg.getByLabel(/^Source ·/).fill(`A02Intact_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)
+    await termDlg.getByLabel(/^Source ·/).fill(createdSource)
     await termDlg.getByLabel(/^Target ·/).fill('Deniz oturumu sağlam')
     await termDlg.getByLabel('Part of Speech').selectOption('noun')
     await button(termDlg, 'Add term').click()
     await expect(termDlg).toHaveCount(0)
     await expect(run3.page.locator('header')).toContainText('Deniz Kaya')
+    const written = (
+      await db.admin.query(
+        `select e.source, h.actor_id
+         from public.glossary_entries e
+         join public.entry_history h on h.entry_id = e.id
+         where e.account_id = $1 and e.source = $2`,
+        [a02AccountId, createdSource],
+      )
+    ).rows
+    expect(written).toEqual([{ source: createdSource, actor_id: colleague }])
     expect(run3.pageErrors).toEqual([])
   } finally {
     await run3.context.close()
   }
 
   // Case 4 (Ordering B): User A signs out during re-auth -> User B starts login -> User A's delayed re-auth resolves BEFORE User B's login completes
-  const tempPw4 = await createTempUser('A02 CrossUser Race', 'a02-cross-race@example.test')
+  const email4 = `a02-cross-race-${runTag}@example.test`
+  const tempPw4 = await createTempUser('A02 CrossUser Race', email4)
   const run4 = await openIsolatedPage(browser)
   try {
     const userAReauthHeld = deferred()
@@ -531,7 +559,7 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     })
     await run4.page.route('**/auth/v1/token**', async (route) => {
       const body = route.request().postDataJSON()
-      if (seenComplete && !heldA && body?.email === 'a02-cross-race@example.test') {
+      if (seenComplete && !heldA && body?.email === email4) {
         heldA = true
         userAReauthHeld.resolve()
         await releaseUserAReauth.promise
@@ -544,7 +572,7 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     })
 
     await run4.page.goto('/')
-    await field(run4.page, 'Email').fill('a02-cross-race@example.test')
+    await field(run4.page, 'Email').fill(email4)
     await field(run4.page, 'Password').fill(tempPw4)
     await button(run4.page, 'Sign in').click()
     await expect(run4.page.getByRole('heading', { name: 'Change your password' })).toBeVisible()
@@ -566,7 +594,7 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     const userAResp = run4.page.waitForResponse(
       (res) =>
         res.url().includes('/auth/v1/token') &&
-        res.request().postDataJSON()?.email === 'a02-cross-race@example.test',
+        res.request().postDataJSON()?.email === email4,
     )
     releaseUserAReauth.resolve()
     await userAResp
@@ -583,7 +611,8 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
   }
 
   // Case 5: Same-user re-login while old re-auth is still in flight
-  const tempPw5 = await createTempUser('A02 SameUser Relogin', 'a02-sameuser@example.test')
+  const email5 = `a02-sameuser-${runTag}@example.test`
+  const tempPw5 = await createTempUser('A02 SameUser Relogin', email5)
   const run5 = await openIsolatedPage(browser)
   try {
     const oldReauthHeld = deferred()
@@ -597,7 +626,7 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     })
     await run5.page.route('**/auth/v1/token**', async (route) => {
       const body = route.request().postDataJSON()
-      if (seenComplete && !heldFirst && body?.email === 'a02-sameuser@example.test') {
+      if (seenComplete && !heldFirst && body?.email === email5) {
         heldFirst = true
         oldReauthHeld.resolve()
         await releaseOldReauth.promise
@@ -606,7 +635,7 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     })
 
     await run5.page.goto('/')
-    await field(run5.page, 'Email').fill('a02-sameuser@example.test')
+    await field(run5.page, 'Email').fill(email5)
     await field(run5.page, 'Password').fill(tempPw5)
     await button(run5.page, 'Sign in').click()
     await expect(run5.page.getByRole('heading', { name: 'Change your password' })).toBeVisible()
@@ -620,7 +649,7 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     await expect(run5.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
 
     // Same user manually signs in with the new password before old re-auth completes
-    await field(run5.page, 'Email').fill('a02-sameuser@example.test')
+    await field(run5.page, 'Email').fill(email5)
     await field(run5.page, 'Password').fill('NewPass2026e')
     await button(run5.page, 'Sign in').click()
     await expect(run5.page.locator('header')).toContainText('A02 SameUser Relogin')
@@ -935,10 +964,11 @@ test('A04: parent Workspace re-renders during active multi-batch import do not c
   const pageErrors = []
   page.on('pageerror', (e) => pageErrors.push(e.message))
 
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
   const c = await db.connect(colleague)
   const accountId = (
     await c.query("select glossary_write_v2('account','create',$1) id", [
-      { name: 'A04 MultiBatch Co', notes: '' },
+      { name: `A04 MultiBatch Co ${runTag}`, notes: '' },
     ])
   ).rows[0].id
 
@@ -1015,10 +1045,11 @@ test('A04 (251 rows, history, intentional Stop and Resume): commits 250 rows on 
   const pageErrors = []
   page.on('pageerror', (e) => pageErrors.push(e.message))
 
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
   const c = await db.connect(colleague)
   const accountId = (
     await c.query("select glossary_write_v2('account','create',$1) id", [
-      { name: 'A04 StopResume 251 Co', notes: '' },
+      { name: `A04 StopResume 251 Co ${runTag}`, notes: '' },
     ])
   ).rows[0].id
 
@@ -1093,4 +1124,657 @@ test('A04 (251 rows, history, intentional Stop and Resume): commits 250 rows on 
   expect(finalStats).toEqual({ total_entries: 251, distinct_entries: 251, history: 251 })
   await expect(page.locator('.totals')).toContainText('100 of 251 terms')
   expect(pageErrors).toEqual([])
+})
+
+test('R1: delayed resume, category creation, same-user re-login, and logout never execute writes under a newer session, while legitimate token refresh succeeds', async ({
+  browser,
+}) => {
+  test.setTimeout(120000)
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  const cAdmin = await db.connect(member)
+  const settle = (p) =>
+    p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+
+  async function openWithFetchHold() {
+    const run = await openIsolatedPage(browser)
+    await run.page.addInitScript(() => {
+      const original = window.fetch.bind(window)
+      window.__ugHoldPattern = null
+      window.__ugHeld = false
+      window.__ugRelease = null
+      window.fetch = async (...args) => {
+        const response = await original(...args)
+        const url = response.url || String(args[0]?.url ?? args[0])
+        if (window.__ugHoldPattern && url.includes(window.__ugHoldPattern) && response.ok) {
+          window.__ugHoldPattern = null
+          window.__ugHeld = true
+          await new Promise((resolve) => {
+            window.__ugRelease = () => resolve()
+          })
+        }
+        return response
+      }
+    })
+    return run
+  }
+
+  // 1 & 2: Distinct-user switch after current-session 403 denial during Resume (both create and merge_customer)
+  for (const kind of ['create', 'merge_customer']) {
+    const accountId = (
+      await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+        { name: `R1 Switch ${kind} ${runTag}`, notes: '' },
+      ])
+    ).rows[0].id
+    const run = await openWithFetchHold()
+    try {
+      await run.page.goto('/')
+      await field(run.page, 'Email').fill('alex@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await field(run.page, 'Account').selectOption(accountId)
+      await expect(button(run.page, 'Add term')).toBeEnabled()
+
+      await button(run.page, 'Import').click()
+      const dlg = modal(run.page)
+      if (kind === 'merge_customer') {
+        await dlg.locator('.segment', { hasText: 'Customer Glossary' }).click()
+        await expect(dlg.getByRole('radio', { name: 'Customer Glossary', exact: true })).toBeChecked()
+      }
+      const tsv = 'Source\tTarget\tProduct\tPart of Speech\tNotes\nPendingR1\tDelayedR1\tAll\tNoun\tPrivate draft'
+      await dlg.locator('input[type=file]').setInputFiles({
+        name: `r1_${kind}.txt`,
+        mimeType: 'text/plain',
+        buffer: Buffer.from('\uFEFF' + tsv, 'utf8'),
+      })
+
+      let batchCalls = 0
+      await run.page.route('**/rest/v1/rpc/glossary_batch_v2', async (route) => {
+        batchCalls += 1
+        if (batchCalls === 1) {
+          return route.fulfill({ status: 502, json: { message: 'Synthetic interruption before commit' } })
+        }
+        await route.fallback()
+      })
+
+      await button(dlg, 'Confirm import (1)').click()
+      await expect(dlg).toContainText('Import interrupted')
+      expect(batchCalls).toBe(1)
+
+      const revSeen = deferred()
+      const revRelease = deferred()
+      await run.page.route(
+        '**/rest/v1/rpc/glossary_revision',
+        async (route) => {
+          revSeen.resolve()
+          await revRelease.promise
+          await route.fulfill({ status: 403, json: { code: '42501', message: 'Membership required' } })
+        },
+        { times: 1 },
+      )
+      await run.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await revSeen.promise
+
+      await run.page.evaluate(() => {
+        window.__ugHoldPattern = '/rpc/glossary_snapshot_v2'
+      })
+      await button(dlg, 'Resume remaining (1)').click()
+      await run.page.waitForFunction(() => window.__ugHeld === true)
+
+      // Current-session membership denial signs A out cleanly
+      revRelease.resolve()
+      await expect(field(run.page, 'Email')).toBeEnabled()
+      await expect(run.page.getByRole('alert')).toContainText(/Access denied/)
+
+      // User B (Deniz) signs in; verify clean DB before releasing A's delayed snapshot
+      await field(run.page, 'Email').fill('deniz@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Deniz Kaya')
+      await expect(field(run.page, 'Account')).toBeVisible()
+
+      const dbCounts = async () =>
+        (
+          await db.admin.query(
+            `select
+               (select count(*)::int from public.glossary_entries where account_id = $1) entries,
+               (select count(*)::int from public.entry_history h join public.glossary_entries e on e.id = h.entry_id where e.account_id = $1) history`,
+            [accountId],
+          )
+        ).rows[0]
+      expect(await dbCounts()).toEqual({ entries: 0, history: 0 })
+
+      // Release A's delayed successful Resume snapshot -> MUST NOT issue any batch write under B!
+      await run.page.evaluate(() => window.__ugRelease?.())
+      await settle(run.page)
+      await expect(run.page.locator('header')).toContainText('Deniz Kaya')
+      expect(batchCalls).toBe(1)
+      expect(await dbCounts()).toEqual({ entries: 0, history: 0 })
+      expect(run.pageErrors).toEqual([])
+    } finally {
+      await run.context.close()
+    }
+  }
+
+  // 3: Same-user re-login after explicit logout while Resume snapshot is delayed -> MUST NOT write!
+  {
+    const accountId = (
+      await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+        { name: `R1 SameUser Relogin ${runTag}`, notes: '' },
+      ])
+    ).rows[0].id
+    const run = await openWithFetchHold()
+    try {
+      await run.page.goto('/')
+      await field(run.page, 'Email').fill('alex@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await field(run.page, 'Account').selectOption(accountId)
+
+      await button(run.page, 'Import').click()
+      const dlg = modal(run.page)
+      const tsv = 'Source\tTarget\tProduct\tPart of Speech\tNotes\nSameUserSrc\tSameUserTgt\tAll\tNoun\tNote'
+      await dlg.locator('input[type=file]').setInputFiles({
+        name: 'r1_same_user.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('\uFEFF' + tsv, 'utf8'),
+      })
+
+      let batchCalls = 0
+      await run.page.route('**/rest/v1/rpc/glossary_batch_v2', async (route) => {
+        batchCalls += 1
+        if (batchCalls === 1) {
+          return route.fulfill({ status: 502, json: { message: 'Interrupted' } })
+        }
+        await route.fallback()
+      })
+
+      await button(dlg, 'Confirm import (1)').click()
+      await expect(dlg).toContainText('Import interrupted')
+
+      await run.page.evaluate(() => {
+        window.__ugHoldPattern = '/rpc/glossary_snapshot_v2'
+      })
+      await button(dlg, 'Resume remaining (1)').click()
+      await run.page.waitForFunction(() => window.__ugHeld === true)
+
+      // Sign out and sign back in as the SAME user (Alex Morgan) in a new session epoch
+      await run.page.evaluate(() => window.dispatchEvent(new Event('access-denied')))
+      await expect(field(run.page, 'Email')).toBeEnabled()
+      await field(run.page, 'Email').fill('alex@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+
+      // Release old session's held Resume snapshot -> MUST NOT issue batch under the new session!
+      await run.page.evaluate(() => window.__ugRelease?.())
+      await settle(run.page)
+      expect(batchCalls).toBe(1)
+      const rows = (
+        await db.admin.query(
+          'select count(*)::int n from public.glossary_entries where account_id = $1',
+          [accountId],
+        )
+      ).rows[0].n
+      expect(rows).toBe(0)
+      expect(run.pageErrors).toEqual([])
+    } finally {
+      await run.context.close()
+    }
+  }
+
+  // 4: Logout without re-login during category creation in import submit -> MUST NOT submit batch!
+  {
+    const accountId = (
+      await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+        { name: `R1 Category Logout ${runTag}`, notes: '' },
+      ])
+    ).rows[0].id
+    const run = await openWithFetchHold()
+    try {
+      await run.page.goto('/')
+      await field(run.page, 'Email').fill('alex@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await field(run.page, 'Account').selectOption(accountId)
+
+      await button(run.page, 'Import').click()
+      const dlg = modal(run.page)
+      const catName = `R1Cat_${runTag}`
+      const tsv = `Source\tTarget\tProduct\tCategory\tPart of Speech\tNotes\nCatTerm\tCatHedef\tAll\t${catName}\tNoun\tNote`
+      await dlg.locator('input[type=file]').setInputFiles({
+        name: 'r1_category.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('\uFEFF' + tsv, 'utf8'),
+      })
+      await dlg.getByRole('checkbox', { name: /Create 1 new category during import/ }).check()
+
+      let batchCalls = 0
+      await run.page.route('**/rest/v1/rpc/glossary_batch_v2', async (route) => {
+        batchCalls += 1
+        await route.fallback()
+      })
+
+      const revSeen = deferred()
+      const revRelease = deferred()
+      await run.page.route(
+        '**/rest/v1/rpc/glossary_revision',
+        async (route) => {
+          revSeen.resolve()
+          await revRelease.promise
+          await route.fulfill({ status: 403, json: { code: '42501', message: 'Membership required' } })
+        },
+        { times: 1 },
+      )
+      await run.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await revSeen.promise
+
+      await run.page.evaluate(() => {
+        window.__ugHoldPattern = '/rpc/glossary_write_v2'
+      })
+      await button(dlg, 'Confirm import (1)').click()
+      await run.page.waitForFunction(() => window.__ugHeld === true)
+
+      // Session ends via current-session membership denial WITHOUT re-logging in while category create response is delayed
+      revRelease.resolve()
+      await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+      await expect(run.page.getByRole('alert')).toContainText(/Access denied/)
+
+      await run.page.evaluate(() => window.__ugRelease?.())
+      await settle(run.page)
+
+      await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+      expect(batchCalls).toBe(0)
+      const count = (
+        await db.admin.query(
+          'select count(*)::int n from public.glossary_entries where account_id = $1',
+          [accountId],
+        )
+      ).rows[0].n
+      expect(count).toBe(0)
+      expect(run.pageErrors).toEqual([])
+    } finally {
+      await run.context.close()
+    }
+  }
+
+  // 5: Legitimate token refresh (TOKEN_REFRESHED) during active multi-batch import & normal same-session Resume
+  {
+    const accountId = (
+      await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+        { name: `R1 TokenRefresh ${runTag}`, notes: '' },
+      ])
+    ).rows[0].id
+    const run = await openIsolatedPage(browser)
+    try {
+      let refreshRequests = 0
+      const batchAuthHeaders = []
+
+      // Keep token expires_in = 60 (< GoTrue's 90s expiry margin) until Batch 2 rotates the token
+      // so GoTrue performs genuine grant_type=refresh_token rotations during the active import!
+      await run.page.addInitScript(() => {
+        const original = window.fetch.bind(window)
+        window.__ugShortenToken = true
+        window.fetch = async (...args) => {
+          const response = await original(...args)
+          const url = response.url || String(args[0]?.url ?? args[0])
+          if (window.__ugShortenToken && url.includes('/auth/v1/token') && response.ok) {
+            const body = await response.json()
+            body.expires_in = 60
+            return new Response(JSON.stringify(body), {
+              status: response.status,
+              statusText: response.statusText,
+              headers: response.headers,
+            })
+          }
+          return response
+        }
+      })
+
+      await run.page.route('**/auth/v1/token**', async (route) => {
+        if (route.request().url().includes('grant_type=refresh_token')) {
+          refreshRequests += 1
+        }
+        await route.fallback()
+      })
+
+      await run.page.goto('/')
+      await field(run.page, 'Email').fill('alex@example.test')
+      await field(run.page, 'Password').fill('synthetic-only')
+      await button(run.page, 'Sign in').click()
+      await expect(run.page.locator('header')).toContainText('Alex Morgan')
+      await field(run.page, 'Account').selectOption(accountId)
+
+      // 251 rows -> 2 batches; first attempt interrupted with 502, then normal same-session Resume
+      // executes Batch 1 and Batch 2 across genuine TOKEN_REFRESHED rotations!
+      const lines = Array.from({ length: 251 }, (_, i) => `RefTerm_${i + 1}\tRefHedef_${i + 1}\tRow ${i + 1}`)
+      await button(run.page, 'Import').click()
+      const dlg = modal(run.page)
+      await dlg.locator('input[type=file]').setInputFiles({
+        name: 'r1_refresh_251.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('\uFEFF' + lines.join('\r\n'), 'utf8'),
+      })
+      await expect(dlg).toContainText('Preview · 251 rows · 0 errors')
+
+      let failedOnce = false
+      await run.page.route('**/rest/v1/rpc/glossary_batch_v2', async (route) => {
+        batchAuthHeaders.push(route.request().headers().authorization ?? '')
+        if (!failedOnce) {
+          failedOnce = true
+          return route.fulfill({ status: 502, json: { message: 'Transient 502 before commit' } })
+        }
+        await route.fallback()
+      })
+
+      await button(dlg, 'Confirm import (251)').click()
+      await expect(dlg).toContainText('Import interrupted')
+
+      // Normal same-session Resume across genuine token rotations completes all 251 rows under Alex Morgan
+      const refreshesBeforeResume = refreshRequests
+      await button(dlg, 'Resume remaining (251)').click()
+      await expect(dlg).toHaveCount(0, { timeout: 30000 })
+      expect(refreshRequests).toBeGreaterThan(refreshesBeforeResume)
+      expect(batchAuthHeaders.length).toBe(3)
+      // Batch 1 (index 1) and Batch 2 (index 2) both executed in the same session across a real token rotation!
+      expect(batchAuthHeaders[1]).toMatch(/^Bearer synthetic-session-/)
+      expect(batchAuthHeaders[2]).toMatch(/^Bearer synthetic-session-/)
+      expect(batchAuthHeaders[2]).not.toBe(batchAuthHeaders[1])
+
+      const stats = (
+        await db.admin.query(
+          `select
+             (select count(distinct source)::int from public.glossary_entries where account_id = $1 and archived_at is null) entries,
+             (select count(*)::int from public.entry_history h join public.glossary_entries e on e.id = h.entry_id where e.account_id = $1 and h.actor_id = $2) actor_history`,
+          [accountId, member],
+        )
+      ).rows[0]
+      expect(stats).toEqual({ entries: 251, actor_history: 251 })
+      expect(run.pageErrors).toEqual([])
+    } finally {
+      await run.context.close()
+    }
+  }
+})
+
+test('R2: every contextual conflict is inspectable with scope and notes across 8, 9, and multi-page sets, including identical targets and notes-only invalidation', async ({
+  page,
+}) => {
+  test.setTimeout(120000)
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  const cAdmin = await db.connect(member)
+  const cColleague = await db.connect(colleague)
+  const accountId = (
+    await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+      { name: `R2 Complete Conflicts ${runTag}`, notes: '' },
+    ])
+  ).rows[0].id
+  const mobileProductId = (
+    await cAdmin.query("select glossary_write_v2('product','create',$1) id", [
+      { accountId, name: 'Mobile App', notes: '' },
+    ])
+  ).rows[0].id
+
+  // Part 1: Initial preview (create) with 12 multi-page conflicts, including identical target with different notes and distinct product scope
+  for (let i = 0; i < 12; i++) {
+    await cColleague.query("select glossary_write_v2('term','create',$1)", [
+      {
+        accountId,
+        productId: i === 11 ? mobileProductId : null,
+        sourceLocale: 'en-US',
+        targetLocale: 'tr-TR',
+        source: `InitSrc_${i}`,
+        target: i === 11 ? 'Ücret' : `InitAlt_${i}`,
+        partOfSpeech: 'noun',
+        provenance: 'user_contribution',
+        notes: i === 11 ? 'Existing billing scope note' : `Existing init note ${i}`,
+        examples: [],
+      },
+    ])
+  }
+
+  await login(page, member)
+  await field(page, 'Account').selectOption(accountId)
+
+  await button(page, 'Import').click()
+  let dlg = modal(page)
+  const initLines = [
+    'Source\tTarget\tProduct\tPart of Speech\tNotes',
+    ...Array.from({ length: 12 }, (_, i) =>
+      i === 11
+        ? 'InitSrc_11\tÜcret\tAll\tNoun\tIncoming battery context'
+        : `InitSrc_${i}\tInitIncoming_${i}\tAll\tNoun\tIncoming init note ${i}`,
+    ),
+  ]
+  await dlg.locator('input[type=file]').setInputFiles({
+    name: 'r2_initial_12.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('\uFEFF' + initLines.join('\n'), 'utf8'),
+  })
+
+  const initList = dlg.getByRole('list', { name: 'Contextual conflicts to review' })
+  await expect(initList).toBeVisible()
+  await expect(dlg).toContainText('Contextual alternatives to review (12)')
+  await expect(dlg).toContainText('Showing 1–10 of 12 (Page 1 of 2)')
+  const initBox = dlg.getByRole('checkbox', { name: 'I reviewed the contextual alternatives.' })
+  // Hidden conflicts on Page 2 MUST block approval until inspected!
+  await expect(initBox).toBeDisabled()
+  await expect(button(dlg, 'Confirm import (12)')).toBeDisabled()
+
+  // Navigate to Page 2 -> inspect identical-target conflict #12 with its scope (Mobile App) and distinct notes
+  await button(dlg, 'Next').click()
+  await expect(dlg).toContainText('Showing 11–12 of 12 (Page 2 of 2)')
+  await expect(initList).toContainText('InitSrc_11')
+  await expect(initList).toContainText('Ücret')
+  await expect(initList).toContainText('Scope: Mobile App')
+  await expect(initList).toContainText('Existing billing scope note')
+  await expect(initList).toContainText('Incoming battery context')
+  await expect(initBox).toBeEnabled()
+
+  await initBox.check()
+  await button(dlg, 'Confirm import (12)').click()
+  await expect(dlg).toHaveCount(0)
+
+  const initCommitted = (
+    await db.admin.query(
+      "select count(*)::int n from public.glossary_entries where account_id = $1 and source like 'InitSrc_%' and notes like 'Incoming%'",
+      [accountId],
+    )
+  ).rows[0].n
+  expect(initCommitted).toBe(12)
+
+  // Part 2: Renewed Resume (merge_customer) with 8 conflicts (single page) and 9 conflicts (all 9 displayed)
+  for (const count of [8, 9]) {
+    const prefix = `Res${count}Item_`
+    await button(page, 'Import').click()
+    dlg = modal(page)
+    await dlg.locator('.segment', { hasText: 'Customer Glossary' }).click()
+    const rows = [
+      'Source\tTarget\tProduct\tPart of Speech\tNotes',
+      ...Array.from(
+        { length: count },
+        (_, i) => `${prefix}${i}\tIncoming${count}_${i}\tAll\tNoun\tIncoming note ${i}`,
+      ),
+    ]
+    await dlg.locator('input[type=file]').setInputFiles({
+      name: `r2_resume_${count}.txt`,
+      mimeType: 'text/plain',
+      buffer: Buffer.from('\uFEFF' + rows.join('\n'), 'utf8'),
+    })
+    await expect(dlg).toContainText(`Added: ${count}`)
+
+    for (let i = 0; i < count; i++) {
+      await cColleague.query("select glossary_write_v2('term','create',$1)", [
+        {
+          accountId,
+          productId: null,
+          sourceLocale: 'en-US',
+          targetLocale: 'tr-TR',
+          source: `${prefix}${i}`,
+          target: `Alt${count}_${i}`,
+          partOfSpeech: 'noun',
+          provenance: 'user_contribution',
+          notes: `Colleague note ${count}_${i}`,
+          examples: [],
+        },
+      ])
+    }
+
+    await button(dlg, `Confirm import (${count})`).click()
+    await expect(dlg).toContainText('Import interrupted')
+    await button(dlg, `Resume remaining (${count})`).click()
+
+    const list = dlg.getByRole('list', { name: 'Updated contextual conflicts' })
+    await expect(list).toBeVisible()
+    await expect(dlg).toContainText(`Updated contextual conflicts (${count})`)
+    await expect(list).toContainText(`Alt${count}_${count - 1}`)
+    await expect(list).toContainText(`Colleague note ${count}_${count - 1}`)
+    const box = dlg.getByRole('checkbox', {
+      name: 'I reviewed the updated contextual alternatives.',
+    })
+    await expect(box).toBeEnabled()
+    await box.check()
+    await button(dlg, `Resume remaining (${count})`).click()
+    await expect(dlg).toHaveCount(0)
+
+    const savedCount = (
+      await db.admin.query(
+        "select count(*)::int n from public.glossary_entries where account_id = $1 and target like $2",
+        [accountId, `Incoming${count}_%`],
+      )
+    ).rows[0].n
+    expect(savedCount).toBe(count)
+  }
+
+  // Part 3: Multi-page Resume (12 conflicts) with Show all, identical target + notes-only invalidation, and lost-ack skip
+  await button(page, 'Import').click()
+  dlg = modal(page)
+  await dlg.locator('.segment', { hasText: 'Customer Glossary' }).click()
+  const multiRows = [
+    'Source\tTarget\tProduct\tPart of Speech\tNotes',
+    ...Array.from({ length: 12 }, (_, i) =>
+      i === 11
+        ? 'MultiItem_11\tSameTarget\tAll\tNoun\tIncoming distinct note 11'
+        : `MultiItem_${i}\tMultiIncoming_${i}\tAll\tNoun\tIncoming multi note ${i}`,
+    ),
+  ]
+  await dlg.locator('input[type=file]').setInputFiles({
+    name: 'r2_multi_12.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('\uFEFF' + multiRows.join('\n'), 'utf8'),
+  })
+  await expect(dlg).toContainText('Added: 12')
+
+  let item11ExistingId = ''
+  for (let i = 0; i < 12; i++) {
+    const insertedId = (
+      await cColleague.query("select glossary_write_v2('term','create',$1) id", [
+        {
+          accountId,
+          productId: i === 11 ? mobileProductId : null,
+          sourceLocale: 'en-US',
+          targetLocale: 'tr-TR',
+          source: `MultiItem_${i}`,
+          target: i === 11 ? 'SameTarget' : `MultiAlt_${i}`,
+          partOfSpeech: 'noun',
+          provenance: 'user_contribution',
+          notes: i === 11 ? 'Colleague note v1' : `Multi alt note ${i}`,
+          examples: [],
+        },
+      ])
+    ).rows[0].id
+    if (i === 11) item11ExistingId = insertedId
+  }
+
+  let mergeCalls = 0
+  await page.route('**/rest/v1/rpc/glossary_batch_v2', async (route) => {
+    if (route.request().postDataJSON()?.op === 'merge_customer') mergeCalls += 1
+    await route.fallback()
+  })
+
+  await button(dlg, 'Confirm import (12)').click()
+  await expect(dlg).toContainText('Import interrupted')
+  expect(mergeCalls).toBe(1)
+
+  await button(dlg, 'Resume remaining (12)').click()
+  const updatedList = dlg.getByRole('list', { name: 'Updated contextual conflicts' })
+  await expect(updatedList).toBeVisible()
+  await expect(dlg).toContainText('Showing 1–10 of 12 (Page 1 of 2)')
+  const updatedBox = dlg.getByRole('checkbox', {
+    name: 'I reviewed the updated contextual alternatives.',
+  })
+  // Hidden conflicts on Page 2 MUST keep checkbox disabled!
+  await expect(updatedBox).toBeDisabled()
+
+  // Expand all 12 via Show all -> identical target + scope + note v1 visible, checkbox enables
+  await button(dlg, 'Show all (12)').click()
+  await expect(dlg).toContainText('Showing all 12 of 12')
+  await expect(updatedList).toContainText('MultiItem_11')
+  await expect(updatedList).toContainText('SameTarget')
+  await expect(updatedList).toContainText('Scope: Mobile App')
+  await expect(updatedList).toContainText('Colleague note v1')
+  await expect(updatedBox).toBeEnabled()
+  await updatedBox.check()
+
+  // Colleague makes a NOTES-ONLY edit on existing alternative #12 (identical target 'SameTarget')
+  await cColleague.query("select glossary_write_v2('term','edit',$1)", [
+    {
+      id: item11ExistingId,
+      revision: 1,
+      accountId,
+      productId: mobileProductId,
+      sourceLocale: 'en-US',
+      targetLocale: 'tr-TR',
+      source: 'MultiItem_11',
+      target: 'SameTarget',
+      partOfSpeech: 'noun',
+      provenance: 'user_contribution',
+      notes: 'Colleague note v2',
+      examples: [],
+    },
+  ])
+
+  // Resume MUST invalidate prior approval on the notes-only change (zero new batch write!)
+  await button(dlg, 'Resume remaining (12)').click()
+  expect(mergeCalls).toBe(1)
+  await expect(updatedBox).not.toBeChecked()
+  await expect(updatedBox).toBeDisabled()
+  await expect(dlg).toContainText('Showing 1–10 of 12 (Page 1 of 2)')
+  await button(dlg, 'Show all (12)').click()
+  await expect(updatedList).toContainText('Colleague note v2')
+  await expect(updatedBox).toBeEnabled()
+
+  // Simulate lost-ack for MultiItem_0 already committed before final Resume
+  const revNow = (await cAdmin.query('select glossary_revision() r')).rows[0].r
+  await cAdmin.query("select glossary_write_v2('term','create',$1)", [
+    {
+      accountId,
+      productId: null,
+      sourceLocale: 'en-US',
+      targetLocale: 'tr-TR',
+      source: 'MultiItem_0',
+      target: 'MultiIncoming_0',
+      partOfSpeech: 'noun',
+      provenance: 'customer_glossary',
+      notes: 'Incoming multi note 0',
+      examples: [],
+      reviewedRevision: revNow,
+    },
+  ])
+
+  await updatedBox.check()
+  await button(dlg, 'Resume remaining (12)').click()
+  await expect(dlg).toHaveCount(0)
+  expect(mergeCalls).toBe(2)
+
+  // Verify exact 12 customer glossary entries committed (zero duplicate on MultiItem_0!)
+  const finalMulti = (
+    await db.admin.query(
+      "select count(*)::int n from public.glossary_entries where account_id = $1 and source like 'MultiItem_%' and provenance = 'customer_glossary'",
+      [accountId],
+    )
+  ).rows[0].n
+  expect(finalMulti).toBe(12)
 })
