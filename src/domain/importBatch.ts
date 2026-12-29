@@ -310,14 +310,40 @@ export function hasUnapprovedConflicts(
   return current.some((c) => approved.get(c.key) !== c.fingerprint)
 }
 
+function conflictBucketKey(
+  term: Pick<Term, 'accountId' | 'sourceLocale' | 'targetLocale' | 'source'>,
+): string {
+  return `${term.accountId}\0${term.sourceLocale}\0${term.targetLocale}\0${term.source.normalize('NFC').trim().toLocaleLowerCase(term.sourceLocale)}`
+}
+
+function getConflictBucket(index: Map<string, Term[]>, term: Term): Term[] {
+  const key = conflictBucketKey(term)
+  let bucket = index.get(key)
+  if (!bucket) {
+    bucket = []
+    index.set(key, bucket)
+  }
+  return bucket
+}
+
+function buildConflictIndex(entries: readonly Term[]): Map<string, Term[]> {
+  const index = new Map<string, Term[]>()
+  for (const entry of entries) {
+    if (entry.archivedAt) continue
+    getConflictBucket(index, entry).push(entry)
+  }
+  return index
+}
+
 export function computeCreateConflicts(
   terms: readonly Term[],
   snapshot: Snapshot,
 ): ReviewedConflictItem[] {
-  const simulated: Term[] = snapshot.entries.map((e) => e)
+  const index = buildConflictIndex(snapshot.entries)
   const conflicts: ReviewedConflictItem[] = []
   for (const term of terms) {
-    const { duplicates, alternatives, needsNote } = assess(simulated, term)
+    const bucket = getConflictBucket(index, term)
+    const { duplicates, alternatives, needsNote } = assess(bucket, term)
     if (duplicates.length === 0 && !needsNote) {
       if (alternatives.length > 0) {
         const { alternatives: mapped, fingerprint } = summarizeAlternatives(alternatives)
@@ -331,7 +357,7 @@ export function computeCreateConflicts(
           fingerprint,
         })
       }
-      simulated.push({ ...term, archivedAt: null })
+      bucket.push({ ...term, archivedAt: null })
     }
   }
   return conflicts
@@ -341,13 +367,21 @@ export function computeMergeConflicts(
   items: readonly CustomerMergeItem[],
   snapshot: Snapshot,
 ): ReviewedConflictItem[] {
-  const simulated: Term[] = snapshot.entries.map((e) => {
-    const upd = items.find((r) => r.mergeAction === 'update' && r.id === e.id)
-    return upd ? { ...upd.term, archivedAt: null } : e
-  })
+  const updatesById = new Map<string, CustomerMergeItem>()
+  for (const item of items) {
+    if (item.mergeAction === 'update') updatesById.set(item.id, item)
+  }
+  const index = new Map<string, Term[]>()
+  for (const entry of snapshot.entries) {
+    const upd = updatesById.get(entry.id)
+    const effective = upd ? { ...upd.term, archivedAt: null } : entry
+    if (effective.archivedAt) continue
+    getConflictBucket(index, effective).push(effective)
+  }
   const conflicts: ReviewedConflictItem[] = []
   for (const item of items) {
-    const { duplicates, alternatives, needsNote } = assess(simulated, item.term)
+    const bucket = getConflictBucket(index, item.term)
+    const { duplicates, alternatives, needsNote } = assess(bucket, item.term)
     if (duplicates.length === 0 && !needsNote) {
       if (alternatives.length > 0) {
         const { alternatives: mapped, fingerprint } = summarizeAlternatives(alternatives)
@@ -365,7 +399,7 @@ export function computeMergeConflicts(
           fingerprint,
         })
       }
-      if (item.mergeAction === 'create') simulated.push({ ...item.term, archivedAt: null })
+      if (item.mergeAction === 'create') bucket.push({ ...item.term, archivedAt: null })
     }
   }
   return conflicts
@@ -377,23 +411,13 @@ export function computeMergeConflicts(
  * without creating duplicates and re-validate remaining terms for new conflicts.
  */
 export function reconcileRemainingTerms(allTerms: readonly Term[], freshSnapshot: Snapshot) {
-  const index = new Map<string, Term[]>()
-  for (const existing of freshSnapshot.entries) {
-    const key = existing.source.trim().normalize().toLocaleLowerCase(existing.sourceLocale)
-    let bucket = index.get(key)
-    if (!bucket) {
-      bucket = []
-      index.set(key, bucket)
-    }
-    bucket.push(existing)
-  }
+  const index = buildConflictIndex(freshSnapshot.entries)
 
   const alreadySaved: Term[] = []
   const remaining: Term[] = []
 
   for (const term of allTerms) {
-    const key = term.source.trim().normalize().toLocaleLowerCase(term.sourceLocale)
-    const bucket = index.get(key) ?? []
+    const bucket = index.get(conflictBucketKey(term)) ?? []
     const { duplicates } = assess(bucket, term)
     if (duplicates.length > 0) alreadySaved.push(term)
     else remaining.push(term)
@@ -429,16 +453,7 @@ export function reconcileRemainingMergeItems(
   freshSnapshot: Snapshot,
 ) {
   const byId = new Map(freshSnapshot.entries.map((e) => [e.id, e]))
-  const bySource = new Map<string, Term[]>()
-  for (const e of freshSnapshot.entries) {
-    const key = e.source.trim().normalize().toLocaleLowerCase(e.sourceLocale)
-    let bucket = bySource.get(key)
-    if (!bucket) {
-      bucket = []
-      bySource.set(key, bucket)
-    }
-    bucket.push(e)
-  }
+  const bySource = buildConflictIndex(freshSnapshot.entries)
 
   const alreadySaved: CustomerMergeItem[] = []
   const remaining: CustomerMergeItem[] = []
@@ -469,8 +484,7 @@ export function reconcileRemainingMergeItems(
         remaining.push(item)
       }
     } else {
-      const key = item.term.source.trim().normalize().toLocaleLowerCase(item.term.sourceLocale)
-      const bucket = bySource.get(key) ?? []
+      const bucket = bySource.get(conflictBucketKey(item.term)) ?? []
       const { duplicates } = assess(bucket, item.term)
       if (duplicates.length > 0) alreadySaved.push(item)
       else remaining.push(item)
@@ -478,13 +492,21 @@ export function reconcileRemainingMergeItems(
   }
 
   // Check remaining creates/updates against fresh snapshot for new conflicts
-  const simulated: Term[] = freshSnapshot.entries.map((e) => {
-    const upd = remaining.find((r) => r.mergeAction === 'update' && r.id === e.id)
-    return upd ? { ...upd.term, archivedAt: null } : e
-  })
+  const remainingUpdatesById = new Map<string, CustomerMergeItem>()
+  for (const item of remaining) {
+    if (item.mergeAction === 'update') remainingUpdatesById.set(item.id, item)
+  }
+  const simulatedIndex = new Map<string, Term[]>()
+  for (const entry of freshSnapshot.entries) {
+    const upd = remainingUpdatesById.get(entry.id)
+    const effective = upd ? { ...upd.term, archivedAt: null } : entry
+    if (effective.archivedAt) continue
+    getConflictBucket(simulatedIndex, effective).push(effective)
+  }
   const conflicts: ReviewedConflictItem[] = []
   for (const item of remaining) {
-    const { duplicates, alternatives, needsNote } = assess(simulated, item.term)
+    const bucket = getConflictBucket(simulatedIndex, item.term)
+    const { duplicates, alternatives, needsNote } = assess(bucket, item.term)
     if (duplicates.length > 0 || needsNote) invalidCount++
     else {
       if (alternatives.length > 0) {
@@ -503,7 +525,7 @@ export function reconcileRemainingMergeItems(
           fingerprint,
         })
       }
-      if (item.mergeAction === 'create') simulated.push({ ...item.term, archivedAt: null })
+      if (item.mergeAction === 'create') bucket.push({ ...item.term, archivedAt: null })
     }
   }
 

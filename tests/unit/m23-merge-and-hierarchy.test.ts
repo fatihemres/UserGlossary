@@ -690,4 +690,211 @@ describe('M2.3 Customer Glossary Merge, Automatic Categories & Language Pair Hie
     const mobilePairs = availableLanguagePairs(snapshot.languagePairs, acctId, mobileId)
     expect(mobilePairs.map((p) => p.key)).toEqual(['en-US->ar-SA', 'en-US->tr-TR'])
   })
+
+  it('indexed conflict scanning preserves Turkish folding, NFC, cross-scope & merge semantics while scaling cleanly to 2,200 rows', () => {
+    const trScope: Scope = {
+      accountId: acctId,
+      productId: null,
+      sourceLocale: 'tr-TR',
+      targetLocale: 'en-US',
+    }
+    const edgeSnap: Snapshot = {
+      ...snapshot,
+      entries: [
+        {
+          ...trScope,
+          id: 'tr-1',
+          revision: 1,
+          productId: null,
+          categoryId: DEFAULT_CATEGORY_ID,
+          source: 'I\u0307stanbul', // NFD dotted capital I -> folds to 'i' under tr-TR
+          target: 'Istanbul',
+          partOfSpeech: 'proper_noun',
+          provenance: 'customer_glossary',
+          examples: [],
+          notes: 'Primary spelling',
+        },
+        {
+          ...trScope,
+          id: 'tr-2',
+          revision: 1,
+          productId: studioId,
+          categoryId: DEFAULT_CATEGORY_ID,
+          source: 'ISIK', // Turkish dotless I -> folds to 'ısık' under tr-TR, NOT 'isik'
+          target: 'Light',
+          partOfSpeech: 'noun',
+          provenance: 'customer_glossary',
+          examples: [],
+          notes: 'Studio note',
+        },
+        {
+          ...trScope,
+          id: 'tr-3',
+          revision: 1,
+          productId: mobileId,
+          categoryId: DEFAULT_CATEGORY_ID,
+          source: 'caf\u00e9', // NFC
+          target: 'Cafe',
+          partOfSpeech: null,
+          provenance: 'user_contribution',
+          examples: [],
+          notes: 'Mobile note',
+        },
+      ],
+    }
+
+    const edgeIncoming = [
+      {
+        ...trScope,
+        id: 'new-tr-1',
+        productId: studioId,
+        categoryId: DEFAULT_CATEGORY_ID,
+        source: 'istanbul',
+        target: 'Constantinople (historical)',
+        partOfSpeech: 'proper_noun' as const,
+        provenance: 'user_contribution' as const,
+        examples: [],
+        notes: 'Historical context',
+      },
+      {
+        ...trScope,
+        id: 'new-tr-2',
+        productId: null,
+        categoryId: DEFAULT_CATEGORY_ID,
+        source: 'isik', // Dotted 'i' must NOT collide with Turkish dotless 'I' ('ısık')
+        target: 'Isik',
+        partOfSpeech: 'noun' as const,
+        provenance: 'user_contribution' as const,
+        examples: [],
+        notes: 'Distinct Turkish case',
+      },
+      {
+        ...trScope,
+        id: 'new-tr-3',
+        productId: null,
+        categoryId: DEFAULT_CATEGORY_ID,
+        source: 'cafe\u0301', // NFD matches NFC 'café' on Mobile via All overlap + null POS
+        target: 'Coffeehouse',
+        partOfSpeech: 'noun' as const,
+        provenance: 'user_contribution' as const,
+        examples: [],
+        notes: 'All scope note',
+      },
+      {
+        ...trScope,
+        id: 'new-tr-4',
+        productId: studioId,
+        categoryId: DEFAULT_CATEGORY_ID,
+        source: 'cafe\u0301', // Studio does NOT overlap Mobile, DOES overlap newly simulated All entry above
+        target: 'Bistro',
+        partOfSpeech: 'noun' as const,
+        provenance: 'user_contribution' as const,
+        examples: [],
+        notes: 'Studio cafe note',
+      },
+    ]
+
+    const edgeConflicts = computeCreateConflicts(edgeIncoming, edgeSnap)
+    expect(edgeConflicts.map((c) => [c.source, c.alternatives.map((a) => a.target)])).toEqual([
+      ['istanbul', ['Istanbul']],
+      ['cafe\u0301', ['Cafe']],
+      ['cafe\u0301', ['Coffeehouse']],
+    ])
+
+    // 2,200-row create & reconcile path (mirrors large Xbench import E2E fixture)
+    const emptySnap: Snapshot = { ...snapshot, entries: [] }
+    const largeTerms = [
+      {
+        ...scope,
+        id: 'bulk-0',
+        productId: null,
+        categoryId: DEFAULT_CATEGORY_ID,
+        source: 'CrossBatch',
+        target: 'Alternatif',
+        partOfSpeech: null,
+        provenance: 'user_contribution' as const,
+        examples: [],
+        notes: 'Context note for alternative',
+      },
+      ...Array.from({ length: 2198 }, (_, idx) => ({
+        ...scope,
+        id: `bulk-${idx + 1}`,
+        productId: null,
+        categoryId: DEFAULT_CATEGORY_ID,
+        source: `Term "${idx + 1}"`,
+        target: `"Terim" ${idx + 1}`,
+        partOfSpeech: null,
+        provenance: 'user_contribution' as const,
+        examples: [],
+        notes: (idx + 1) % 4 === 0 ? `Note ${idx + 1}` : '',
+      })),
+      {
+        ...scope,
+        id: 'bulk-2199',
+        productId: null,
+        categoryId: DEFAULT_CATEGORY_ID,
+        source: 'CrossBatch',
+        target: 'Temel',
+        partOfSpeech: null,
+        provenance: 'user_contribution' as const,
+        examples: [],
+        notes: '',
+      },
+    ]
+
+    const createConflicts = computeCreateConflicts(largeTerms, emptySnap)
+    expect(createConflicts).toHaveLength(1)
+    expect(createConflicts[0].source).toBe('CrossBatch')
+    expect(createConflicts[0].alternatives).toHaveLength(1)
+
+    const partialSnap: Snapshot = {
+      ...emptySnap,
+      entries: largeTerms.slice(0, 500).map((t, i) => ({ ...t, id: `saved-${i}`, revision: 1 })),
+    }
+    const recCreate = reconcileRemainingTerms(largeTerms, partialSnap)
+    expect(recCreate.alreadySaved).toHaveLength(500)
+    expect(recCreate.remaining).toHaveLength(1700)
+    expect(recCreate.invalidCount).toBe(0)
+    expect(recCreate.conflicts).toHaveLength(1)
+    expect(recCreate.conflicts[0].source).toBe('CrossBatch')
+
+    // 2,200-row Customer Glossary merge (1,100 existing + 1,100 new + 1 conflict)
+    const mergeSnap: Snapshot = {
+      ...emptySnap,
+      entries: Array.from({ length: 1100 }, (_, i) => ({
+        ...scope,
+        id: `m-exist-${i}`,
+        revision: 1,
+        productId: null,
+        categoryId: DEFAULT_CATEGORY_ID,
+        source: i === 0 ? 'MergeConflict' : `Existing ${i}`,
+        target: i === 0 ? 'Mevcut' : `Eski ${i}`,
+        partOfSpeech: 'noun' as const,
+        provenance: 'customer_glossary' as const,
+        examples: [],
+        notes: i === 0 ? 'Base note' : '',
+      })),
+    }
+    const mergeLines = ['Source\tTarget\tNotes', 'MergeConflict\tYeniAlternatif\tAlt context']
+    for (let i = 1; i < 1100; i++) {
+      mergeLines.push(`Existing ${i}\t${i % 2 === 0 ? `Guncel ${i}` : `Eski ${i}`}\t`)
+    }
+    for (let i = 1100; i < 2200; i++) {
+      mergeLines.push(`NewTerm ${i}\tYeniTerim ${i}\t${i % 5 === 0 ? `Note ${i}` : ''}`)
+    }
+    const mergeGrid = parseDelimited(mergeLines.join('\r\n'), '\t', true, 'tsv')
+    const mergeCands = preview(mergeGrid, mapping(mergeGrid, scope), mergeSnap, scope, {
+      defaultProvenance: 'customer_glossary',
+    })
+    const mergePlan = planCustomerMerge(mergeCands, mergeSnap, { 0: { action: 'add' } })
+    expect(mergePlan.counts.invalid).toBe(0)
+    expect(mergePlan.counts.warnings).toBe(1)
+    const mergeConflicts = computeMergeConflicts(mergePlan.commitItems, mergeSnap)
+    expect(mergeConflicts).toHaveLength(1)
+    expect(mergeConflicts[0].source).toBe('MergeConflict')
+    const recMerge = reconcileRemainingMergeItems(mergePlan.commitItems, mergeSnap)
+    expect(recMerge.invalidCount).toBe(0)
+    expect(recMerge.conflicts).toHaveLength(1)
+    expect(recMerge.conflicts[0].fingerprint).toBe(mergeConflicts[0].fingerprint)
+  })
 })

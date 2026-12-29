@@ -3810,3 +3810,198 @@ test('R5 (admin revalidation pending & outage — Terminology Log & Administrato
     authStore.delete(targetId)
   }
 })
+
+test('CI qualification fix: cross-account Add term waits for post-offline revision sync before enabling save and blocks stale writes on offline drift', async ({
+  page,
+}) => {
+  test.setTimeout(90000)
+  const tag = randomUUID().slice(0, 8)
+  const cAdmin = await db.connect(member)
+  const cPm = await db.connect(colleague)
+  const add = async (c, kind, item) =>
+    (await c.query("select glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
+
+  const alphaId = await add(cAdmin, 'account', { name: `SyncAlpha-${tag}`, notes: '' })
+  const betaId = await add(cAdmin, 'account', { name: `SyncBeta-${tag}`, notes: '' })
+  const betaProdId = await add(cAdmin, 'product', {
+    accountId: betaId,
+    name: `SyncSuite-${tag}`,
+    notes: '',
+  })
+  await add(cAdmin, 'term', {
+    accountId: betaId,
+    productId: betaProdId,
+    sourceLocale: 'en-US',
+    targetLocale: 'tr-TR',
+    source: `Token-${tag}`,
+    target: 'Belirteç',
+    partOfSpeech: 'noun',
+    notes: 'Initial Beta context',
+  })
+
+  await login(page, member)
+  await field(page, 'Account').selectOption(alphaId)
+
+  // Case 1: No remote drift during offline — Add term MUST stay disabled while post-offline
+  // glossary_revision sync is pending (SyncNotice visible), then enable atomically once settled.
+  {
+    await button(page, 'Add term').click()
+    const dlg = modal(page)
+    const accountSelect = dlg.getByRole('combobox', { name: 'Account', exact: true })
+    await dlg.getByRole('textbox', { name: /^Source ·/ }).fill(`Token-${tag}`)
+    await dlg.getByRole('textbox', { name: /^Target ·/ }).fill('Jeton')
+    await dlg.getByRole('combobox', { name: 'Part of Speech', exact: true }).selectOption('noun')
+    await dlg.getByRole('textbox', { name: 'Notes', exact: true }).fill(`Offline clean note ${tag}`)
+    await accountSelect.selectOption(betaId)
+    await expect(dlg).toContainText('Belirteç')
+
+    const revReached = deferred()
+    const releaseRev = deferred()
+    let holdRev = true
+    const revHandler = async (route) => {
+      if (holdRev) {
+        holdRev = false
+        revReached.resolve()
+        await releaseRev.promise
+      }
+      return route.fallback()
+    }
+    await page.route('**/rest/v1/rpc/glossary_revision', revHandler)
+
+    try {
+      await page.context().setOffline(true)
+      await expect(accountSelect).toBeDisabled()
+      await expect(button(dlg, 'Add term')).toBeDisabled()
+
+      await page.context().setOffline(false)
+      await expect(accountSelect).toBeEnabled()
+      await dlg.getByRole('checkbox', { name: /reviewed/ }).check()
+
+      // Wait until the post-offline revision check is actually in flight and verify
+      // Add term stays disabled while SyncNotice ("View may be out of date...") is active.
+      await revReached.promise
+      await expect(dlg.getByRole('alert').first()).toContainText(/Waiting to sync/)
+      await expect(button(dlg, 'Add term')).toBeDisabled()
+
+      // Release revision sync -> SyncNotice clears and Add term enables in settled geometry.
+      releaseRev.resolve()
+      await expect(button(dlg, 'Add term')).toBeEnabled()
+      await expect(dlg.getByRole('alert')).toHaveCount(0)
+
+      await button(dlg, 'Add term').click()
+      await expect(dlg).toHaveCount(0)
+    } finally {
+      releaseRev.resolve()
+      await page.unroute('**/rest/v1/rpc/glossary_revision', revHandler)
+    }
+
+    const savedRows = (
+      await cAdmin.query(
+        'select account_id, product_id, source, target, notes from public.glossary_entries where account_id = $1 and notes = $2 and archived_at is null',
+        [betaId, `Offline clean note ${tag}`],
+      )
+    ).rows
+    expect(savedRows).toEqual([
+      {
+        account_id: betaId,
+        product_id: null,
+        source: `Token-${tag}`,
+        target: 'Jeton',
+        notes: `Offline clean note ${tag}`,
+      },
+    ])
+  }
+
+  // Case 2: Remote concurrent edit on destination account during offline — post-offline sync
+  // detects drift, keeps Add term blocked until user refreshes and reviews the new alternative.
+  {
+    await button(page, 'Add term').click()
+    const dlg = modal(page)
+    const accountSelect = dlg.getByRole('combobox', { name: 'Account', exact: true })
+    await dlg.getByRole('textbox', { name: /^Source ·/ }).fill(`Token-${tag}`)
+    await dlg.getByRole('textbox', { name: /^Target ·/ }).fill('Simge')
+    await dlg.getByRole('combobox', { name: 'Part of Speech', exact: true }).selectOption('noun')
+    await dlg.getByRole('textbox', { name: 'Notes', exact: true }).fill(`Offline drift note ${tag}`)
+    await accountSelect.selectOption(betaId)
+    await expect(dlg).toContainText('Jeton')
+
+    const revReached = deferred()
+    const releaseRev = deferred()
+    let holdRev = true
+    const revHandler = async (route) => {
+      if (holdRev) {
+        holdRev = false
+        revReached.resolve()
+        await releaseRev.promise
+      }
+      return route.fallback()
+    }
+    await page.route('**/rest/v1/rpc/glossary_revision', revHandler)
+
+    try {
+      await page.context().setOffline(true)
+      await expect(accountSelect).toBeDisabled()
+
+      // Colleague adds a new alternative on Beta while user is offline
+      const curRev = Number(
+        (await db.admin.query('select revision from public.glossary_state')).rows[0].revision,
+      )
+      await add(cPm, 'term', {
+        accountId: betaId,
+        productId: betaProdId,
+        sourceLocale: 'en-US',
+        targetLocale: 'tr-TR',
+        source: `Token-${tag}`,
+        target: 'Anahtar',
+        partOfSpeech: 'noun',
+        notes: 'Added while user offline',
+        reviewedRevision: curRev,
+      })
+
+      await page.context().setOffline(false)
+      await expect(accountSelect).toBeEnabled()
+      await dlg.getByRole('checkbox', { name: /reviewed/ }).check()
+
+      // Still blocked while sync check is in flight
+      await revReached.promise
+      await expect(button(dlg, 'Add term')).toBeDisabled()
+
+      // After sync detects drift, Add term MUST stay disabled until user refreshes & re-reviews!
+      releaseRev.resolve()
+      await expect(dlg).toContainText('Glossary changed')
+      await expect(button(dlg, 'Add term')).toBeDisabled()
+      await button(dlg, 'Refresh & review latest').click()
+
+      // Draft preserved & colleague's new alternative now visible for explicit review
+      await expect(dlg).toContainText('Anahtar')
+      await expect(dlg.getByRole('textbox', { name: 'Notes', exact: true })).toHaveValue(
+        `Offline drift note ${tag}`,
+      )
+      await expect(dlg.getByRole('checkbox', { name: /reviewed/ })).not.toBeChecked()
+      await expect(button(dlg, 'Add term')).toBeDisabled()
+
+      await dlg.getByRole('checkbox', { name: /reviewed/ }).check()
+      await expect(button(dlg, 'Add term')).toBeEnabled()
+      await button(dlg, 'Add term').click()
+      await expect(dlg).toHaveCount(0)
+    } finally {
+      releaseRev.resolve()
+      await page.unroute('**/rest/v1/rpc/glossary_revision', revHandler)
+    }
+
+    const driftRows = (
+      await cAdmin.query(
+        'select account_id, source, target, notes from public.glossary_entries where account_id = $1 and notes = $2 and archived_at is null',
+        [betaId, `Offline drift note ${tag}`],
+      )
+    ).rows
+    expect(driftRows).toEqual([
+      {
+        account_id: betaId,
+        source: `Token-${tag}`,
+        target: 'Simge',
+        notes: `Offline drift note ${tag}`,
+      },
+    ])
+  }
+})

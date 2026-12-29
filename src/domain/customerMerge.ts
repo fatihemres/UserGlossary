@@ -477,17 +477,28 @@ export function planCustomerMerge(
     if (r.status === 'updated' && r.matchedEntry) updatedById.set(r.matchedEntry.id, r)
   }
 
-  const simulated: Term[] = snapshot.entries
-    .filter((e) => !e.archivedAt)
-    .map((e) => {
-      const upd = updatedById.get(e.id)
-      return upd ? { ...upd.term, archivedAt: null } : e
-    })
+  const simulatedIndex = new Map<string, Term[]>()
+  const conflictBucket = (term: Term) => {
+    const key = `${term.accountId}\0${term.sourceLocale}\0${term.targetLocale}\0${fold(term.source, term.sourceLocale)}`
+    let bucket = simulatedIndex.get(key)
+    if (!bucket) {
+      bucket = []
+      simulatedIndex.set(key, bucket)
+    }
+    return bucket
+  }
+  for (const e of snapshot.entries) {
+    if (e.archivedAt) continue
+    const upd = updatedById.get(e.id)
+    const effective = upd ? { ...upd.term, archivedAt: null } : e
+    conflictBucket(effective).push(effective)
+  }
 
   // Validate updated rows against simulated final state (excluding self)
   for (const r of rows) {
     if (r.status !== 'updated' || !r.matchedEntry) continue
-    const { duplicates, alternatives, needsNote } = assess(simulated, r.term)
+    const bucket = conflictBucket(r.term)
+    const { duplicates, alternatives, needsNote } = assess(bucket, r.term)
     if (duplicates.length > 0) {
       r.status = 'invalid'
       r.pendingCategory = null
@@ -510,7 +521,8 @@ export function planCustomerMerge(
     .sort((a, b) => Number(Boolean(a.term.notes.trim())) - Number(Boolean(b.term.notes.trim())))
 
   for (const r of addOrder) {
-    const { duplicates, alternatives, needsNote } = assess(simulated, r.term)
+    const bucket = conflictBucket(r.term)
+    const { duplicates, alternatives, needsNote } = assess(bucket, r.term)
     if (duplicates.length > 0) {
       const userDup = duplicates.some((d) => d.provenance === 'user_contribution')
       r.status = 'invalid'
@@ -529,7 +541,7 @@ export function planCustomerMerge(
         const ownerTag = other.provenance === 'user_contribution' ? ' [User Glossary]' : ''
         r.warning = `Contextual alternative (Review required): ${alternatives.length} overlapping translation(s) already exist, including ${productLabel(snapshot.products, other.productId)}${ownerTag} · ${other.target}${other.notes ? ' · Note: ' + other.notes : ' · (no note)'}. Confirm review below to keep both.`
       }
-      simulated.push({ ...r.term, archivedAt: null })
+      bucket.push({ ...r.term, archivedAt: null })
     }
   }
 

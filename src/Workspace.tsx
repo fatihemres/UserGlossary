@@ -197,6 +197,20 @@ export function Workspace({
   scopeRef.current = scope
   const dialogRef = useRef(dialog)
   dialogRef.current = dialog
+  const syncStateRef = useRef({ stale, changed, dataRevision: data?.revision ?? null })
+  syncStateRef.current = { stale, changed, dataRevision: data?.revision ?? null }
+  const observeRevision = useCallback((rev: number) => {
+    setLatestRevision((prev) => (prev === null ? rev : Math.max(prev, rev)))
+    const { stale: curStale, changed: curChanged, dataRevision } = syncStateRef.current
+    if (curStale && !curChanged && dataRevision !== null) {
+      if (rev === dataRevision) {
+        setStale(false)
+        setError('')
+      } else if (rev > dataRevision) {
+        setChanged(true)
+      }
+    }
+  }, [])
   const profileRef = useRef(profile)
   const refreshProfileRef = useRef(onRefreshProfile)
   useEffect(() => {
@@ -1300,10 +1314,9 @@ export function Workspace({
                   online={!disabled}
                   networkOnline={online && !loading}
                   workspaceChanged={stale || changed}
+                  syncPending={stale && !changed}
                   latestServerRevision={latestRevision}
-                  onRevisionObserved={(rev) => {
-                    setLatestRevision((prev) => (prev === null ? rev : Math.max(prev, rev)))
-                  }}
+                  onRevisionObserved={observeRevision}
                   onCategoriesUpdated={(sessionId, reqScope, categories, archivedCategories) => {
                     // Guard against late async responses from a closed editor or another scope.
                     // Never advance data.revision here: reviewedRevision must remain bound

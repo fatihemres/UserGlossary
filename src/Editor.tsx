@@ -191,6 +191,7 @@ type Props = {
   online: boolean
   networkOnline?: boolean
   workspaceChanged?: boolean
+  syncPending?: boolean
   latestServerRevision?: number | null
   saved: (kind: Kind, id: string, archive: boolean) => void
   onRevisionObserved?: (revision: number) => void
@@ -215,6 +216,7 @@ export function Editor({
   online,
   networkOnline = online,
   workspaceChanged = false,
+  syncPending = false,
   latestServerRevision = null,
   onRevisionObserved,
   onCategoriesUpdated,
@@ -851,7 +853,9 @@ export function Editor({
     latestServerRevision !== null &&
     activeData !== null &&
     latestServerRevision > activeData.revision
-  const destinationStale = usingCurrent ? workspaceChanged || !online : remoteRevisionDrifted
+  const destinationStale = usingCurrent
+    ? workspaceChanged || !online
+    : remoteRevisionDrifted || syncPending
   const staleBlocked =
     Boolean(snapshotStaleReason) || Boolean(editRowConflict) || destinationStale
   const invalid =
