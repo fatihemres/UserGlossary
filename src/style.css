@@ -2314,6 +2314,12 @@ dialog label.checkbox-inline input {
 .access-denied {
   margin-top: 24px;
 }
+.access-denied .actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
 
 /* =========================================================================
    RESPONSIVE ADAPTATIONS (1024px, 768px, 700px mobile cards, 560px, 375px, 320px)

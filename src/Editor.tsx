@@ -53,6 +53,7 @@ import { IconButton, suppressNextDialogCancel, consumeDialogCancelSuppression } 
 import { UI_LABELS } from './domain/labels'
 
 export const SyncNotice = createContext('')
+export const DialogSuspended = createContext(false)
 
 export function Dialog({
   title,
@@ -68,9 +69,15 @@ export function Dialog({
   const ref = useRef<HTMLDialogElement>(null)
   const heading = useId()
   const notice = useContext(SyncNotice)
+  const suspended = useContext(DialogSuspended)
   useEffect(() => {
     const dialog = ref.current
-    if (dialog && !dialog.open) {
+    if (!dialog) return
+    if (suspended) {
+      if (dialog.open) dialog.close()
+      return
+    }
+    if (!dialog.open) {
       dialog.showModal()
       const firstControl = dialog.querySelector<HTMLElement>(
         'form input:not([disabled]):not([type="hidden"]), form select:not([disabled]), form textarea:not([disabled])',
@@ -78,8 +85,10 @@ export function Dialog({
       if (firstControl) firstControl.focus({ preventScroll: true })
       else dialog.focus({ preventScroll: true })
     }
-    return () => dialog?.close()
-  }, [])
+    return () => {
+      if (dialog.open) dialog.close()
+    }
+  }, [suspended])
   return (
     <dialog
       ref={ref}

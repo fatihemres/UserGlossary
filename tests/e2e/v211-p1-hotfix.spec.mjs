@@ -3164,3 +3164,649 @@ test('R5 (denial classification & R1/R4 boundaries): distinguishes scoped refusa
     authStore.delete(targetId)
   }
 })
+
+test('R5 (admin revalidation pending & outage — Users & active-admin recovery): hides admin directory/forms while unconfirmed, bounds automatic retries, preserves drafts across 503/offline/auth-refresh outages, and restores or clears upon confirmation', async ({
+  browser,
+}) => {
+  test.setTimeout(120000)
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  const settle = (p) =>
+    p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+
+  const adminId = randomUUID()
+  const adminEmail = `r5-reval-u-admin-${runTag}@example.test`
+  const adminName = `R5 RevalU Admin ${runTag}`
+  const targetId = randomUUID()
+  const targetEmail = `r5-reval-u-target-${runTag}@example.test`
+  const targetName = `R5 RevalU Target ${runTag}`
+  await db.admin.query('insert into auth.users(id) values($1),($2)', [adminId, targetId])
+  await db.admin.query(
+    `insert into public.provisioned_members(user_id, active, role, display_name, must_change_password)
+     values ($1, true, 'admin', $2, false), ($3, true, 'translator', $4, false)`,
+    [adminId, adminName, targetId, targetName],
+  )
+  authStore.set(adminId, {
+    id: adminId,
+    email: adminEmail,
+    password: 'synthetic-only',
+    displayName: adminName,
+    lastSignInAt: null,
+  })
+  authStore.set(targetId, {
+    id: targetId,
+    email: targetEmail,
+    password: 'synthetic-only',
+    displayName: targetName,
+    lastSignInAt: null,
+  })
+  const cAdmin = await db.connect(member)
+  await cAdmin.query("select glossary_write_v2('account','create',$1)", [
+    { name: `R5 RevalU Co ${runTag}`, notes: '' },
+  ])
+
+  const auditCount = async () =>
+    (
+      await db.admin.query(
+        "select count(*)::int n from public.admin_audit_log where target_user_id = $1 and actor_id = $2 and action = 'update_user'",
+        [targetId, adminId],
+      )
+    ).rows[0].n
+
+  async function openClockedTrackedRun() {
+    const run = await openIsolatedPage(browser)
+    const t0 = Date.now()
+    await run.page.clock.install({ time: t0 })
+    await run.page.addInitScript(() => {
+      window.__r5Denials = 0
+      window.__r5ProfileRefreshes = 0
+      window.addEventListener('access-denied', () => {
+        window.__r5Denials += 1
+      })
+      window.addEventListener('profile-refresh', () => {
+        window.__r5ProfileRefreshes += 1
+      })
+    })
+    return { ...run, t0 }
+  }
+
+  try {
+    // Case 1: Direct PostgreSQL membership withdrawal on Users clears immediately even while glossary_me returns 503
+    {
+      const run = await openClockedTrackedRun()
+      try {
+        await run.page.goto('/')
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await expect(run.page.locator('header')).toContainText(adminName)
+        await run.page.getByRole('link', { name: 'Users', exact: true }).click()
+        const editBtn = button(run.page, `Edit user ${targetName}`)
+        await expect(editBtn).toBeVisible()
+        await editBtn.click()
+        const dlg = modal(run.page)
+
+        await run.page.route('**/rest/v1/rpc/glossary_me', (route) =>
+          route.fulfill({ status: 503, json: { message: 'Profile endpoint down' } }),
+        )
+        const updAtServer = deferred()
+        const releaseUpd = deferred()
+        await run.page.route(
+          '**/functions/v1/admin-users',
+          async (route) => {
+            updAtServer.resolve()
+            await releaseUpd.promise
+            await route.fallback()
+          },
+          { times: 1 },
+        )
+        await button(dlg, 'Save user').click()
+        await updAtServer.promise
+        await db.admin.query('update public.provisioned_members set active = false where user_id = $1', [
+          adminId,
+        ])
+        releaseUpd.resolve()
+
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+        await expect(dlg).toHaveCount(0)
+        await expect(editBtn).toHaveCount(0)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(1)
+        expect(await run.page.evaluate(() => window.__r5ProfileRefreshes)).toBe(0)
+        expect(await auditCount()).toBe(0)
+        expect(run.pageErrors).toEqual([])
+      } finally {
+        await db.admin.query('update public.provisioned_members set active = true where user_id = $1', [
+          adminId,
+        ])
+        await run.context.close()
+      }
+    }
+
+    // Case 2: Pending & 503-failed revalidation after PostgreSQL role downgrade hides Users directory/forms,
+    // executes bounded automatic retries (max 3 timers, no infinite loop), and clears to PM on focus recovery.
+    {
+      const run = await openClockedTrackedRun()
+      try {
+        await run.page.goto('/')
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await expect(run.page.locator('header')).toContainText(adminName)
+        await run.page.getByRole('link', { name: 'Users', exact: true }).click()
+        const editBtn = button(run.page, `Edit user ${targetName}`)
+        await expect(editBtn).toBeVisible()
+        await editBtn.click()
+        const dlg = modal(run.page)
+        await field(dlg, 'Full name').fill('Downgraded Unconfirmed Draft')
+
+        const updAtServer = deferred()
+        const releaseUpd = deferred()
+        await run.page.route(
+          '**/functions/v1/admin-users',
+          async (route) => {
+            updAtServer.resolve()
+            await releaseUpd.promise
+            await route.fallback()
+          },
+          { times: 1 },
+        )
+        const meHeld = deferred()
+        const releaseMe = deferred()
+        let meMode = 'hold_then_503'
+        let revalMeCalls = 0
+        await run.page.route('**/rest/v1/rpc/glossary_me', async (route) => {
+          if (meMode === 'hold_then_503') {
+            revalMeCalls += 1
+            meMode = 'always_503'
+            meHeld.resolve()
+            await releaseMe.promise
+            return route.fulfill({ status: 503, json: { message: 'Temporary profile outage' } })
+          }
+          if (meMode === 'always_503') {
+            revalMeCalls += 1
+            return route.fulfill({ status: 503, json: { message: 'Temporary profile outage' } })
+          }
+          revalMeCalls += 1
+          return route.fallback()
+        })
+
+        await button(dlg, 'Save user').click()
+        await updAtServer.promise
+        await db.admin.query(
+          "update public.provisioned_members set role = 'project_manager' where user_id = $1",
+          [adminId],
+        )
+        releaseUpd.resolve()
+        await meHeld.promise
+        await settle(run.page)
+
+        // While revalidation is pending: admin data, edit dialog, and Admin nav are hidden; session preserved
+        await expect(
+          run.page.getByRole('heading', { name: 'Verifying administrator access' }),
+        ).toBeVisible()
+        await expect(dlg).not.toBeVisible()
+        await expect(editBtn).not.toBeVisible()
+        await expect(run.page.getByRole('navigation', { name: 'Primary navigation' })).toHaveCount(0)
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+
+        // Release initial 503 -> failed revalidation hides admin data and shows Retry verification
+        releaseMe.resolve()
+        await expect(
+          run.page.getByRole('heading', { name: 'Administrator access verification paused' }),
+        ).toBeVisible()
+        await expect(button(run.page, 'Retry verification')).toBeEnabled()
+        await expect(dlg).not.toBeVisible()
+        await expect(editBtn).not.toBeVisible()
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+
+        // Step through all 3 bounded backoff retries (2s, 5s, 15s -> 4 total calls), then advance 60s more:
+        // must stop retrying automatically (zero uncontrolled loop!)
+        for (const [delayMs, expectedCalls] of [
+          [2_100, 2],
+          [5_100, 3],
+          [15_100, 4],
+        ]) {
+          const next503 = run.page.waitForResponse(
+            (res) => res.url().includes('/rest/v1/rpc/glossary_me') && res.status() === 503,
+          )
+          await run.page.clock.runFor(delayMs)
+          await (await next503).finished()
+          await expect(button(run.page, 'Retry verification')).toBeEnabled()
+          expect(revalMeCalls).toBe(expectedCalls)
+        }
+        await run.page.clock.runFor(60_000)
+        await settle(run.page)
+        expect(revalMeCalls).toBe(4)
+        await expect(
+          run.page.getByRole('heading', { name: 'Administrator access verification paused' }),
+        ).toBeVisible()
+        await expect(editBtn).not.toBeVisible()
+
+        // Service recovers -> focus event automatically retries glossary_me and confirms PM downgrade without logout
+        meMode = 'healthy'
+        await run.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+        await expect(
+          run.page.getByRole('heading', { name: 'Administrator access required' }),
+        ).toBeVisible()
+        await expect(button(run.page, 'Return to Glossary')).toBeVisible()
+        await expect(run.page.locator('header .role-project_manager')).toHaveText('PM')
+        await expect(dlg).toHaveCount(0)
+        await expect(editBtn).toHaveCount(0)
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+        expect(revalMeCalls).toBe(5)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+        expect(await auditCount()).toBe(0)
+        expect(run.pageErrors).toEqual([])
+      } finally {
+        await db.admin.query("update public.provisioned_members set role = 'admin' where user_id = $1", [
+          adminId,
+        ])
+        await run.context.close()
+      }
+    }
+
+    // Case 3: Active admin preserves session and unsaved Edit user draft across 503 + offline/online recovery
+    // and across expired-token auth-refresh 503 + manual Retry verification, then commits cleanly!
+    {
+      const run = await openClockedTrackedRun()
+      try {
+        await run.page.goto('/')
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await expect(run.page.locator('header')).toContainText(adminName)
+        await run.page.getByRole('link', { name: 'Users', exact: true }).click()
+
+        const editBtn = button(run.page, `Edit user ${targetName}`)
+        await expect(editBtn).toBeVisible()
+        await editBtn.click()
+        const dlg = modal(run.page)
+        const preservedDraft = `R5 Preserved Draft ${runTag}`
+        await field(dlg, 'Full name').fill(preservedDraft)
+
+        // 3a) Scoped 403 + glossary_me 503 -> hides dialog/directory while unconfirmed, then offline -> online auto-restores
+        await run.page.route(
+          '**/functions/v1/admin-users',
+          (route) => route.fulfill({ status: 403, json: { error: 'Administrator permission required.' } }),
+          { times: 1 },
+        )
+        let failMe = true
+        await run.page.route('**/rest/v1/rpc/glossary_me', async (route) => {
+          if (failMe) {
+            return route.fulfill({ status: 503, json: { message: 'Temporary profile outage' } })
+          }
+          return route.fallback()
+        })
+
+        await button(dlg, 'Save user').click()
+        await expect(
+          run.page.getByRole('heading', { name: 'Administrator access verification paused' }),
+        ).toBeVisible()
+        await expect(dlg).not.toBeVisible()
+        await expect(editBtn).not.toBeVisible()
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+
+        // Go offline -> then come back online once glossary_me is healthy -> auto-retries and restores exact draft!
+        await run.page.evaluate(() => {
+          Object.defineProperty(navigator, 'onLine', { value: false, configurable: true })
+          window.dispatchEvent(new Event('offline'))
+        })
+        await expect(button(run.page, 'Retry verification')).toBeDisabled()
+        failMe = false
+        await run.page.evaluate(() => {
+          Object.defineProperty(navigator, 'onLine', { value: true, configurable: true })
+          window.dispatchEvent(new Event('online'))
+        })
+
+        await expect(dlg).toBeVisible()
+        await expect(dlg).toContainText('Administrator permission required.')
+        await expect(field(dlg, 'Full name')).toHaveValue(preservedDraft)
+        await expect(button(dlg, 'Save user')).toBeEnabled()
+        await expect(run.page.getByRole('navigation', { name: 'Primary navigation' })).toBeVisible()
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+
+        // 3b) Scoped 403 + expired-token auth-refresh 503 during glossary_me -> preserves session & draft;
+        // after cooldown, manual Retry verification restores Edit user dialog and Save commits exact 1 audit record!
+        let refreshCalls = 0
+        await run.page.route('**/auth/v1/token**', async (route) => {
+          if (!route.request().url().includes('grant_type=refresh_token')) return route.fallback()
+          refreshCalls += 1
+          if (refreshCalls === 1) {
+            await run.page.clock.setSystemTime(run.t0 + 3750_000)
+            return route.fulfill({ status: 503, json: { message: 'Synthetic auth refresh outage' } })
+          }
+          return route.fallback()
+        })
+        await run.page.route(
+          '**/functions/v1/admin-users',
+          async (route) => {
+            await run.page.clock.setSystemTime(run.t0 + 3700_000)
+            return route.fulfill({ status: 403, json: { error: 'Administrator permission required.' } })
+          },
+          { times: 1 },
+        )
+
+        const auth503 = run.page.waitForResponse(
+          (res) => res.url().includes('grant_type=refresh_token') && res.status() === 503,
+        )
+        await button(dlg, 'Save user').click()
+        await (await auth503).finished()
+        await expect(
+          run.page.getByRole('heading', { name: 'Administrator access verification paused' }),
+        ).toBeVisible()
+        await expect(run.page.getByRole('alert')).toContainText(
+          /Authentication service temporarily unavailable/i,
+        )
+        await expect(dlg).not.toBeVisible()
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+
+        await run.page.clock.setSystemTime(run.t0 + 3860_000)
+        await button(run.page, 'Retry verification').click()
+        await expect(dlg).toBeVisible()
+        await expect(field(dlg, 'Full name')).toHaveValue(preservedDraft)
+        await expect(button(dlg, 'Save user')).toBeEnabled()
+
+        await button(dlg, 'Save user').click()
+        await expect(dlg).toHaveCount(0)
+        await expect(button(run.page, `Edit user ${preservedDraft}`)).toBeVisible()
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+        expect(await auditCount()).toBe(1)
+        expect(run.pageErrors).toEqual([])
+      } finally {
+        await run.context.close()
+      }
+    }
+  } finally {
+    authStore.delete(adminId)
+    authStore.delete(targetId)
+  }
+})
+
+test('R5 (admin revalidation pending & outage — Terminology Log & Administrator Log): hides previously loaded audit rows while unconfirmed and clears on confirmed withdrawal or downgrade via automatic retry', async ({
+  browser,
+}) => {
+  test.setTimeout(120000)
+  const runTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+  const settle = (p) =>
+    p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))))
+
+  const adminId = randomUUID()
+  const adminEmail = `r5-reval-a-admin-${runTag}@example.test`
+  const adminName = `R5 RevalA Admin ${runTag}`
+  const targetId = randomUUID()
+  const targetEmail = `r5-reval-a-target-${runTag}@example.test`
+  const targetName = `R5 RevalA Target ${runTag}`
+  await db.admin.query('insert into auth.users(id) values($1),($2)', [adminId, targetId])
+  await db.admin.query(
+    `insert into public.provisioned_members(user_id, active, role, display_name, must_change_password)
+     values ($1, true, 'admin', $2, false), ($3, true, 'translator', $4, false)`,
+    [adminId, adminName, targetId, targetName],
+  )
+  await db.admin.query(
+    `insert into public.admin_audit_log(actor_id, target_user_id, action, details)
+     values ($1, $2, 'create_user', $3::jsonb)`,
+    [member, targetId, JSON.stringify({ seed: runTag })],
+  )
+  authStore.set(adminId, {
+    id: adminId,
+    email: adminEmail,
+    password: 'synthetic-only',
+    displayName: adminName,
+    lastSignInAt: null,
+  })
+  authStore.set(targetId, {
+    id: targetId,
+    email: targetEmail,
+    password: 'synthetic-only',
+    displayName: targetName,
+    lastSignInAt: null,
+  })
+
+  const cAdmin = await db.connect(member)
+  const accountId = (
+    await cAdmin.query("select glossary_write_v2('account','create',$1) id", [
+      { name: `R5 RevalA Co ${runTag}`, notes: '' },
+    ])
+  ).rows[0].id
+  const termSource = `R5AuditTerm_${runTag}`
+  await cAdmin.query("select glossary_write_v2('term','create',$1)", [
+    {
+      accountId,
+      productId: null,
+      sourceLocale: 'en-US',
+      targetLocale: 'tr-TR',
+      source: termSource,
+      target: `R5AuditHedef_${runTag}`,
+      notes: 'Synthetic revalidation audit row',
+      partOfSpeech: 'noun',
+      provenance: 'user_contribution',
+    },
+  ])
+
+  async function openClockedTrackedRun() {
+    const run = await openIsolatedPage(browser)
+    const t0 = Date.now()
+    await run.page.clock.install({ time: t0 })
+    await run.page.addInitScript(() => {
+      window.__r5Denials = 0
+      window.addEventListener('access-denied', () => {
+        window.__r5Denials += 1
+      })
+    })
+    return { ...run, t0 }
+  }
+
+  try {
+    // Case 1: Terminology Log membership withdrawal (active=false) with delayed & 503-failed glossary_me ->
+    // previously loaded audit rows stay hidden while pending/failed, and automatic 2s bounded timer signs out cleanly!
+    {
+      const run = await openClockedTrackedRun()
+      try {
+        await run.page.goto('/')
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await expect(run.page.locator('header')).toContainText(adminName)
+        await run.page.getByRole('link', { name: 'Terminology Log', exact: true }).click()
+        const termRow = run.page.locator('.audit-row', { hasText: termSource })
+        await expect(termRow).toBeVisible()
+        const refreshBtn = run.page.getByRole('button', {
+          name: 'Refresh terminology log',
+          exact: true,
+        })
+        await expect(refreshBtn).toBeEnabled()
+
+        const logAtServer = deferred()
+        const releaseLog = deferred()
+        await run.page.route(
+          '**/rest/v1/rpc/glossary_admin_audit_page_v2',
+          async (route) => {
+            logAtServer.resolve()
+            await releaseLog.promise
+            await route.fallback()
+          },
+          { times: 1 },
+        )
+        const meHeld = deferred()
+        const releaseMe = deferred()
+        let failMe503 = true
+        await run.page.route('**/rest/v1/rpc/glossary_me', async (route) => {
+          if (failMe503) {
+            failMe503 = false
+            meHeld.resolve()
+            await releaseMe.promise
+            return route.fulfill({ status: 503, json: { message: 'Temporary profile outage' } })
+          }
+          return route.fallback()
+        })
+
+        await refreshBtn.click()
+        await logAtServer.promise
+        await db.admin.query('update public.provisioned_members set active = false where user_id = $1', [
+          adminId,
+        ])
+        releaseLog.resolve()
+        await meHeld.promise
+        await settle(run.page)
+
+        // Pending state hides previously loaded private audit rows and Admin nav
+        await expect(
+          run.page.getByRole('heading', { name: 'Verifying administrator access' }),
+        ).toBeVisible()
+        await expect(termRow).not.toBeVisible()
+        await expect(run.page.getByRole('navigation', { name: 'Primary navigation' })).toHaveCount(0)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+
+        // Failed 503 state keeps audit rows hidden and preserves session until confirmed
+        releaseMe.resolve()
+        await expect(
+          run.page.getByRole('heading', { name: 'Administrator access verification paused' }),
+        ).toBeVisible()
+        await expect(termRow).not.toBeVisible()
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+
+        // First bounded automatic retry (2s) hits healthy glossary_me -> 403/42501 Membership required -> immediate sign-out!
+        await run.page.clock.runFor(2_500)
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+        await expect(run.page.getByRole('alert')).toContainText(/Access denied/)
+        await expect(termRow).toHaveCount(0)
+        await expect(run.page.getByRole('heading', { name: 'Terminology Log' })).toHaveCount(0)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(1)
+        expect(run.pageErrors).toEqual([])
+      } finally {
+        await db.admin.query('update public.provisioned_members set active = true where user_id = $1', [
+          adminId,
+        ])
+        await run.context.close()
+      }
+    }
+
+    // Case 2: Administrator Log (AuditHistoryPage) membership withdrawal + 503 -> hidden, then Retry verification signs out;
+    // and role downgrade + 503 -> hidden, then Retry verification unmounts to PM without logout.
+    {
+      const run = await openClockedTrackedRun()
+      try {
+        await run.page.goto('/')
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await run.page.getByRole('link', { name: 'Administrator Log', exact: true }).click()
+        const accessRow = run.page.locator('.audit-row', { hasText: targetName })
+        await expect(accessRow).toBeVisible()
+        const refreshBtn = run.page.getByRole('button', {
+          name: 'Refresh administrator log',
+          exact: true,
+        })
+        await expect(refreshBtn).toBeEnabled()
+
+        const accAtServer = deferred()
+        const releaseAcc = deferred()
+        await run.page.route(
+          '**/rest/v1/rpc/glossary_admin_access_audit_v2',
+          async (route) => {
+            accAtServer.resolve()
+            await releaseAcc.promise
+            await route.fallback()
+          },
+          { times: 1 },
+        )
+        let failMe = true
+        await run.page.route('**/rest/v1/rpc/glossary_me', async (route) => {
+          if (failMe) {
+            return route.fulfill({ status: 503, json: { message: 'Temporary profile outage' } })
+          }
+          return route.fallback()
+        })
+
+        await refreshBtn.click()
+        await accAtServer.promise
+        await db.admin.query(
+          "update public.provisioned_members set role = 'project_manager' where user_id = $1",
+          [adminId],
+        )
+        releaseAcc.resolve()
+
+        await expect(
+          run.page.getByRole('heading', { name: 'Administrator access verification paused' }),
+        ).toBeVisible()
+        await expect(accessRow).not.toBeVisible()
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+
+        failMe = false
+        await button(run.page, 'Retry verification').click()
+        await expect(
+          run.page.getByRole('heading', { name: 'Administrator access required' }),
+        ).toBeVisible()
+        await expect(run.page.locator('header .role-project_manager')).toHaveText('PM')
+        await expect(accessRow).toHaveCount(0)
+        await expect(run.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+        expect(run.pageErrors).toEqual([])
+      } finally {
+        await db.admin.query("update public.provisioned_members set role = 'admin' where user_id = $1", [
+          adminId,
+        ])
+        await run.context.close()
+      }
+    }
+
+    // Case 3: Active admin on Terminology Log recovers cleanly from transient 403 + glossary_me 503
+    {
+      const run = await openClockedTrackedRun()
+      try {
+        await run.page.goto('/')
+        await field(run.page, 'Email').fill(adminEmail)
+        await field(run.page, 'Password').fill('synthetic-only')
+        await button(run.page, 'Sign in').click()
+        await run.page.getByRole('link', { name: 'Terminology Log', exact: true }).click()
+        const termRow = run.page.locator('.audit-row', { hasText: termSource })
+        await expect(termRow).toBeVisible()
+        const refreshBtn = run.page.getByRole('button', {
+          name: 'Refresh terminology log',
+          exact: true,
+        })
+        await expect(refreshBtn).toBeEnabled()
+
+        await run.page.route(
+          '**/rest/v1/rpc/glossary_admin_audit_page_v2',
+          (route) =>
+            route.fulfill({
+              status: 403,
+              json: { code: '42501', message: 'Administrator permission required' },
+            }),
+          { times: 1 },
+        )
+        let failMe = true
+        await run.page.route('**/rest/v1/rpc/glossary_me', async (route) => {
+          if (failMe) {
+            return route.fulfill({ status: 503, json: { message: 'Temporary profile outage' } })
+          }
+          return route.fallback()
+        })
+
+        await refreshBtn.click()
+        await expect(
+          run.page.getByRole('heading', { name: 'Administrator access verification paused' }),
+        ).toBeVisible()
+        await expect(termRow).not.toBeVisible()
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+
+        failMe = false
+        await button(run.page, 'Retry verification').click()
+        await expect(run.page.getByRole('heading', { name: 'Terminology Log' })).toBeVisible()
+        await expect(run.page.getByRole('navigation', { name: 'Primary navigation' })).toBeVisible()
+        await refreshBtn.click()
+        await expect(termRow).toBeVisible()
+        await expect(run.page.getByRole('alert')).toHaveCount(0)
+        expect(await run.page.evaluate(() => window.__r5Denials)).toBe(0)
+        expect(run.pageErrors).toEqual([])
+      } finally {
+        await run.context.close()
+      }
+    }
+  } finally {
+    authStore.delete(adminId)
+    authStore.delete(targetId)
+  }
+})

@@ -25,6 +25,7 @@ import type { MemberProfile } from './domain/model'
 import { isAdmin, ROLE_LABELS } from './domain/permissions'
 import { isAdminRoute, navigateTo, parseRoute, ROUTE_HASH, type AppRoute } from './domain/routes'
 import { PasswordChangeGate } from './PasswordChangeGate'
+import { DialogSuspended } from './Editor'
 import { IconButton } from './Tooltip'
 import { Workspace } from './Workspace'
 import { UsersPage } from './UsersPage'
@@ -90,11 +91,18 @@ function Brand({ clickable = false }: { clickable?: boolean }) {
   )
 }
 
+const ADMIN_REVALIDATION_BACKOFF_MS = [2000, 5000, 15000] as const
+const ADMIN_FOCUS_RETRY_COOLDOWN_MS = 1000
+type AdminRevalidationState = 'idle' | 'pending' | 'failed'
+type AdminRevalidationTrigger = 'event' | 'manual' | 'online' | 'focus' | 'timer'
+
 function App() {
   const [user, setUser] = useState<User | null>(null)
   const [profile, setProfile] = useState<MemberProfile | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
   const [profileError, setProfileError] = useState('')
+  const [adminRevalidation, setAdminRevalidation] = useState<AdminRevalidationState>('idle')
+  const [adminRevalidationError, setAdminRevalidationError] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [route, setRoute] = useState<AppRoute>(() =>
@@ -108,6 +116,11 @@ function App() {
   )
   const activeUserIdRef = useRef<string | null>(null)
   const profileReqRef = useRef(0)
+  const adminRevalidationRef = useRef<AdminRevalidationState>('idle')
+  const adminRevalidationInFlightRef = useRef(false)
+  const adminRevalidationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const adminRevalidationAttemptsRef = useRef(0)
+  const lastAdminFocusRetryRef = useRef(0)
   const signingOut = useRef(false)
   const manualLoginEmailRef = useRef<string | null>(null)
   const rotatingSession = useRef(false)
@@ -132,11 +145,29 @@ function App() {
     }
   }, [])
 
+  const clearAdminRevalidationTimer = useCallback(() => {
+    if (adminRevalidationTimerRef.current !== null) {
+      clearTimeout(adminRevalidationTimerRef.current)
+      adminRevalidationTimerRef.current = null
+    }
+  }, [])
+
+  const clearAdminRevalidation = useCallback(() => {
+    clearAdminRevalidationTimer()
+    adminRevalidationInFlightRef.current = false
+    adminRevalidationAttemptsRef.current = 0
+    lastAdminFocusRetryRef.current = 0
+    adminRevalidationRef.current = 'idle'
+    setAdminRevalidation('idle')
+    setAdminRevalidationError('')
+  }, [clearAdminRevalidationTimer])
+
   const logout = useCallback(async () => {
     const nextEpoch = advanceAuthSessionEpoch(null)
     setSessionEpoch(nextEpoch)
     profileReqRef.current += 1
     activeUserIdRef.current = null
+    clearAdminRevalidation()
     rotatingSession.current = false
     rotatingSessionEpochRef.current = null
     for (const r of activeReauthsRef.current) r.aborted = true
@@ -158,7 +189,7 @@ function App() {
       signingOut.current = false
       setBusy(false)
     }
-  }, [])
+  }, [clearAdminRevalidation])
 
   const signOutManually = useCallback(() => {
     setError('')
@@ -166,51 +197,131 @@ function App() {
     void logout()
   }, [logout])
 
-  const loadProfile = useCallback(async (silent = false) => {
-    if (!navigator.onLine) return
-    const expectedEpoch = getAuthSessionEpoch()
-    const expectedUserId = activeUserIdRef.current
-    if (!expectedUserId || signingOut.current) return
-    const binding: AuthSessionBinding = { epoch: expectedEpoch, userId: expectedUserId }
-    const reqId = ++profileReqRef.current
-    if (!silent) {
-      setProfileLoading(true)
-      setProfileError('')
-    }
-    try {
-      const next = await me(binding)
-      if (
-        expectedEpoch !== getAuthSessionEpoch() ||
-        reqId !== profileReqRef.current ||
-        activeUserIdRef.current !== expectedUserId ||
-        signingOut.current ||
-        next.userId !== expectedUserId
-      ) {
+  const scheduleAdminRevalidationRef = useRef<((trigger: AdminRevalidationTrigger) => void) | null>(
+    null,
+  )
+
+  const loadProfile = useCallback(
+    async (silent = false, forAdminRevalidation = false) => {
+      if (!navigator.onLine) {
+        if (forAdminRevalidation) {
+          clearAdminRevalidationTimer()
+          adminRevalidationInFlightRef.current = false
+          adminRevalidationRef.current = 'failed'
+          setAdminRevalidation('failed')
+          setAdminRevalidationError('Offline. Reconnect to verify administrator access.')
+        }
         return
       }
-      setProfile((prev) => (prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
-      setProfileError('')
-    } catch (err) {
-      if (
-        isStaleSessionError(err) ||
-        expectedEpoch !== getAuthSessionEpoch() ||
-        reqId !== profileReqRef.current ||
-        activeUserIdRef.current !== expectedUserId ||
-        signingOut.current
-      ) {
-        return
+      const expectedEpoch = getAuthSessionEpoch()
+      const expectedUserId = activeUserIdRef.current
+      if (!expectedUserId || signingOut.current) return
+      const binding: AuthSessionBinding = { epoch: expectedEpoch, userId: expectedUserId }
+      const reqId = ++profileReqRef.current
+      const trackRevalidation = forAdminRevalidation || adminRevalidationRef.current !== 'idle'
+      if (trackRevalidation) {
+        clearAdminRevalidationTimer()
+        adminRevalidationInFlightRef.current = true
+        adminRevalidationRef.current = 'pending'
+        setAdminRevalidation('pending')
+        setAdminRevalidationError('')
       }
-      if (!silent) setProfileError(explain(err))
-    } finally {
-      if (
-        expectedEpoch === getAuthSessionEpoch() &&
-        reqId === profileReqRef.current &&
-        activeUserIdRef.current === expectedUserId
-      ) {
-        setProfileLoading(false)
+      if (!silent) {
+        setProfileLoading(true)
+        setProfileError('')
       }
-    }
-  }, [])
+      try {
+        const next = await me(binding)
+        if (
+          expectedEpoch !== getAuthSessionEpoch() ||
+          reqId !== profileReqRef.current ||
+          activeUserIdRef.current !== expectedUserId ||
+          signingOut.current ||
+          next.userId !== expectedUserId
+        ) {
+          return
+        }
+        setProfile((prev) => (prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+        setProfileError('')
+        if (trackRevalidation || adminRevalidationRef.current !== 'idle') {
+          clearAdminRevalidation()
+        }
+      } catch (err) {
+        if (
+          isStaleSessionError(err) ||
+          expectedEpoch !== getAuthSessionEpoch() ||
+          reqId !== profileReqRef.current ||
+          activeUserIdRef.current !== expectedUserId ||
+          signingOut.current
+        ) {
+          return
+        }
+        if (trackRevalidation) {
+          adminRevalidationInFlightRef.current = false
+          adminRevalidationRef.current = 'failed'
+          setAdminRevalidation('failed')
+          setAdminRevalidationError(explain(err))
+          if (
+            navigator.onLine &&
+            adminRevalidationAttemptsRef.current < ADMIN_REVALIDATION_BACKOFF_MS.length
+          ) {
+            const delayMs = ADMIN_REVALIDATION_BACKOFF_MS[adminRevalidationAttemptsRef.current]
+            adminRevalidationAttemptsRef.current += 1
+            clearAdminRevalidationTimer()
+            adminRevalidationTimerRef.current = setTimeout(() => {
+              adminRevalidationTimerRef.current = null
+              if (
+                expectedEpoch !== getAuthSessionEpoch() ||
+                activeUserIdRef.current !== expectedUserId ||
+                signingOut.current ||
+                rotatingSession.current
+              ) {
+                return
+              }
+              scheduleAdminRevalidationRef.current?.('timer')
+            }, delayMs)
+          }
+        }
+        if (!silent) setProfileError(explain(err))
+      } finally {
+        if (
+          expectedEpoch === getAuthSessionEpoch() &&
+          reqId === profileReqRef.current &&
+          activeUserIdRef.current === expectedUserId
+        ) {
+          if (trackRevalidation) adminRevalidationInFlightRef.current = false
+          setProfileLoading(false)
+        }
+      }
+    },
+    [clearAdminRevalidation, clearAdminRevalidationTimer],
+  )
+
+  const triggerAdminRevalidation = useCallback(
+    (trigger: AdminRevalidationTrigger) => {
+      if (!activeUserIdRef.current || signingOut.current || rotatingSession.current) return
+      if (trigger === 'focus') {
+        if (adminRevalidationRef.current !== 'failed' || adminRevalidationInFlightRef.current) return
+        const now = Date.now()
+        if (now - lastAdminFocusRetryRef.current < ADMIN_FOCUS_RETRY_COOLDOWN_MS) return
+        lastAdminFocusRetryRef.current = now
+      } else if (trigger === 'online') {
+        if (adminRevalidationRef.current !== 'failed' || adminRevalidationInFlightRef.current) return
+        adminRevalidationAttemptsRef.current = 0
+      } else if (trigger === 'timer') {
+        if (adminRevalidationRef.current !== 'failed' || adminRevalidationInFlightRef.current) return
+      } else if (trigger === 'manual') {
+        if (adminRevalidationInFlightRef.current) return
+        adminRevalidationAttemptsRef.current = 0
+      } else {
+        // Fresh 'profile-refresh' event after an admin-permission 403 starts a bounded cycle.
+        adminRevalidationAttemptsRef.current = 0
+      }
+      void loadProfile(true, true)
+    },
+    [loadProfile],
+  )
+  scheduleAdminRevalidationRef.current = triggerAdminRevalidation
 
   const refreshProfile = useCallback(() => {
     void loadProfile(true)
@@ -257,6 +368,7 @@ function App() {
         setSessionEpoch(nextEpoch)
         profileReqRef.current += 1
         activeUserIdRef.current = null
+        clearAdminRevalidation()
         lastLoadedToken.current = null
         skipProfileLoadUser.current = null
         setUser(null)
@@ -363,11 +475,22 @@ function App() {
         }
       }
     },
-    [user],
+    [user, clearAdminRevalidation],
   )
 
   useEffect(() => {
-    const connection = () => setOnline(navigator.onLine)
+    const onOnline = () => {
+      setOnline(true)
+      triggerAdminRevalidation('online')
+    }
+    const onOffline = () => {
+      setOnline(false)
+      clearAdminRevalidationTimer()
+    }
+    const onFocusOrVisible = () => {
+      if (document.hidden) return
+      triggerAdminRevalidation('focus')
+    }
     const denied = () => {
       if (!activeUserIdRef.current && !rotatingSession.current) return
       if (rotatingSession.current) accessDeniedDuringRotation.current = true
@@ -376,11 +499,12 @@ function App() {
       void logout()
     }
     const refreshOnRoleChange = () => {
-      if (!activeUserIdRef.current || signingOut.current || rotatingSession.current) return
-      void loadProfile(true)
+      triggerAdminRevalidation('event')
     }
-    window.addEventListener('online', connection)
-    window.addEventListener('offline', connection)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    window.addEventListener('focus', onFocusOrVisible)
+    document.addEventListener('visibilitychange', onFocusOrVisible)
     window.addEventListener('access-denied', denied)
     window.addEventListener('profile-refresh', refreshOnRoleChange)
     const listener = client?.auth.onAuthStateChange((_, session) => {
@@ -409,6 +533,7 @@ function App() {
           setSessionEpoch(nextEpoch)
           profileReqRef.current += 1
           activeUserIdRef.current = nextUserId
+          clearAdminRevalidation()
           lastLoadedToken.current = null
           skipProfileLoadUser.current = null
           setProfile(null)
@@ -425,13 +550,16 @@ function App() {
       }
     })
     return () => {
-      window.removeEventListener('online', connection)
-      window.removeEventListener('offline', connection)
+      clearAdminRevalidationTimer()
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+      window.removeEventListener('focus', onFocusOrVisible)
+      document.removeEventListener('visibilitychange', onFocusOrVisible)
       window.removeEventListener('access-denied', denied)
       window.removeEventListener('profile-refresh', refreshOnRoleChange)
       listener?.data.subscription.unsubscribe()
     }
-  }, [logout, loadProfile])
+  }, [logout, triggerAdminRevalidation, clearAdminRevalidation, clearAdminRevalidationTimer])
 
   useEffect(() => {
     if (!user) return
@@ -515,10 +643,16 @@ function App() {
 
   const headerName = profile?.displayName?.trim() || user.email || 'Member'
   const headerInitial = headerName[0]?.toUpperCase() ?? 'U'
-  const showAdminNav = Boolean(profile && !profile.mustChangePassword && isAdmin(profile))
+  const adminAccessUnconfirmed = Boolean(
+    profile && !profile.mustChangePassword && isAdmin(profile) && adminRevalidation !== 'idle',
+  )
+  const showAdminNav = Boolean(
+    profile && !profile.mustChangePassword && isAdmin(profile) && !adminAccessUnconfirmed,
+  )
   const unauthorizedAdminRoute = Boolean(
     profile && !profile.mustChangePassword && isAdminRoute(route) && !isAdmin(profile),
   )
+  const suspendAdminRoute = Boolean(adminAccessUnconfirmed && isAdminRoute(route))
 
   return (
     <>
@@ -599,25 +733,73 @@ function App() {
           </section>
         </main>
       ) : profile && activeSession ? (
-        route === 'admin-users' ? (
-          <UsersPage
-            key={`${user.id}:${sessionEpoch}`}
-            currentUserId={user.id}
-            session={activeSession}
-            online={online}
-          />
-        ) : route === 'admin-terminology-audit' ? (
-          <TerminologyAuditPage
-            key={`${user.id}:${sessionEpoch}`}
-            session={activeSession}
-            online={online}
-          />
-        ) : route === 'admin-audit-history' ? (
-          <AuditHistoryPage
-            key={`${user.id}:${sessionEpoch}`}
-            session={activeSession}
-            online={online}
-          />
+        isAdminRoute(route) ? (
+          <>
+            {suspendAdminRoute && (
+              <main className="wrap">
+                <section
+                  className="empty card access-denied"
+                  role={adminRevalidation === 'failed' ? 'alert' : 'status'}
+                >
+                  <ShieldAlert aria-hidden="true" />
+                  <h1>
+                    {adminRevalidation === 'pending'
+                      ? 'Verifying administrator access'
+                      : 'Administrator access verification paused'}
+                  </h1>
+                  <p>
+                    {adminRevalidation === 'pending'
+                      ? 'Confirming your administrator permissions before displaying administrative data…'
+                      : adminRevalidationError ||
+                        'Could not verify administrator permissions right now. Previously loaded administrative data is hidden while your session stays signed in.'}
+                  </p>
+                  <div className="actions">
+                    {adminRevalidation === 'failed' && (
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={!online}
+                        onClick={() => triggerAdminRevalidation('manual')}
+                      >
+                        Retry verification
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={adminRevalidation === 'failed' ? undefined : 'primary'}
+                      onClick={() => navigateTo('glossary')}
+                    >
+                      {UI_LABELS.returnToGlossary}
+                    </button>
+                  </div>
+                </section>
+              </main>
+            )}
+            <DialogSuspended.Provider value={suspendAdminRoute}>
+              <div hidden={suspendAdminRoute} inert={suspendAdminRoute || undefined}>
+                {route === 'admin-users' ? (
+                  <UsersPage
+                    key={`${user.id}:${sessionEpoch}`}
+                    currentUserId={user.id}
+                    session={activeSession}
+                    online={online && !suspendAdminRoute}
+                  />
+                ) : route === 'admin-terminology-audit' ? (
+                  <TerminologyAuditPage
+                    key={`${user.id}:${sessionEpoch}`}
+                    session={activeSession}
+                    online={online && !suspendAdminRoute}
+                  />
+                ) : (
+                  <AuditHistoryPage
+                    key={`${user.id}:${sessionEpoch}`}
+                    session={activeSession}
+                    online={online && !suspendAdminRoute}
+                  />
+                )}
+              </div>
+            </DialogSuspended.Provider>
+          </>
         ) : (
           <Workspace
             key={`${user.id}:${sessionEpoch}`}
