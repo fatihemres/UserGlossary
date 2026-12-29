@@ -59,6 +59,20 @@ export const button = (page, name) => page.getByRole('button', { name, exact: tr
 export const modal = (page) => page.getByRole('dialog')
 export const field = (page, name) => page.getByLabel(name, { exact: true })
 
+// Give the real PostgreSQL batch the same bound as import completion. Start
+// the separate UI assertion only after the expected response has finished.
+export async function expectBatchResponse(page, status, trigger) {
+  const [request] = await Promise.all([
+    page.waitForEvent('requestfinished', {
+      predicate: (req) =>
+        req.method() === 'POST' && new URL(req.url()).pathname === '/rest/v1/rpc/glossary_batch_v2',
+      timeout: 30000,
+    }),
+    trigger(),
+  ])
+  expect((await request.response()).status()).toBe(status)
+}
+
 export async function installRoutes(page, fixedUserId = null) {
   // A late request from a closing page must never connect to the next suite's cluster.
   const database = db

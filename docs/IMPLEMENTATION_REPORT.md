@@ -204,3 +204,49 @@ Hosted Release Qualification run [52525098860](https://github.com/fatihemres/Use
 - `CI=true npx playwright test --retries=0`: passed `118/118` (`4.0 m`) across Chromium (`59/59`) and WebKit (`59/59`) with zero retries, including all A01–A04, R1–R5, R5 revalidation, CI qualification fixes, V2.0.1 mandatory password-change/fallback flows, and all backported PR #19/#20/#21 scenarios (all 7 backported files verified byte-identical).
 - Visual inspection (sanitized screenshots captured outside the repository with settled transitions): verified desktop `1280×900` Light (`2,200`-row `Import terms` preview settled cleanly), tablet `768×1024` Dark (cross-account `Add term` during `syncPending` with Turkish/Arabic RTL draft preserved, `"Refresh & review latest"` visible, and `Add term` disabled), and narrow `390×844` Dark (settled `Add term` after sync cleared with zero alerts), all with zero horizontal overflow (`scrollWidth <= innerWidth`).
 - Remaining unverified gates: independent review of this new local candidate, owner-authorized re-push and hosted four-platform Release Qualification re-run (`windows-2025`, `ubuntu-26.04`, `macos-26` ARM, `macos-26-intel`, `npm audit`, CodeQL), native branded browser/PWA checks, staging qualification, and production cutover. No push, merge, tag, deployment, or Actions dispatch was performed.
+
+## V2.1.1 import completion ordering
+
+### Windows failure and reproduction
+
+[Run 52556997482](https://github.com/fatihemres/UserGlossary/actions/runs/52556997482) tested `0b64882e6b6ee508c325dd8bf82289523745d864`. [Windows job 162613993802](https://github.com/fatihemres/UserGlossary/actions/runs/52556997482/job/162613993802) passed 117/118 E2E tests. Chromium failed at `tests/e2e/v211-p1-hotfix.spec.mjs:2421`. Windows WebKit, both macOS jobs, Ubuntu, CodeQL and npm audit passed. Artifact `18161805079` contained four screenshots. The fourth showed LostAck Recovery at batch 1 of 2 with zero acknowledged rows and Stop available. There was no per-query trace. The hosted evidence cannot distinguish a slow commit from late response delivery.
+
+The old test started its five-second UI assertion immediately after Confirm. The synthetic transport awaited the real PostgreSQL write before sending HTTP 200. Only then could the fetch wrapper replace that response with 502. The running state in `src/domain/importBatch.ts` persists until submission settles. Local probes timestamped SQL dispatch, autocommit completion, response delivery, a DOM mutation observer and the assertion in isolated test copies. The following times are elapsed milliseconds from the start of the SQL path. Browser times reflect receipt of console events in the test process.
+
+| Baseline control | Assertion failed | Commit returned | 502 created | Interrupted visible |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium, 5.5 s PostgreSQL delay | 5008 | 5588 | 5589 | 5591 |
+| WebKit, 5.5 s PostgreSQL delay | 5008 | 5591 | 5592 | 5594 |
+| Chromium at 4× CPU slowdown, 5.5 s post-commit delay | 5006 | 64 | 5567 | 5572 |
+
+In each case the observer saw the interruption after the assertion failed. PostgreSQL held 250 distinct rows, 250 history records by the initiating user and zero by the second user. The same timing defect reproduced in Chromium by delaying release of A04 batch 1, M2.3 batch 2 on Stop and M2.3 batch 3 after commit. These are test synchronization defects. No application state failure was observed. Pre-commit 502 stubs and small stale-revision refusals do not perform the 250-row commit.
+
+### Correction
+
+- `tests/e2e/harness.mjs` subscribes to the batch POST's `requestfinished` event before triggering it and verifies the response status. The operation uses the existing 30-second import completion budget. UI assertions retain their five-second deadline.
+- `tests/e2e/v211-p1-hotfix.spec.mjs` holds the successful response before the SDK consumes it. R4 checks running progress and the independent database state, releases a 502, asserts zero acknowledged rows, then checks a failed refresh wrote nothing. Explicit Resume must submit only source 251 after the first 250. A04 waits for the stopped batch to finish before checking its UI.
+- `tests/e2e/m23-import-export.spec.mjs` synchronizes on the second batch's 200 and the third batch's 502. It verifies 2, 3 and 9 requests and 500, 750 and 2,200 active rows, distinct source/target pairs and history records respectively. The cross-batch alternative remains in the full fixture.
+- No application, migration, package, browser configuration, workflow, retry or fixture-size changes. Import indexing, session binding and the cross-account save guard are unchanged.
+
+### Local verification on macOS ARM64
+
+Antigravity's local Node.js 24.24.0 and npm 11.21.3 were verified by executable path and version before installation. PostgreSQL server and clients were 17.12. Playwright was 1.66.0. Only synthetic data and loopback endpoints were used. No retries.
+
+| Command or experiment | Result |
+| --- | --- |
+| `npm ci --offline --no-audit --no-fund` | 213 packages, lockfile unchanged. npm flagged two install scripts for review. |
+| `npm run lint`, `npm run typecheck`, `npm run build` | Passed. Vite reported its existing large-chunk warning. |
+| `npm run test` | 7/7 Node and 85/85 Vitest |
+| `npm run test:db`, `npm run test:backup` | 34/34 integrations and 1/1 custom and SQL restore drill |
+| `CI=true npm run test:smoke` | 2/2 with browser, console and network checks |
+| Delayed response controls | 6/6 across both engines with the 5.5 s A04 and M2.3 Stop gates and R4 post-commit delay |
+| Delayed query and acknowledgment controls | 4/4 across both engines with `pg_sleep(5.5)` before R4's batch and a 5.5 s delay after the M2.3 ambiguous commit |
+| Missing delivery control | A disposable Chromium probe withheld the 502. The interruption assertion failed at 5,000 ms as required. |
+
+The focused run used a separate preview port and byte-checked copies of the three changed test files. `npm run test:e2e -- --repeat-each=5 --retries=0 -g 'R4 \(create|A04 \(251|large multi-batch'` passed 30/30 in 1.8 minutes. `CI=true npm run test:e2e` in the working checkout passed 118/118 in 4.2 minutes, 59 per engine including all 16 hotfix tests per engine. The 2,200-row import and cross-account Add term cases passed on both engines.
+
+R4 used Chromium CDP at 4× CPU slowdown in both delay experiments. WebKit ran at native speed. The corrected cases rendered interruption 2–15 ms after 502 creation. An initial temporary trace hook targeted the wrong block and raised a reference error. A concurrent preview hit Vite's project lock. Both were isolated to diagnostics. The counts above use the corrected hook in a separate preview root.
+
+Visual inspection covered the desktop import preview, the interrupted dialog in both engines, light desktop and 390 px views, a dark 820 px tablet view, Arabic targets and offline controls. The inspected layouts fit their viewports. Both recovery actions remained readable. No UI assets changed.
+
+Native Windows was unavailable locally. Independent review, owner-authorized publication and fresh six-check hosted qualification on the exact commit remain open. No staging or production checks were performed.

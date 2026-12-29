@@ -1,6 +1,6 @@
 # User Glossary roadmap
 
-[V2.0.1 is live](RELEASE.md#v201-production-release). V2.1.0 awaits [four-platform release qualification](RELEASE.md#ci-and-release-candidate-qualification-gate). The V1 milestone notes below are historical. Future milestones require separate approval.
+V2.1.1 builds on [V2.1.0](https://github.com/fatihemres/UserGlossary/tree/v2.1.0). The [import test correction](IMPLEMENTATION_REPORT.md#v211-import-completion-ordering) needs independent review and fresh [four-platform release qualification](RELEASE.md#ci-and-release-candidate-qualification-gate) with CodeQL and npm audit. The V1 milestone notes below are historical. Future milestones require separate approval.
 
 ## M1 — Core vertical slice
 - Runnable React UI, account/product CRUD, default All, full locale selection, glossary CRUD/search/copy and explicit scope.

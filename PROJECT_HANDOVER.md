@@ -1,10 +1,10 @@
 # User Glossary — Project Handover
 
-**Last updated** 2026-12-25
+**Last updated** 2026-12-29
 
-**V2.0.1 is live.** Firebase Hosting serves the frontend from `e566e57de090104f8b481e6c7e15e18f0cf4b25c`. The [release record](docs/RELEASE.md#v201-production-release) covers qualification, the password-change fix, verification and rollback.
+**V2.1.1 is on hold for independent review.** Work from `hotfix/v2.1.1-p1`, based on the V2.1.0 release at `91f1b8602f517e560462cd818d2edbc1474ced0e`. Keep V2.2 separate. The 2026-12-25 production notes below are historical.
 
-**V2.1.0 is pending.** [PR #15](https://github.com/fatihemres/UserGlossary/pull/15) merged at `c8d97a4`. [Run 51777314562](https://github.com/fatihemres/UserGlossary/actions/runs/51777314562) lacked a macOS ARM64 runner. Follow the [manual release gate](docs/RELEASE.md#ci-and-release-candidate-qualification-gate) for the final candidate.
+[Qualification 52556997482](https://github.com/fatihemres/UserGlossary/actions/runs/52556997482) failed on Windows Chromium at `0b64882e`. The local correction separates PostgreSQL batch completion from the UI deadline and verifies exact recovery after a lost acknowledgment. See the [reproduction and validation record](docs/IMPLEMENTATION_REPORT.md#v211-import-completion-ordering). Review the local commit before requesting owner approval to push and run a fresh [six-check qualification](docs/RELEASE.md#ci-and-release-candidate-qualification-gate) on that exact SHA. Native Windows remains unverified locally. Staging and production require separate approval.
 
 **Maintenance Rule:** Update this file after every completed milestone and before switching Antigravity accounts or development agents. Never record passwords, tokens, API keys, private user information, or customer glossary content here.
 
@@ -37,7 +37,8 @@ User Glossary is a small, centralized, shared terminology dictionary for localiz
 ## 3. Repository, Branches, and Release Tags
 
 - [GitHub repository](https://github.com/fatihemres/UserGlossary) (public).
-- **Live** [v2.0.1](https://github.com/fatihemres/UserGlossary/tree/v2.0.1) points to `e566e57de090104f8b481e6c7e15e18f0cf4b25c`. [Release qualification 51745216748](https://github.com/fatihemres/UserGlossary/actions/runs/51745216748) passed on this commit.
+- **Hotfix baseline** [v2.1.0](https://github.com/fatihemres/UserGlossary/tree/v2.1.0) at `91f1b860`.
+- **Previous** [v2.0.1](https://github.com/fatihemres/UserGlossary/tree/v2.0.1) points to `e566e57de090104f8b481e6c7e15e18f0cf4b25c`. [Release qualification 51745216748](https://github.com/fatihemres/UserGlossary/actions/runs/51745216748) passed on this commit.
 - **Previous** `v2.0.0` remains at `3fcf4f3a28f06167974999e850f922a3bc2591ea`.
 - **Preserved Historical V1.0.0 Tag:** `v1.0.0` → `b1a98726747b1c4017de226d19de85dda1fbf384` (untouched)
 - Use the annotated tag for reproducible builds. The post-deployment documentation on `main` is separate from the qualified frontend.
@@ -75,8 +76,8 @@ The following figures describe the original cutover. No new user or glossary inv
 | **M2.3** | **SHIPPED** (`9a6e813f`) | 11 export / 9 import V2 formats, real-world Excel & CAT/Xbench TXT compatibility, 25k chunked imports, rejected CSV, Customer Merge (`008`), segmented provenance control, auto-categories, two-column accordion, `Account > Product > Language pair`. |
 | **M2.4** | **SHIPPED** (`45a84d5e`) | Protected Admin pages (`Users`, `Terminology Audit`, `Audit History`), 8-field & grouped audit, Admin permanent delete, granular RBAC (`009`–`012`), `admin-users` Edge Function, `LocaleCombobox`, import warning guide, simplified search. |
 | **M2.5 & V2.0.0 Production Cutover** | **HISTORICAL** — tag **`v2.0.0`** (`3fcf4f3a`) | Staging qualification (`../v2_qualification/V2_FINAL_QUALIFICATION_REPORT.md`) + live production cutover & verification (`../v2_production_cutover/V2_0_0_PRODUCTION_QUALIFICATION_REPORT.md`). |
-| **V2.0.1 frontend** | **LIVE** — `v2.0.1` (`e566e57d`) | [Production verification](docs/RELEASE.md#v201-production-release) covers both Firebase domains and the fresh-session regression. |
-| **V2.1 UI/UX Refinement** | **MERGED (PR #15), PENDING QUALIFICATION** | Accessible first-frame viewport-clamped `IconButton` & `PosBadge` tooltips with capture-phase first-Escape dialog safety, inline Add/Edit Term category creation with revision-safe draft recovery, export snapshot isolation, async request lifecycle guards & archived-category guard, `Terminology Log` / `Administrator Log` renaming, full Light/Dark visual polish & `320–1920 px` responsive adaptation (2-column mobile cards & clip-free Admin cards), simplified 6-code-point / 72-UTF-8-byte password policy (`docs/V2_1_UI_UX_REFINEMENT_REPORT.md`). |
+| **V2.0.1 frontend** | **HISTORICAL** — `v2.0.1` (`e566e57d`) | [Production verification](docs/RELEASE.md#v201-production-release) covers both Firebase domains and the fresh-session regression. |
+| **V2.1 UI/UX Refinement** | **RELEASED** — `v2.1.0` | Accessible first-frame viewport-clamped `IconButton` & `PosBadge` tooltips with capture-phase first-Escape dialog safety, inline Add/Edit Term category creation with revision-safe draft recovery, export snapshot isolation, async request lifecycle guards & archived-category guard, `Terminology Log` / `Administrator Log` renaming, full Light/Dark visual polish & `320–1920 px` responsive adaptation (2-column mobile cards & clip-free Admin cards), simplified 6-code-point / 72-UTF-8-byte password policy (`docs/V2_1_UI_UX_REFINEMENT_REPORT.md`). |
 
 ---
 
@@ -117,7 +118,7 @@ Use the [local verification steps](README.md#run-locally-without-credentials) fr
 
 ## 9. Production Isolation & Next Agent Instructions
 
-1. **Production Is LIVE (`v2.0.1`):** Do **NOT** modify production Supabase (`cajulfczyzqatcjeulfo`), production Firebase Hosting (`user-glossary-prod`), or `~/Library/Application Support/UserGlossary/` without explicit Product Owner authorization.
+1. **Keep production isolated.** Do not modify production Supabase (`cajulfczyzqatcjeulfo`), production Firebase Hosting (`user-glossary-prod`), or `~/Library/Application Support/UserGlossary/` without explicit Product Owner authorization.
 2. **Staging (`dnjaupodwqbkurrgexrd` / `user-glossary-test.web.app`):** Preserved for future V2.1 development and testing.
 3. **Cold-Start Verification:** Check `git status`, `git branch -vv`, and `git tag -l` (`v1.0.0` at `b1a98726`, `v2.0.0` at `3fcf4f3a`, `v2.0.1` at `e566e57d`), read `AGENTS.md` and this handover before starting any new branch (`feature/v2.1-*` or `feature/v3-*`).
 4. **Operational Guardrails:** Free-tier resources only; never commit `.env.local`, API keys, passwords, database dumps, private production emails, or real customer glossary files; never continuously poll GitHub Actions CI.

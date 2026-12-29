@@ -5,6 +5,7 @@ import {
   authStore,
   button,
   db,
+  expectBatchResponse,
   field,
   installRoutes,
   login,
@@ -1092,7 +1093,7 @@ test('A04 (251 rows, history, intentional Stop and Resume): commits 250 rows on 
   // Intentionally request Stop after current batch
   await button(dlg, 'Stop after current batch').click()
   await expect(dlg).toContainText(/Stopping safely after the current batch finishes/i)
-  releaseBatch1.resolve()
+  await expectBatchResponse(page, 200, () => releaseBatch1.resolve())
 
   await expect(dlg).toContainText('Import stopped')
   await expect(dlg).toContainText('Saved: 250 of 251')
@@ -2142,32 +2143,38 @@ test('R4 (create & merge partial imports): transient refresh outage after 250 co
       window.__ugHoldPattern = null
       window.__ugHeld = false
       window.__ugRelease = null
-      window.__ugDropPattern = null
       window.fetch = async (...args) => {
         const response = await original(...args)
         const url = response.url || String(args[0]?.url ?? args[0])
-        if (window.__ugDropPattern && url.includes(window.__ugDropPattern) && response.ok) {
-          window.__ugDropPattern = null
-          return new Response(
-            JSON.stringify({ message: 'Synthetic lost acknowledgment after commit' }),
-            {
-              status: 502,
-              statusText: 'Bad Gateway',
-              headers: { 'content-type': 'application/json' },
-            },
-          )
-        }
         if (window.__ugHoldPattern && url.includes(window.__ugHoldPattern) && response.ok) {
           window.__ugHoldPattern = null
           window.__ugHeld = true
-          await new Promise((resolve) => {
-            window.__ugRelease = () => resolve()
+          return new Promise((resolve) => {
+            window.__ugRelease = ({ loseAck = false } = {}) => {
+              const delivered = loseAck
+                ? new Response(JSON.stringify({ message: 'Synthetic lost acknowledgment after commit' }), {
+                    status: 502,
+                    statusText: 'Bad Gateway',
+                    headers: { 'content-type': 'application/json' },
+                  })
+                : response
+              resolve(delivered)
+              return delivered.status
+            }
           })
         }
         return response
       }
     })
     return { ...run, t0 }
+  }
+
+  async function holdFirstBatch(page) {
+    await page.evaluate(() => {
+      window.__ugHoldPattern = '/rpc/glossary_batch_v2'
+    })
+    await expectBatchResponse(page, 200, () => button(modal(page), 'Confirm import (251)').click())
+    await page.waitForFunction(() => window.__ugHeld === true)
   }
 
   // 1 & 2: Both create and merge_customer 251-row imports recover cleanly after 503 refresh outage between Batch 1 (250) and Batch 2 (1)
@@ -2226,11 +2233,7 @@ test('R4 (create & merge partial imports): transient refresh outage after 250 co
       })
       await expect(dlg).toContainText('2 bounded batches')
 
-      await run.page.evaluate(() => {
-        window.__ugHoldPattern = '/rpc/glossary_batch_v2'
-      })
-      await button(dlg, 'Confirm import (251)').click()
-      await run.page.waitForFunction(() => window.__ugHeld === true)
+      await holdFirstBatch(run.page)
       expect(await dbStats(accountId)).toEqual({ entries: 250, distinct_entries: 250, by_a: 250, by_b: 0 })
 
       // Expire credentials before releasing Batch 1 so Batch 2 hits 503 refresh outage
@@ -2324,11 +2327,7 @@ test('R4 (create & merge partial imports): transient refresh outage after 250 co
         buffer: Buffer.from('\uFEFF' + rows.join('\n'), 'utf8'),
       })
 
-      await run.page.evaluate(() => {
-        window.__ugHoldPattern = '/rpc/glossary_batch_v2'
-      })
-      await button(dlg, 'Confirm import (251)').click()
-      await run.page.waitForFunction(() => window.__ugHeld === true)
+      await holdFirstBatch(run.page)
       await run.page.clock.setSystemTime(run.t0 + 3700_000)
       const failedRefresh = run.page.waitForResponse(
         (res) => res.url().includes('grant_type=refresh_token') && res.status() === 503,
@@ -2373,10 +2372,12 @@ test('R4 (create & merge partial imports): transient refresh outage after 250 co
     ).rows[0].id
     const run = await openClockedHoldRun()
     try {
-      let batchCalls = 0
+      const batches = []
       let refreshCalls = 0
       run.page.on('request', (req) => {
-        if (req.url().includes('/rest/v1/rpc/glossary_batch_v2')) batchCalls += 1
+        if (req.url().includes('/rest/v1/rpc/glossary_batch_v2')) {
+          batches.push(req.postDataJSON().items.map((term) => term.source))
+        }
       })
       await run.page.route('**/auth/v1/token**', async (route) => {
         if (!route.request().url().includes('grant_type=refresh_token')) {
@@ -2411,17 +2412,19 @@ test('R4 (create & merge partial imports): transient refresh outage after 250 co
         mimeType: 'text/plain',
         buffer: Buffer.from('\uFEFF' + rows.join('\n'), 'utf8'),
       })
-      // Let Batch 1 commit all 250 rows in real PostgreSQL, then replace its 200 ack with HTTP 502
-      await run.page.evaluate(() => {
-        window.__ugDropPattern = '/rpc/glossary_batch_v2'
-      })
-      await button(dlg, 'Confirm import (251)').click()
+      // The real 200 is held inside fetch. Prove the commit is durable while
+      // the UI still awaits acknowledgment, then deliver only the synthetic 502.
+      await holdFirstBatch(run.page)
+      await expect(dlg).toContainText('Importing batch 1 of 2')
+      expect(await dbStats(accountId)).toEqual({ entries: 250, distinct_entries: 250, by_a: 250, by_b: 0 })
+      expect(await run.page.evaluate(() => window.__ugRelease({ loseAck: true }))).toBe(502)
 
       // Commit status unknown: must NOT blindly retry Batch 1; 250 rows are already in DB
       await expect(dlg).toContainText('Import interrupted')
+      await expect(dlg).toContainText('Batch 1 of 2 failed')
       await expect(dlg).toContainText('Saved: 0 of 251')
       await expect(dlg).toContainText('Remaining: 251')
-      expect(batchCalls).toBe(1)
+      expect(batches.map((items) => items.length)).toEqual([250])
       expect(await dbStats(accountId)).toEqual({ entries: 250, distinct_entries: 250, by_a: 250, by_b: 0 })
 
       // Resume attempt 1 hits transient 503 refresh outage -> clears busy, stays recoverable, zero batch call
@@ -2433,16 +2436,21 @@ test('R4 (create & merge partial imports): transient refresh outage after 250 co
       await (await failedRefresh).finished()
       await settle(run.page)
 
-      expect(batchCalls).toBe(1)
+      expect(batches.map((items) => items.length)).toEqual([250])
       await expect(dlg.getByRole('alert')).toContainText(/Authentication service temporarily unavailable/i)
       await expect(button(dlg, 'Done (refresh workspace)')).toBeEnabled()
       await expect(button(dlg, 'Resume remaining (251)')).toBeEnabled()
+
+      expect(await dbStats(accountId)).toEqual({ entries: 250, distinct_entries: 250, by_a: 250, by_b: 0 })
 
       // Advance past cooldown -> Resume attempt 2 refreshes, reconciles the 250 committed rows, and writes ONLY row 251
       await run.page.clock.setSystemTime(run.t0 + 3860_000)
       await button(dlg, 'Resume remaining (251)').click()
       await expect(dlg).toHaveCount(0, { timeout: 30000 })
-      expect(batchCalls).toBe(2)
+      expect(batches).toEqual([
+        Array.from({ length: 250 }, (_, i) => `R4LostAck_${i}`),
+        ['R4LostAck_250'],
+      ])
       expect(await dbStats(accountId)).toEqual({ entries: 251, distinct_entries: 251, by_a: 251, by_b: 0 })
       expect(run.pageErrors).toEqual([])
     } finally {
@@ -2508,11 +2516,7 @@ test('R4 (create & merge partial imports): transient refresh outage after 250 co
         mimeType: 'text/plain',
         buffer: Buffer.from('\uFEFF' + rows.join('\n'), 'utf8'),
       })
-      await run.page.evaluate(() => {
-        window.__ugHoldPattern = '/rpc/glossary_batch_v2'
-      })
-      await button(dlg, 'Confirm import (251)').click()
-      await run.page.waitForFunction(() => window.__ugHeld === true)
+      await holdFirstBatch(run.page)
       await run.page.clock.setSystemTime(run.t0 + 3700_000)
       const failedRefresh = run.page.waitForResponse(
         (res) => res.url().includes('grant_type=refresh_token') && res.status() === 503,

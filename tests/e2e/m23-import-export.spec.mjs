@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import * as X from 'xlsx'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { colleague } from '../postgres.mjs'
-import { db, registerDatabase, login, button, field, modal } from './harness.mjs'
+import { db, registerDatabase, login, button, field, modal, expectBatchResponse } from './harness.mjs'
 
 registerDatabase()
 
@@ -356,41 +356,40 @@ test('M2.3: large multi-batch import (2,200 rows) validates upfront, cancels cle
   await button(modal(page), 'Confirm import (2200)').click()
   await batch2Reached
   await button(modal(page), 'Stop after current batch').click()
-  holdBatch2()
+  await expectBatchResponse(page, 200, holdBatch2)
+
+  async function expectCommitted(count) {
+    const { rows } = await c.query(
+      `select count(*)::int entries, count(distinct (source, target))::int distinct_terms,
+         (select count(*)::int from public.entry_history h
+          join public.glossary_entries e on e.id = h.entry_id where e.account_id = $1) history
+       from public.glossary_entries where account_id = $1 and archived_at is null`,
+      [accountId],
+    )
+    expect(rows[0]).toEqual({ entries: count, distinct_terms: count, history: count })
+  }
 
   // Verify clean partial cancellation after Batch 2 (500 saved, 1,700 remaining)
   await expect(modal(page)).toContainText('Import stopped')
   await expect(modal(page)).toContainText('Saved: 500 of 2,200')
   await expect(modal(page)).toContainText('Remaining: 1,700')
-  const countAfterCancel = (
-    await c.query('select count(*)::int n from public.glossary_entries where account_id = $1 and archived_at is null', [
-      accountId,
-    ])
-  ).rows[0].n
-  expect(countAfterCancel).toBe(500)
+  expect(batchCalls).toBe(2)
+  await expectCommitted(500)
 
   // Resume remaining -> Batch 3 commits on server but drops response (502) -> partial error reported
-  await button(modal(page), 'Resume remaining (1,700)').click()
+  await expectBatchResponse(page, 502, () => button(modal(page), 'Resume remaining (1,700)').click())
   await expect(modal(page)).toContainText('Import interrupted')
   await expect(modal(page)).toContainText('Batch 1 of 7 failed')
-  const countAfterAmbiguous = (
-    await c.query('select count(*)::int n from public.glossary_entries where account_id = $1 and archived_at is null', [
-      accountId,
-    ])
-  ).rows[0].n
-  expect(countAfterAmbiguous).toBe(750)
+  expect(batchCalls).toBe(3)
+  await expectCommitted(750)
 
   // Second Resume reconciles against fresh snapshot: automatically skips all 750 already-saved rows
   // (including ambiguous Batch 3!) and commits the final 1,450 rows with ZERO duplicates!
   await button(modal(page), 'Resume remaining (1,700)').click()
   await expect(modal(page)).toHaveCount(0, { timeout: 30000 })
 
-  const finalCount = (
-    await c.query('select count(*)::int n from public.glossary_entries where account_id = $1 and archived_at is null', [
-      accountId,
-    ])
-  ).rows[0].n
-  expect(finalCount).toBe(2200)
+  expect(batchCalls).toBe(9)
+  await expectCommitted(2200)
   await expect(page.locator('.totals')).toContainText('100 of 2200 terms')
 })
 
