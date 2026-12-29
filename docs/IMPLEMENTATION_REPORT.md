@@ -250,3 +250,49 @@ R4 used Chromium CDP at 4× CPU slowdown in both delay experiments. WebKit ran a
 Visual inspection covered the desktop import preview, the interrupted dialog in both engines, light desktop and 390 px views, a dark 820 px tablet view, Arabic targets and offline controls. The inspected layouts fit their viewports. Both recovery actions remained readable. No UI assets changed.
 
 Native Windows was unavailable locally. Independent review, owner-authorized publication and fresh six-check hosted qualification on the exact commit remain open. No staging or production checks were performed.
+
+## V2.1.1 workspace and export synchronization
+
+### Evidence and classification
+
+[Qualification 52569492992](https://github.com/fatihemres/UserGlossary/actions/runs/52569492992) tested `d7852d1e77a2f200a55f9cc32a79615c8cf5cdcb`. Windows, both macOS jobs, CodeQL and npm audit passed. The [Ubuntu job](https://github.com/fatihemres/UserGlossary/actions/runs/52569492992/job/162657561853) passed 117/118 E2E cases. Chromium timed out at `app.spec.mjs:127` in the shared helper's Source lookup at `harness.mjs:313`. The only screenshot in artifact `18165332522` showed Other, All products, en-US → ar-SA, zero terms, auto-sync on and no editor. It did not include an event trace.
+
+Local instrumentation replayed the complete create, revision, conflict, export, account and language sequence. With 4× Chromium CPU throttling, a fixed 25 ms write delay and 450 ms snapshot delay passed 4/4. Aligning the successful language write with two animation frames from submission and delaying the Arabic snapshot 250 ms reproduced the hosted timeout and screenshot in one of five trials.
+
+| Local baseline event | Milliseconds from observation start |
+| --- | ---: |
+| Apply submitted | 158 |
+| Playwright checked Add term while the language dialog was open | Between 158 and 193 |
+| Dialog closed and sync disabled Add term | 193 |
+| Chromium dispatched pointer down and up on the disabled button. No click event fired | 199 |
+| Arabic snapshot active and controls enabled, with no editor open | 446 |
+
+`Workspace.tsx` saves the language pair asynchronously before `load` closes the dialog and disables editing. The successful read updates the scope and re-enables controls. Playwright could complete its actionability check against the button behind the modal, then dispatch the pointer input during the disabled interval. Waiting longer for Source would never open the editor. This is a reproduced test ordering defect. The precise event order in the hosted process remains unknown.
+
+The wider campaign found a second defect in the offline controls case in `release.spec.mjs`. With a 400 ms delay before the export query, the test's direct database write could precede that query. The snapshot already contained the change, so the expected stale-export warning never appeared. This failed in both engines on the parent. Both findings concern test synchronization. The observed application behavior was consistent with the current scope and revision rules.
+
+### Shared helpers and adjacent review
+
+- `expectWorkspaceReady` checks dialog dismissal and the rendered sync status. `selectScope` also verifies the committed selection. `applyLanguagePair` requires the intended pair, including when both scopes are empty. Invalid-locale tests keep their error assertions.
+- `create` requires the named Add dialog and waits for the refreshed workspace after submission. Account and product creation verify the newly selected name. The original sequence checks that the Arabic target is editable before entering the term. Successful saves and archives keep their existing row, revision, conflict and scope assertions.
+- A new regression holds the Arabic snapshot while Add term and the language selector must remain disabled. Releasing it allows one creation. The database must contain exactly the expected en-US → ar-SA term. The gate releases in a finally block.
+- The offline controls case checks that Escape closed the editor before disconnecting. The competing update now follows the visible Export glossary dialog, which depends on the completed export read.
+- Reviewed authentication entry points, cross-account drafts, refresh and stale rejection, navigation, keyboard focus, tooltip Escape ownership, heartbeat timers, import Stop and Resume and lost-acknowledgment reconciliation. Kept explicit adverse ordering and existing barriers in those tests. Sign-in helpers still allow callers to inspect denial, loading and mandatory password changes.
+- No changes to application resources, dependencies, workflow jobs, timeouts, retries or existing fixtures. Synthetic delays and trace observers were confined to disposable diagnostic copies.
+
+### Verification protocol
+
+macOS ARM64, Node.js 24.24.0, npm 11.21.3, PostgreSQL 17.12 and Playwright 1.66.0. All checks used synthetic data, disposable databases and local preview servers. Existing deadlines and zero retries applied in both engines.
+
+1. Run `npm ci --offline --no-audit --no-fund`, `npm run lint`, `npm run typecheck`, `npm run test`, `npm run build`, `npm run test:db`, `npm run test:backup`, `CI=true npm run test:smoke` and `CI=true npm run test:e2e`. Use loopback configuration for builds.
+2. Replay `npm run test:e2e -- --retries=0 -g 'create, revise' --repeat-each=5` in the instrumented copy. Record native pointer events, selected locale, dialog heading, disabled state, sync status and the Playwright action log. Chromium uses 4× CPU slowdown over CDP. WebKit uses native speed.
+3. Run the transition matrix with 3× Chromium CPU slowdown and native WebKit. Delay the export query by 400 ms and hold responses after SQL by 240 ms for workspace snapshots, 110 ms for writes, 180 ms for revisions, 125 ms for batches, 60 ms for profile reads and 80 ms for records. The parent passed 32/34, failing only the stale-export test in both engines. Include the new held-snapshot case on the candidate.
+4. Vary the order with 160 ms before writes and 80 ms before workspace reads. Delay responses by 85 ms for workspace reads, 30 ms for writes, 220 ms for revisions, 70 ms for batches, 80 ms for profiles, 110 ms for records and 310 ms for exports. Exercise concurrent sessions, archive and restore, categories, multilingual imports, permissions, late clipboard checks, export preparation, tooltips, snapshot isolation and admin revalidation.
+5. Negative controls in isolated copies failed as intended in both engines, 8/8. Selecting el-GR failed the pair assertion. Suppressing one Add term click failed the editable Arabic target check. Withholding the snapshot failed the sync status check. Omitting the competing write failed the stale-export warning check. Each failure retained its 5,000 ms deadline.
+
+### Local results and release limits
+
+- The locked offline installation, lint, typecheck and build passed. Vite retained the existing large-chunk warning. Glossary tests passed 7/7, unit tests 85/85, database tests 34/34 and backup/restore 1/1.
+- Browser smoke passed 2/2 and the complete E2E suite passed 120/120, 60 per engine. The additional Chromium import preview capture passed 1/1. Desktop, tablet and mobile screenshots covered light and dark views, RTL editing, invalid locale, empty and offline states. No clipping or overflow was visible in the reviewed captures.
+- The frame-aligned replay passed 10/10 across both engines. Every recorded Add term pointer event began with the Arabic scope active and the button enabled. The first stress matrix passed 36/36, including the two stale-export cases and both held-snapshot cases. The second passed 24/24. The eight intentional failures above were separate from these positive runs.
+- These results cover local macOS ARM64. Native Ubuntu, Windows and Intel macOS behavior remains unverified on this change. The hosted screenshot supports the local reproduction but cannot establish the hosted event order. No qualification run was dispatched.

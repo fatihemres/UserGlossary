@@ -1,7 +1,16 @@
 import { test, expect } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { member, colleague } from '../postgres.mjs'
-import { db, registerDatabase, login, button, field, modal, create } from './harness.mjs'
+import {
+  button,
+  create,
+  db,
+  field,
+  login,
+  modal,
+  registerDatabase,
+  selectScope,
+} from './harness.mjs'
 
 registerDatabase()
 // Add a second active Admin so revoking `member` exercises live revocation without tripping last-admin guard.
@@ -21,7 +30,7 @@ async function openPair(page, name) {
   const c = await db.connect(member)
   const id = (await c.query("select glossary_write_v2('account','create',$1) id", [{ name }])).rows[0].id
   await login(page)
-  await field(page, 'Account').selectOption(id)
+  await selectScope(page, 'Account', id)
   await expect(field(page, 'Account')).toHaveValue(id)
   return id
 }
@@ -36,11 +45,11 @@ test('two members sync without manual refresh, preserve stale drafts, and revoke
   const row = (p, name) => p.locator('tbody tr').filter({ hasText: name })
   try {
     await login(other, colleague)
-    await field(other, 'Account').selectOption(id)
+    await selectScope(other, 'Account', id)
     await expect(field(other, 'Account')).toHaveValue(id)
     await button(other, 'Add product').click()
     await create(other, 'product', { Name: 'Portal' })
-    await field(other, 'Product').selectOption('')
+    await selectScope(other, 'Product', '')
     // Real interval, with no Refresh click or simulated change event.
     await expect(field(page, 'Product').locator('option')).toContainText(['Portal'], { timeout: 22000 })
     await Promise.all([page, other].map((p) => button(p, 'Add term').click()))
@@ -150,7 +159,7 @@ test('safe preferences, contrast, platform keyboard guards and offline controls'
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
     await field(page, 'Theme').selectOption('dark')
   })
-  await field(page, 'Account').selectOption(id)
+  await selectScope(page, 'Account', id)
   await expect(page.getByRole('button', { name: 'Edit term for Sync · Eşle · All' })).toBeVisible()
   for (const theme of ['dark', 'light']) {
     await field(page, 'Theme').selectOption(theme)
@@ -241,6 +250,7 @@ test('safe preferences, contrast, platform keyboard guards and offline controls'
   await page.keyboard.press('Tab')
   await expect(modal(page).locator(':focus')).toHaveCount(1)
   await page.keyboard.press('Escape')
+  await expect(modal(page)).toHaveCount(0)
   await context.setOffline(true)
   for (const control of [
     field(page, 'Account'),
@@ -259,6 +269,8 @@ test('safe preferences, contrast, platform keyboard guards and offline controls'
   await context.setOffline(false)
   await expect(button(page, 'Export')).toBeEnabled()
   await button(page, 'Export').click()
+  // The competing write must follow the export read or it becomes part of the export.
+  await expect(page.getByRole('dialog', { name: 'Export glossary' })).toBeVisible()
   await c.query("select glossary_write_v2('product','create',$1)", [{ name: 'Changed', accountId: id }])
   await button(page, 'Download .md').click()
   await expect(modal(page).getByRole('alert')).toContainText('reopen Export')
@@ -322,7 +334,7 @@ async function sharing(page, browser, name) {
   await create(page, 'term', { Source: 'Coffee', Target: 'قهوة' })
   const other = await browser.newPage()
   await login(other, colleague)
-  await field(other, 'Account').selectOption(id)
+  await selectScope(other, 'Account', id)
   await expect(other.locator('tbody')).toContainText('Coffee')
   return other
 }

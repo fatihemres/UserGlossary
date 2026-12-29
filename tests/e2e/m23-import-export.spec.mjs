@@ -4,7 +4,16 @@ import { resolve } from 'node:path'
 import * as X from 'xlsx'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { colleague } from '../postgres.mjs'
-import { db, registerDatabase, login, button, field, modal, expectBatchResponse } from './harness.mjs'
+import {
+  applyLanguagePair,
+  button,
+  db,
+  expectBatchResponse,
+  field,
+  login,
+  modal,
+  registerDatabase,
+} from './harness.mjs'
 
 registerDatabase()
 
@@ -261,7 +270,7 @@ test('M2.3: real-world external Excel & Xbench TXT imports plus V2 multilingual 
         await field(extraPage, 'Account').selectOption(accountId)
         await extraPage.getByTitle('Change languages').click()
         await field(extraPage, 'Target locale').fill(targetLocale)
-        await button(extraPage, 'Apply').click()
+        await applyLanguagePair(extraPage, `en-US->${targetLocale}`)
         await expect(extraPage.locator('tbody tr.term-row')).toHaveCount(1)
         await button(extraPage, 'Export').click()
         for (const ext of ['md', 'html', 'pdf', 'xlsx', 'tbx', 'json']) {

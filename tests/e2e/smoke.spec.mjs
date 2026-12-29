@@ -1,6 +1,15 @@
 import { test, expect } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
-import { registerDatabase, login, button, field, modal, create } from './harness.mjs'
+import {
+  applyLanguagePair,
+  button,
+  create,
+  field,
+  login,
+  modal,
+  registerDatabase,
+  selectScope,
+} from './harness.mjs'
 
 registerDatabase()
 
@@ -86,15 +95,15 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
   await button(page, 'Add product').click()
   await create(page, 'product', { Name: 'Mobile' })
   await expect(field(page, 'Account').locator('option:checked')).toHaveText('Atlas')
-  await field(page, 'Product').selectOption('')
-  await field(page, 'Product').selectOption({ label: 'Mobile' })
+  await selectScope(page, 'Product', '')
+  await selectScope(page, 'Product', { label: 'Mobile' })
   await page.getByTitle('Change languages').click()
   await field(page, 'Target locale').fill('en-US')
   await button(page, 'Apply').click()
   await expect(modal(page).getByRole('alert')).toContainText('different full locales')
   await inspect('locale-error')
   await field(page, 'Target locale').fill('ar-SA')
-  await button(page, 'Apply').click()
+  await applyLanguagePair(page, 'en-US->ar-SA')
   await expect(page.getByText('No terms in this scope')).toBeVisible()
   await inspect('empty')
   await button(page, 'Add term').click()

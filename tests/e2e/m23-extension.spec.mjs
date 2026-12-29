@@ -2,7 +2,16 @@ import { test, expect } from '@playwright/test'
 import { mkdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { colleague, member } from '../postgres.mjs'
-import { db, registerDatabase, login, button, field, modal } from './harness.mjs'
+import {
+  applyLanguagePair,
+  button,
+  db,
+  field,
+  login,
+  modal,
+  registerDatabase,
+  selectScope,
+} from './harness.mjs'
 
 registerDatabase()
 
@@ -183,7 +192,7 @@ test('M2.3 Ext: customer glossary merge, ambiguous review, auto-categories, per-
 
   await login(page, colleague)
   await page.setViewportSize({ width: 1280, height: 900 })
-  await field(page, 'Account').selectOption(acctId)
+  await selectScope(page, 'Account', acctId)
   await expect(page.locator('tbody tr.term-row')).toHaveCount(6)
 
   // 1. Inspect Add Term & Edit Term segmented provenance control screenshots
@@ -238,7 +247,7 @@ test('M2.3 Ext: customer glossary merge, ambiguous review, auto-categories, per-
   await deployRow.click()
 
   // 3. Account -> Product -> Language pair hierarchy & multilingual isolation
-  await field(page, 'Product').selectOption(studioId)
+  await selectScope(page, 'Product', studioId)
   const pairSelect = field(page, 'Language pair')
   // Studio sees tr-TR, ar-SA, el-GR, de-DE (inherited All)
   await expect(pairSelect.locator('option')).toContainText([
@@ -248,24 +257,22 @@ test('M2.3 Ext: customer glossary merge, ambiguous review, auto-categories, per-
     'en-US → tr-TR',
   ])
   // Switch to el-GR -> strictly isolated to Greek Studio term
-  await pairSelect.selectOption('en-US->el-GR')
+  await selectScope(page, 'Language pair', 'en-US->el-GR')
   await expect(page.locator('tbody tr.term-row')).toHaveCount(1)
   await expect(page.locator('tbody')).toContainText('Χώρος εργασίας')
 
   // Switch to de-DE -> shows account-wide All German term only, never Turkish terms
-  await pairSelect.selectOption('en-US->de-DE')
+  await selectScope(page, 'Language pair', 'en-US->de-DE')
   await expect(page.locator('tbody tr.term-row')).toHaveCount(1)
   await expect(page.locator('tbody')).toContainText('Einstellungen')
 
   // Select Mobile product -> add a new en-US -> de-DE language pair specifically on Mobile without duplicating product
-  await field(page, 'Product').selectOption(mobileId)
+  await selectScope(page, 'Product', mobileId)
   await page.getByTitle('Change languages').click()
   await expect(modal(page)).toContainText('Global Localization › Mobile')
   await capture(page, browserName, '06-language-pair-hierarchy-light')
   await modal(page).getByRole('button', { name: 'en-US → de-DE' }).last().click()
-  await button(modal(page), 'Apply').click()
-  await expect(modal(page)).toHaveCount(0)
-  await expect(pairSelect).toHaveValue('en-US->de-DE')
+  await applyLanguagePair(page, 'en-US->de-DE')
   // Verify Account & Product were NOT duplicated in DB
   expect(
     (await cMember.query('select count(*)::int n from public.products where account_id=$1', [acctId]))
@@ -273,8 +280,8 @@ test('M2.3 Ext: customer glossary merge, ambiguous review, auto-categories, per-
   ).toBe(2)
 
   // Switch back to All products + en-US -> tr-TR for Customer Glossary Merge test
-  await field(page, 'Product').selectOption('')
-  await pairSelect.selectOption('en-US->tr-TR')
+  await selectScope(page, 'Product', '')
+  await selectScope(page, 'Language pair', 'en-US->tr-TR')
   await expect(page.locator('tbody tr.term-row')).toHaveCount(6)
 
   // 4. Customer Glossary Update / Merge + Auto-Categories + Ambiguous Review + Invalid Exclusion

@@ -2,7 +2,18 @@ import { test, expect } from '@playwright/test'
 import { readFile, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import { member, outsider, colleague } from '../postgres.mjs'
 
-import { db, registerDatabase, login, button, modal, field, create } from './harness.mjs'
+import {
+  applyLanguagePair,
+  button,
+  create,
+  db,
+  expectWorkspaceReady,
+  field,
+  login,
+  modal,
+  registerDatabase,
+  selectScope,
+} from './harness.mjs'
 
 registerDatabase()
 
@@ -29,7 +40,7 @@ test('create, revise, handle conflicts, export, change scope and archive', async
     Target: 'Çalışma alanı',
     Notes: 'Studio navigation',
   })
-  await field(page, 'Product').selectOption('')
+  await selectScope(page, 'Product', '')
   await button(page, 'Add term').click()
   await create(page, 'term', { Source: 'Search', Target: 'Ara', Notes: 'Action label' })
   await button(page, 'Add term').click()
@@ -47,7 +58,7 @@ test('create, revise, handle conflicts, export, change scope and archive', async
     .check()
   await button(modal(page), 'Add term').click()
   await expect(page.locator('tbody').getByText('Arama', { exact: true })).toBeVisible()
-  await field(page, 'Product').selectOption({ label: 'Studio' })
+  await selectScope(page, 'Product', { label: 'Studio' })
   await expect(field(page, 'Product').locator('option:checked')).toHaveText('Studio')
   await expect(page.getByText('Workspace', { exact: true })).toBeVisible()
   await page.locator('h1').click()
@@ -99,6 +110,7 @@ test('create, revise, handle conflicts, export, change scope and archive', async
     .getByRole('checkbox', { name: /reviewed/ })
     .check()
   await button(page, 'Save changes').click()
+  await expectWorkspaceReady(page)
   await button(page, 'Clear search').click()
   await expect(page.getByText('Bul', { exact: true })).toBeVisible()
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }))
@@ -111,6 +123,7 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   await page.getByRole('row').filter({ hasText: 'Workspace' }).getByTitle('Edit term').click()
   await button(page, 'Archive').click()
   await button(page, 'Confirm archive').click()
+  await expectWorkspaceReady(page)
   await expect(page.locator('tbody tr')).toHaveCount(2)
   await button(page, 'Edit product').click()
   await modal(page).getByRole('textbox', { name: 'Name' }).fill('Studio Pro')
@@ -122,8 +135,9 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   await expect(page.locator('tbody tr')).toHaveCount(0)
   await page.getByTitle('Change languages').click()
   await field(page, 'Target locale').fill('ar-SA')
-  await button(page, 'Apply').click()
+  await applyLanguagePair(page, 'en-US->ar-SA')
   await button(page, 'Add term').click()
+  await expect(modal(page).getByRole('textbox', { name: 'Target · ar-SA' })).toBeEditable()
   await create(page, 'term', { Source: 'File', Target: 'ملف' })
   await expect(page.locator('[lang="ar-SA"]')).toHaveCSS('direction', 'rtl')
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toMatch(
@@ -180,7 +194,7 @@ test('two sessions share changes and reject a stale form', async ({ page, browse
     await login(page)
     await login(other, colleague)
     for (const p of [page, other]) {
-      await field(p, 'Account').selectOption(accountId)
+      await selectScope(p, 'Account', accountId)
       await expect(p.locator('tbody tr')).toHaveCount(9)
     }
     if (browserName === 'chromium') {
@@ -223,7 +237,7 @@ test('disconnect discards the open export and reconnect requires a fresh snapsho
     rows: [{ id }],
   } = await c.query("select glossary_write_v2('account','create',$1) id", [{ name: 'Reconnect' }])
   await login(page)
-  await field(page, 'Account').selectOption(id)
+  await selectScope(page, 'Account', id)
   await button(page, 'Export').click()
   await expect(modal(page)).toContainText('0 terms')
   await page.context().setOffline(true)
@@ -250,10 +264,46 @@ async function fixture(page, name) {
   const accountId = await create('account', { name })
   const productId = await create('product', { accountId, name: 'Mobile', notes: 'ملاحظات المنتج' })
   await login(page)
-  await field(page, 'Account').selectOption(accountId)
+  await selectScope(page, 'Account', accountId)
   await expect(field(page, 'Account')).toHaveValue(accountId)
   return { c, create, accountId, productId }
 }
+
+test('language change blocks editing until the requested snapshot is ready', async ({ page }) => {
+  const { accountId, c } = await fixture(page, 'Delayed pair')
+  await page.getByTitle('Change languages').click()
+  await field(page, 'Target locale').fill('ar-SA')
+
+  // Both pairs are empty. An empty table alone cannot identify the active scope.
+  const release = Promise.withResolvers()
+  await page.route('**/rpc/glossary_snapshot_v2', async (route) => {
+    const body = route.request().postDataJSON()
+    if (body.p_account === accountId && body.p_target === 'ar-SA') await release.promise
+    await route.fallback()
+  })
+  try {
+    await button(modal(page), 'Apply').click()
+    await expect(modal(page)).toHaveCount(0)
+    await expect(page.locator('main .sync')).toHaveText('Syncing…')
+    await expect(button(page, 'Add term')).toBeDisabled()
+    await expect(field(page, 'Language pair')).toBeDisabled()
+  } finally {
+    release.resolve()
+  }
+  await expectWorkspaceReady(page)
+  await expect(field(page, 'Language pair')).toHaveValue('en-US->ar-SA')
+  await button(page, 'Add term').click()
+  await create(page, 'term', { Source: 'Delayed', Target: 'مؤجل' })
+  await expect(page.locator('tbody')).toContainText('مؤجل')
+  const { rows } = await c.query(
+    'select source_locale, target_locale, source, target from glossary_entries where account_id = $1',
+    [accountId],
+  )
+  expect(rows).toEqual([
+    { source_locale: 'en-US', target_locale: 'ar-SA', source: 'Delayed', target: 'مؤجل' },
+  ])
+})
+
 test('paste preview, move, archive, restore, history and scoped selection', async ({
   page,
   browserName,
@@ -312,7 +362,7 @@ for (const portable of [true, false])
       })
       await page.getByTitle('Change languages').click()
       await field(page, 'Target locale').fill('ar-SA')
-      await button(page, 'Apply').click()
+      await applyLanguagePair(page, 'en-US->ar-SA')
       await expect(page.locator('tbody tr')).toHaveCount(1)
       if (portable)
         await page.evaluate(() => {
@@ -471,7 +521,7 @@ test('select all includes undisplayed matches and archived parents can be restor
   await modal(page).getByLabel('Entries').selectOption('all')
   await expect(modal(page)).toContainText('102 terms')
   await button(page, 'Close').click()
-  await field(page, 'Product').selectOption(productId)
+  await selectScope(page, 'Product', productId)
   await button(page, 'Edit product').click()
   await button(page, 'Archive').click()
   await button(page, 'Confirm archive').click()
@@ -674,8 +724,9 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   })
 
   await button(page, 'Refresh glossary').click()
-  await field(page, 'Account').selectOption(alphaId)
-  await field(page, 'Product').selectOption(alphaProductId)
+  await expectWorkspaceReady(page)
+  await selectScope(page, 'Account', alphaId)
+  await selectScope(page, 'Product', alphaProductId)
   await expect(page.locator('tbody')).toContainText('Jeton')
 
   // Edit term shows Account as read-only (cannot change account when editing)
@@ -783,7 +834,7 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   await dlg.getByRole('checkbox', { name: /reviewed/ }).check()
   await expect(button(dlg, 'Add term')).toBeEnabled()
   await button(dlg, 'Add term').click()
-  await expect(dlg).toHaveCount(0)
+  await expectWorkspaceReady(page)
 
   // Verify database persisted the reviewed term under Beta Labs All (product_id = null)
   const reviewedRows = (
@@ -828,7 +879,7 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   await targetField.fill('Sürüm')
   await notesField.fill('Created from Alpha view')
   await button(dlg, 'Add term').click()
-  await expect(dlg).toHaveCount(0)
+  await expectWorkspaceReady(page)
 
   const savedRows = (
     await c.query(
@@ -861,7 +912,7 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   await expect(dlg).toHaveCount(0)
 
   // Switch workspace to Beta Labs and confirm both cross-account saved terms render cleanly
-  await field(page, 'Account').selectOption(betaId)
+  await selectScope(page, 'Account', betaId)
   await expect(page.locator('tbody')).toContainText('Release')
   await expect(page.locator('tbody')).toContainText('Sürüm')
   await expect(page.locator('tbody')).toContainText('Beta Suite')

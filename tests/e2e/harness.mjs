@@ -306,17 +306,43 @@ export async function login(page, id = member, beforeSignIn) {
   await button(page, 'Sign in').click()
 }
 
+// Closing a dialog and adopting the next snapshot are separate renders.
+// A button behind a native dialog can pass an early actionability check.
+export async function expectWorkspaceReady(page) {
+  await expect(modal(page)).toHaveCount(0)
+  await expect(page.locator('main .sync')).toHaveText('Auto-sync on')
+}
+
+export async function selectScope(page, name, option) {
+  const picker = field(page, name)
+  const [selected] = await picker.selectOption(option)
+  await expectWorkspaceReady(page)
+  await expect(picker).toHaveValue(selected)
+}
+
+export async function applyLanguagePair(page, expectedPair) {
+  const dialog = page.getByRole('dialog', { name: 'Language pair', exact: true })
+  await button(dialog, 'Apply').click()
+  await expectWorkspaceReady(page)
+  // A failed read can leave the old table visible, even for two empty pairs.
+  await expect(field(page, 'Language pair')).toHaveValue(expectedPair)
+}
+
 export async function create(page, kind, values) {
-  const dlg = modal(page)
+  const dlg = page.getByRole('dialog', { name: 'Add ' + kind, exact: true })
+  await expect(dlg).toBeVisible()
   for (const [key, value] of Object.entries(values)) {
     const control = dlg.getByLabel(key)
-    const tag = await control.evaluate((el) => el.tagName.toLowerCase())
-    if (tag === 'select') await control.selectOption(value)
+    if (await control.evaluate((el) => el.tagName === 'SELECT')) await control.selectOption(value)
     else await control.fill(value)
   }
   if (kind === 'term' && !Object.hasOwn(values, 'Part of Speech')) {
     await dlg.getByLabel('Part of Speech').selectOption('noun')
   }
   await button(dlg, 'Add ' + kind).click()
-  await expect(dlg).toHaveCount(0)
+  await expectWorkspaceReady(page)
+  if (kind === 'account' || kind === 'product') {
+    const picker = field(page, kind === 'account' ? 'Account' : 'Product')
+    await expect(picker.locator('option:checked')).toHaveText(values.Name)
+  }
 }
