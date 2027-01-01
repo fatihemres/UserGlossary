@@ -11,6 +11,7 @@ import {
   button,
   field,
   modal,
+  setThemeForTest,
 } from './harness.mjs'
 
 registerDatabase()
@@ -305,8 +306,7 @@ test('M2.4: Admin user management, mandatory first-login password change, scoped
     await expect(page.locator('main')).toContainText('Password reset for Clara Weber')
 
     // Verify Dark theme + Narrow (390px) responsive layout on Admin Users page
-    await page.emulateMedia({ colorScheme: 'dark' })
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await setThemeForTest(page, 'dark')
     await page.setViewportSize({ width: 390, height: 844 })
     await expect(page.getByRole('heading', { name: 'Users', exact: true })).toBeVisible()
     const noOverflow = await page.evaluate(
@@ -314,7 +314,7 @@ test('M2.4: Admin user management, mandatory first-login password change, scoped
     )
     expect(noOverflow).toBe(true)
     await capture(page, browserName, '08-admin-users-dark-narrow')
-    await page.emulateMedia({ colorScheme: 'light' })
+    await setThemeForTest(page, 'light')
   } finally {
     await transPage.close()
   }

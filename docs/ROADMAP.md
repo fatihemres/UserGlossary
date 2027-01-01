@@ -1,6 +1,6 @@
 # User Glossary roadmap
 
-V2.1.2 builds on released [V2.1.1](https://github.com/fatihemres/UserGlossary/tree/v2.1.1) (`616d30f5691ce7e733fc080a7efbdb69f54a42e4`, qualified by [Release qualification 52595295081](https://github.com/fatihemres/UserGlossary/actions/runs/52595295081)). The [application version display enhancement](IMPLEMENTATION_REPORT.md#v212-application-version-display) awaits independent review and fresh [four-platform release qualification](RELEASE.md#ci-and-release-candidate-qualification-gate) with CodeQL and npm audit. The V1 milestone notes below are historical. Future milestones require separate approval.
+V2.1.2 builds on released [V2.1.1](https://github.com/fatihemres/UserGlossary/tree/v2.1.1) (`616d30f5691ce7e733fc080a7efbdb69f54a42e4`, qualified by [Release qualification 52595295081](https://github.com/fatihemres/UserGlossary/actions/runs/52595295081)). The [V2.1.2 UX and version display improvements](IMPLEMENTATION_REPORT.md#v212-ux-and-application-version-display) (centralized release version display, searchable Account selector with user-scoped recent accounts, and Light/Dark-only appearance migration) await independent review and fresh [four-platform release qualification](RELEASE.md#ci-and-release-candidate-qualification-gate) with CodeQL and npm audit. The V1 milestone notes below are historical. Future milestones require separate approval.
 
 ## M1 — Core vertical slice
 - Runnable React UI, account/product CRUD, default All, full locale selection, glossary CRUD/search/copy and explicit scope.

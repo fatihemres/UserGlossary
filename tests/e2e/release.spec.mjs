@@ -31,7 +31,10 @@ async function openPair(page, name) {
   const id = (await c.query("select glossary_write_v2('account','create',$1) id", [{ name }])).rows[0].id
   await login(page)
   await selectScope(page, 'Account', id)
-  await expect(field(page, 'Account')).toHaveValue(id)
+  await expect(page.getByRole('combobox', { name: 'Account', exact: true })).toHaveAttribute(
+    'data-account-id',
+    id,
+  )
   return id
 }
 
@@ -46,7 +49,10 @@ test('two members sync without manual refresh, preserve stale drafts, and revoke
   try {
     await login(other, colleague)
     await selectScope(other, 'Account', id)
-    await expect(field(other, 'Account')).toHaveValue(id)
+    await expect(other.getByRole('combobox', { name: 'Account', exact: true })).toHaveAttribute(
+      'data-account-id',
+      id,
+    )
     await button(other, 'Add product').click()
     await create(other, 'product', { Name: 'Portal' })
     await selectScope(other, 'Product', '')
@@ -155,7 +161,10 @@ test('safe preferences, contrast, platform keyboard guards and offline controls'
       member,
     )
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await expect(field(page, 'Theme').locator('option')).toHaveText(['Light', 'Dark'])
     await page.emulateMedia({ colorScheme: 'light' })
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await field(page, 'Theme').selectOption('light')
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
     await field(page, 'Theme').selectOption('dark')
   })
@@ -315,7 +324,10 @@ test('missing storage, invalid JSON and obsolete selections cannot brick startup
       await expect(page.locator('table')).toBeVisible()
       await expect(field(page, 'Language pair').locator('option:checked')).toContainText('en-US')
       if (stored?.length > 1) {
-        await expect(field(page, 'Account')).toHaveValue(id)
+        await expect(page.getByRole('combobox', { name: 'Account', exact: true })).toHaveAttribute(
+          'data-account-id',
+          id,
+        )
         await expect(field(page, 'Language pair').locator('option:checked')).toContainText('el-GR')
         await expect(field(page, 'Product')).toHaveValue('')
       }

@@ -9,6 +9,7 @@ import {
   modal,
   registerDatabase,
   selectScope,
+  setThemeForTest,
 } from './harness.mjs'
 
 registerDatabase()
@@ -44,21 +45,19 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
       const aligned = await pickers.evaluateAll((boxes) =>
         boxes.every((box) => {
           const icon = box.querySelector('svg').getBoundingClientRect()
-          const select = box.querySelector('select').getBoundingClientRect()
+          const control = box.querySelector('select, button[role="combobox"]').getBoundingClientRect()
           return (
-            icon.right <= select.left &&
-            select.width > 0 &&
-            Math.abs(icon.y + icon.height / 2 - select.y - select.height / 2) < 2
+            icon.right <= control.left &&
+            control.width > 0 &&
+            Math.abs(icon.y + icon.height / 2 - control.y - control.height / 2) < 2
           )
         }),
       )
       expect(aligned, name + ' picker icons must be centered beside their fields').toBe(true)
     }
-    await page.emulateMedia({ colorScheme: 'dark' })
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await setThemeForTest(page, 'dark')
     await page.screenshot({ path: info.outputPath(name + '-dark.png'), fullPage: true })
-    await page.emulateMedia({ colorScheme: 'light' })
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+    await setThemeForTest(page, 'light')
     await page.screenshot({
       path: info.outputPath(name + '.png'),
       caret: 'initial',
@@ -94,7 +93,7 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
   await create(page, 'account', { Name: 'Atlas' })
   await button(page, 'Add product').click()
   await create(page, 'product', { Name: 'Mobile' })
-  await expect(field(page, 'Account').locator('option:checked')).toHaveText('Atlas')
+  await expect(page.getByRole('combobox', { name: 'Account', exact: true })).toContainText('Atlas')
   await selectScope(page, 'Product', '')
   await selectScope(page, 'Product', { label: 'Mobile' })
   await page.getByTitle('Change languages').click()

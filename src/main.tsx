@@ -24,6 +24,8 @@ import { UI_LABELS } from './domain/labels'
 import type { MemberProfile } from './domain/model'
 import { isAdmin, ROLE_LABELS } from './domain/permissions'
 import { isAdminRoute, navigateTo, parseRoute, ROUTE_HASH, type AppRoute } from './domain/routes'
+import { clearRecentAccountIds } from './domain/recentAccounts'
+import { loadTheme, saveTheme, type Theme } from './domain/theme'
 import { APP_VERSION, APP_VERSION_LABEL } from './domain/version'
 import { PasswordChangeGate } from './PasswordChangeGate'
 import { DialogSuspended } from './Editor'
@@ -33,28 +35,18 @@ import { UsersPage } from './UsersPage'
 import { TerminologyAuditPage } from './TerminologyAuditPage'
 import { AuditHistoryPage } from './AuditHistoryPage'
 import './style.css'
-import { readPreference, writePreference } from './platform/storage'
 import { Updates } from './Updates'
 
-type Theme = 'system' | 'dark' | 'light'
 function ThemePicker() {
-  const [theme, setTheme] = useState<Theme>(() => {
-    const value = readPreference('ug-theme')
-    if (value === 'light' || value === 'dark') return value
-    return 'system'
-  })
+  const [theme, setTheme] = useState<Theme>(() =>
+    loadTheme(matchMedia('(prefers-color-scheme: dark)').matches),
+  )
   useEffect(() => {
-    const system = matchMedia('(prefers-color-scheme: dark)')
-    function apply() {
-      const dark = theme === 'dark' || (theme === 'system' && system.matches)
-      document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-      document
-        .querySelector('meta[name=theme-color]')
-        ?.setAttribute('content', dark ? '#101923' : '#086959')
-    }
-    apply()
-    system.addEventListener('change', apply)
-    return () => system.removeEventListener('change', apply)
+    const dark = theme === 'dark'
+    document.documentElement.dataset.theme = theme
+    document
+      .querySelector('meta[name=theme-color]')
+      ?.setAttribute('content', dark ? '#101923' : '#086959')
   }, [theme])
   return (
     <select
@@ -62,12 +54,11 @@ function ThemePicker() {
       title="Theme"
       value={theme}
       onChange={(event) => {
-        const choice = event.target.value as Theme
+        const choice: Theme = event.target.value === 'dark' ? 'dark' : 'light'
         setTheme(choice)
-        writePreference('ug-theme', choice)
+        saveTheme(choice)
       }}
     >
-      <option value="system">System</option>
       <option value="light">Light</option>
       <option value="dark">Dark</option>
     </select>
@@ -494,6 +485,7 @@ function App() {
     }
     const denied = () => {
       if (!activeUserIdRef.current && !rotatingSession.current) return
+      if (activeUserIdRef.current) clearRecentAccountIds(activeUserIdRef.current)
       if (rotatingSession.current) accessDeniedDuringRotation.current = true
       setNotice('')
       setError('Access denied. Ask your administrator to check membership, then sign in again.')

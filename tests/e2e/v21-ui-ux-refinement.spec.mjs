@@ -10,6 +10,7 @@ import {
   login,
   modal,
   registerDatabase,
+  selectScope,
 } from './harness.mjs'
 
 registerDatabase()
@@ -409,7 +410,7 @@ test('V2.1: responsive zero-overflow audit across 320..1920 px in Light & Dark t
   })
 
   await login(page, member)
-  await field(page, 'Account').selectOption(acct)
+  await selectScope(page, 'Account', acct)
   await expect(page.locator('tbody')).toContainText('Billing cycle')
 
   // Verify zero unintended horizontal overflow across ALL 8 required representative widths

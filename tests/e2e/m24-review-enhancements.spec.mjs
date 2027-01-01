@@ -8,6 +8,8 @@ import {
   login,
   modal,
   registerDatabase,
+  selectScope,
+  setThemeForTest,
 } from './harness.mjs'
 import { member, colleague, translator } from '../postgres.mjs'
 
@@ -142,7 +144,7 @@ test('M2.4 Review: granular permissions, separate Admin pages, detailed audit & 
   try {
     await transPage.setViewportSize({ width: 1280, height: 900 })
     await login(transPage, translator)
-    await field(transPage, 'Account').selectOption(acctUber)
+    await selectScope(transPage, 'Account', acctUber)
     await expect(transPage.locator('tbody')).toContainText('Trip')
 
     // Search filter simplification: Source only (default) & Target only — NO "Source & target"!
@@ -243,7 +245,7 @@ test('M2.4 Review: granular permissions, separate Admin pages, detailed audit & 
     await expect(transPage.getByTitle('Recycle bin')).toHaveCount(0)
 
     // Admin also performs a 4-row Import on Uber so Terminology Audit showcases grouped batch summary + expansion + pagination!
-    await field(page, 'Account').selectOption(acctUber)
+    await selectScope(page, 'Account', acctUber)
     await field(page, 'Product').selectOption(prodDriver)
     await button(page, 'Import').click()
     const batchImpDlg = modal(page)
@@ -327,7 +329,7 @@ test('M2.4 Review: granular permissions, separate Admin pages, detailed audit & 
     // Return to Glossary, re-archive Dropoff, verify PM does NOT see Delete permanently in Recycle bin,
     // then Admin PERMANENTLY DELETES Dropoff DIRECTLY FROM TERMINOLOGY AUDIT!
     await nav.getByRole('link', { name: 'Glossary', exact: true }).click()
-    await field(page, 'Account').selectOption(acctUber)
+    await selectScope(page, 'Account', acctUber)
     await page.locator('tbody tr.term-row').filter({ hasText: 'Dropoff' }).getByTitle('Edit term').click()
     await button(modal(page), 'Archive').click()
     await button(modal(page), 'Confirm archive').click()
@@ -336,7 +338,7 @@ test('M2.4 Review: granular permissions, separate Admin pages, detailed audit & 
     try {
       await pmPage.setViewportSize({ width: 1280, height: 900 })
       await login(pmPage, colleague)
-      await field(pmPage, 'Account').selectOption(acctUber)
+      await selectScope(pmPage, 'Account', acctUber)
       await pmPage.getByTitle('Recycle bin').click()
       await expect(modal(pmPage)).toContainText('Dropoff')
       await expect(modal(pmPage).getByRole('button', { name: 'Delete permanently' })).toHaveCount(0)
@@ -368,14 +370,14 @@ test('M2.4 Review: granular permissions, separate Admin pages, detailed audit & 
     await expect(page.locator('main')).toContainText('Preserved record snapshot')
 
     // Verify Dark theme + Narrow (390px) responsive layout on Terminology Audit page
-    await page.emulateMedia({ colorScheme: 'dark' })
+    await setThemeForTest(page, 'dark')
     await page.setViewportSize({ width: 390, height: 844 })
     const noAuditOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth + 1,
     )
     expect(noAuditOverflow).toBe(true)
     await capture(page, browserName, '16-admin-terminology-audit-dark-narrow')
-    await page.emulateMedia({ colorScheme: 'light' })
+    await setThemeForTest(page, 'light')
     await page.setViewportSize({ width: 1280, height: 900 })
 
     // Verify browser Back/Forward + hard page reload on separate Administration pages!
@@ -426,7 +428,7 @@ test('M2.4 Review: granular permissions, separate Admin pages, detailed audit & 
   }
 
   // 5. Searchable Language Dropdown (LocaleCombobox): click opens list, search by region/name, Escape & keyboard select
-  await field(page, 'Account').selectOption(acctUber)
+  await selectScope(page, 'Account', acctUber)
   await page.getByTitle('Change languages').click()
   const langDlg = modal(page)
   const targetCombo = langDlg.getByRole('combobox', { name: 'Target locale', exact: true })

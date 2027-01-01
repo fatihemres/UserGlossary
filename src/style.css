@@ -515,6 +515,190 @@ form label {
 .picker > .tip-wrap {
   margin-left: 2px;
 }
+
+/* Searchable Account Selector */
+.account-combobox {
+  position: relative;
+  min-width: 0;
+}
+.account-picker.open {
+  border-color: var(--accent);
+}
+.account-selectbox {
+  padding-right: 0;
+}
+button.account-trigger {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  min-height: 38px;
+  height: 38px;
+  padding: 0 6px 0 0;
+  border: 0;
+  border-radius: 7px;
+  box-shadow: none;
+  background: transparent;
+  justify-content: space-between;
+  font-weight: 520;
+  color: var(--ink);
+  text-align: left;
+  gap: 6px;
+}
+button.account-trigger:hover:not(:disabled) {
+  background: transparent;
+  color: var(--ink);
+  border-color: transparent;
+}
+button.account-trigger:disabled {
+  background: transparent;
+  border-color: transparent;
+}
+button.account-trigger:focus-visible {
+  outline-offset: -1px;
+}
+.account-trigger-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-chevron {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+  transition: transform 0.14s ease;
+}
+.account-chevron.open {
+  transform: rotate(180deg);
+}
+.account-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow-dialog);
+  overflow: hidden;
+}
+.account-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--subtle);
+}
+.account-search-wrap > svg {
+  position: absolute;
+  left: 19px;
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.account-search-wrap input[type='text'].account-search-input {
+  width: 100%;
+  min-height: 34px;
+  height: 34px;
+  padding: 5px 32px 5px 34px;
+  font-size: 13.5px;
+  border-radius: 7px;
+}
+button.account-search-clear {
+  position: absolute;
+  right: 11px;
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+}
+.account-listbox {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  /* Exact 10-row visible height limit (10 * 36px + 8px padding = 368px). */
+  max-height: 368px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.account-group-label {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  font-weight: 660;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  user-select: none;
+}
+.account-group-label:not(:first-child) {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+.account-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13.5px;
+  color: var(--ink);
+  transition: background-color 0.1s ease;
+}
+.account-option.selected {
+  font-weight: 620;
+  color: var(--accent);
+}
+.account-option.active,
+.account-option:hover {
+  background: var(--tint);
+}
+.account-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-option-check {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+}
+.account-empty {
+  padding: 12px 10px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+.account-dropdown-footer {
+  padding: 6px;
+  border-top: 1px solid var(--line);
+  background: var(--subtle);
+}
+button.account-add-btn {
+  width: 100%;
+  min-height: 34px;
+  height: 34px;
+  justify-content: flex-start;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  font-size: 13px;
+  color: var(--accent);
+}
+button.account-add-btn:hover:not(:disabled) {
+  background: var(--tint);
+  border-color: color-mix(in srgb, var(--accent) 25%, transparent);
+}
 .pair {
   justify-content: flex-start;
   padding-inline: 14px;

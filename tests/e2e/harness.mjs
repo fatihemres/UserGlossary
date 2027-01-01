@@ -313,7 +313,46 @@ export async function expectWorkspaceReady(page) {
   await expect(page.locator('main .sync')).toHaveText('Auto-sync on')
 }
 
+export async function selectAccount(page, option, { waitReady = true } = {}) {
+  const trigger = page.getByRole('combobox', { name: 'Account', exact: true })
+  await trigger.click()
+  if (option === 'add') {
+    await page.getByRole('button', { name: 'Add account…', exact: true }).click()
+    return 'add'
+  }
+  const listbox = page.getByRole('listbox', { name: 'Account options', exact: true })
+  await expect(listbox).toBeVisible()
+  const item =
+    typeof option === 'string'
+      ? listbox.locator(`[role="option"][data-account-id="${option}"]`)
+      : listbox.getByRole('option', { name: option.label, exact: true })
+  const selectedId = await item.getAttribute('data-account-id')
+  await item.click()
+  if (waitReady) {
+    await expectWorkspaceReady(page)
+  }
+  if (selectedId) {
+    await expect(trigger).toHaveAttribute('data-account-id', selectedId)
+  }
+  return selectedId
+}
+
+export async function setThemeForTest(page, theme) {
+  if ((await modal(page).count()) === 0) {
+    await field(page, 'Theme').selectOption(theme)
+  } else {
+    await page.evaluate((next) => {
+      document.documentElement.dataset.theme = next
+    }, theme)
+  }
+  await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+}
+
 export async function selectScope(page, name, option) {
+  if (name === 'Account') {
+    await selectAccount(page, option)
+    return
+  }
   const picker = field(page, name)
   const [selected] = await picker.selectOption(option)
   await expectWorkspaceReady(page)
@@ -341,8 +380,12 @@ export async function create(page, kind, values) {
   }
   await button(dlg, 'Add ' + kind).click()
   await expectWorkspaceReady(page)
-  if (kind === 'account' || kind === 'product') {
-    const picker = field(page, kind === 'account' ? 'Account' : 'Product')
+  if (kind === 'account') {
+    await expect(page.getByRole('combobox', { name: 'Account', exact: true })).toContainText(
+      values.Name,
+    )
+  } else if (kind === 'product') {
+    const picker = field(page, 'Product')
     await expect(picker.locator('option:checked')).toHaveText(values.Name)
   }
 }

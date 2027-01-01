@@ -12,7 +12,9 @@ import {
   login,
   modal,
   registerDatabase,
+  selectAccount,
   selectScope,
+  setThemeForTest,
 } from './harness.mjs'
 
 registerDatabase()
@@ -129,7 +131,7 @@ test('create, revise, handle conflicts, export, change scope and archive', async
   await modal(page).getByRole('textbox', { name: 'Name' }).fill('Studio Pro')
   await button(page, 'Save changes').click()
   await expect(field(page, 'Product').locator('option:checked')).toHaveText('Studio Pro')
-  await field(page, 'Account').selectOption('add')
+  await selectAccount(page, 'add', { waitReady: false })
   await create(page, 'account', { Name: 'Other' })
   await expect(field(page, 'Product')).toHaveValue('')
   await expect(page.locator('tbody tr')).toHaveCount(0)
@@ -265,7 +267,10 @@ async function fixture(page, name) {
   const productId = await create('product', { accountId, name: 'Mobile', notes: 'ملاحظات المنتج' })
   await login(page)
   await selectScope(page, 'Account', accountId)
-  await expect(field(page, 'Account')).toHaveValue(accountId)
+  await expect(page.getByRole('combobox', { name: 'Account', exact: true })).toHaveAttribute(
+    'data-account-id',
+    accountId,
+  )
   return { c, create, accountId, productId }
 }
 
@@ -799,11 +804,9 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   await page.setViewportSize({ width: 1280, height: 900 })
   await assertNoOverflow()
   await page.screenshot({ path: info.outputPath('m3c-01-add-term-desktop-light.png'), fullPage: true })
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await setThemeForTest(page, 'dark')
   await page.screenshot({ path: info.outputPath('m3c-01-add-term-desktop-dark.png'), fullPage: true })
-  await page.emulateMedia({ colorScheme: 'light' })
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await setThemeForTest(page, 'light')
 
   await page.setViewportSize({ width: 820, height: 900 })
   await assertNoOverflow()

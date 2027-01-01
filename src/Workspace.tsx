@@ -27,10 +27,16 @@ import {
   write,
   type AuthSessionBinding,
 } from './api'
+import { AccountCombobox } from './AccountCombobox'
 import { Dialog, Editor, SyncNotice, type Edit } from './Editor'
 import { LocaleCombobox } from './LocaleCombobox'
 import { filterTerms, searchTerms, type Scope, type SearchOptions } from './domain/glossary'
 import { UI_LABELS } from './domain/labels'
+import {
+  pruneRecentAccountIds,
+  readRecentAccountIds,
+  recordRecentAccountId,
+} from './domain/recentAccounts'
 import {
   availableLanguagePairs,
   categoryName,
@@ -166,6 +172,9 @@ export function Workspace({
   const canAccounts = canManageAccounts(profile)
   const canCats = canManageCategories(profile)
   const [scope, setScope] = useState(() => preferences(prefKey))
+  const [recentAccountIds, setRecentAccountIds] = useState<string[]>(() =>
+    readRecentAccountIds(userId),
+  )
   const [data, setData] = useState<Snapshot>()
   const [exportData, setExportData] = useState<Snapshot | null>(null)
   const [latestRevision, setLatestRevision] = useState<number | null>(null)
@@ -232,6 +241,7 @@ export function Workspace({
       checks: string[] = [],
       background = false,
       syncProfile = false,
+      recordRecent = false,
     ) => {
       if (!navigator.onLine) {
         setDialog(null)
@@ -314,6 +324,12 @@ export function Workspace({
           setData(result)
           setExportData(null)
           writePreference(prefKey, JSON.stringify(updated))
+          const authorizedIds = new Set(result.accounts.map((a) => a.id.toLowerCase()))
+          const nextRecents =
+            recordRecent && updated.accountId && updated.accountId === next.accountId
+              ? recordRecentAccountId(userId, updated.accountId, authorizedIds)
+              : pruneRecentAccountIds(userId, authorizedIds)
+          setRecentAccountIds(nextRecents)
         }
         if (exporting && (!navigator.onLine || disconnects !== requests.current.disconnects)) return
         const wanted = new Set(checks)
@@ -348,7 +364,7 @@ export function Workspace({
         if (request === requests.current.sequence && isAuthSessionActive(session)) setLoading(false)
       }
     },
-    [prefKey, session],
+    [prefKey, session, userId],
   )
   // Coalesce focus and visibility notifications. A newer read or disconnect
   // supersedes a heartbeat. Freeze a draft's original snapshot until dismissal.
@@ -451,18 +467,21 @@ export function Workspace({
     }
   }, [load, prefKey])
 
-  function change(next: Selection) {
+  function change(next: Selection, recordRecent = false) {
     setQuery('')
-    void load(next)
+    void load(next, false, [], false, false, recordRecent)
   }
   function saved(kind: Kind, id: string, archive: boolean) {
     const value = archive ? null : id
     if (kind === 'account')
-      change({
-        ...scope,
-        accountId: value,
-        productId: value === scope.accountId ? scope.productId : null,
-      })
+      change(
+        {
+          ...scope,
+          accountId: value,
+          productId: value === scope.accountId ? scope.productId : null,
+        },
+        !archive && Boolean(value),
+      )
     else if (kind === 'product') change({ ...scope, productId: value })
     else void load(scope)
   }
@@ -733,14 +752,22 @@ export function Workspace({
                 <section className="filters">
                   <div>
                     <span className="caption">Account</span>
-                    <Picker
+                    <AccountCombobox
                       disabled={disabled}
                       canManage={canAccounts}
-                      kind="account"
-                      id={scope.accountId}
-                      items={data.accounts}
-                      edit={openEditor}
-                      choose={(accountId) => change({ ...scope, accountId, productId: null })}
+                      accounts={data.accounts}
+                      recentIds={recentAccountIds}
+                      value={scope.accountId}
+                      onChange={(accountId) =>
+                        change({ ...scope, accountId, productId: null }, true)
+                      }
+                      onReselect={(accountId) => {
+                        if (!isAuthSessionActive(session)) return
+                        const authorizedIds = new Set(data.accounts.map((a) => a.id.toLowerCase()))
+                        setRecentAccountIds(recordRecentAccountId(userId, accountId, authorizedIds))
+                      }}
+                      onCreate={() => openEditor({ kind: 'account' })}
+                      onEdit={(acct) => openEditor({ kind: 'account', row: acct })}
                     />
                   </div>
                   <div>

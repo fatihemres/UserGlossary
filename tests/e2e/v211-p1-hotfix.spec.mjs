@@ -11,6 +11,7 @@ import {
   login,
   modal,
   registerDatabase,
+  selectScope,
 } from './harness.mjs'
 
 registerDatabase()
@@ -66,7 +67,7 @@ test('A01: concurrent Customer Glossary merge edit cannot be silently overwritte
   ).rows[0].id
 
   await login(page, member)
-  await field(page, 'Account').selectOption(accountId)
+  await selectScope(page, 'Account', accountId)
 
   await button(page, 'Import').click()
   const dlg = modal(page)
@@ -169,7 +170,7 @@ test('A01 (conflict renewal & lost-ack): resume invalidates stale approval when 
   ])
 
   await login(page, member)
-  await field(page, 'Account').selectOption(accountId)
+  await selectScope(page, 'Account', accountId)
 
   await button(page, 'Import').click()
   const dlg = modal(page)
@@ -515,10 +516,10 @@ test('A02: explicit sign-out during in-flight password change or re-authenticati
     await expect(run3.page.locator('header')).not.toContainText('A02 CrossUser Late')
     await expect(run3.page.getByRole('heading', { name: 'Sign in' })).toHaveCount(0)
     await expect(run3.page.getByText(/Access denied/)).toHaveCount(0)
-    const acctSelect = field(run3.page, 'Account')
+    const acctSelect = run3.page.getByRole('combobox', { name: 'Account', exact: true })
     await expect(acctSelect).toBeVisible()
-    await acctSelect.selectOption(a02AccountId)
-    await expect(acctSelect).toHaveValue(a02AccountId)
+    await selectScope(run3.page, 'Account', a02AccountId)
+    await expect(acctSelect).toHaveAttribute('data-account-id', a02AccountId)
     const createdSource = `A02Intact_${runTag}`
     await button(run3.page, 'Add term').click()
     const termDlg = modal(run3.page)
@@ -976,7 +977,7 @@ test('A04: parent Workspace re-renders during active multi-batch import do not c
   ).rows[0].id
 
   await login(page, colleague)
-  await field(page, 'Account').selectOption(accountId)
+  await selectScope(page, 'Account', accountId)
 
   // 750 rows = 3 sequential bounded batches (250 each)
   const lines = []
@@ -1057,7 +1058,7 @@ test('A04 (251 rows, history, intentional Stop and Resume): commits 250 rows on 
   ).rows[0].id
 
   await login(page, colleague)
-  await field(page, 'Account').selectOption(accountId)
+  await selectScope(page, 'Account', accountId)
 
   const lines = []
   for (let i = 1; i <= 251; i++) {
@@ -1187,7 +1188,7 @@ test('R1: delayed resume, category creation, same-user re-login, and logout neve
       await field(run.page, 'Password').fill('synthetic-only')
       await button(run.page, 'Sign in').click()
       await expect(run.page.locator('header')).toContainText('Alex Morgan')
-      await field(run.page, 'Account').selectOption(accountId)
+      await selectScope(run.page, 'Account', accountId)
       await expect(button(run.page, 'Add term')).toBeEnabled()
 
       await button(run.page, 'Import').click()
@@ -1285,7 +1286,7 @@ test('R1: delayed resume, category creation, same-user re-login, and logout neve
       await field(run.page, 'Password').fill('synthetic-only')
       await button(run.page, 'Sign in').click()
       await expect(run.page.locator('header')).toContainText('Alex Morgan')
-      await field(run.page, 'Account').selectOption(accountId)
+      await selectScope(run.page, 'Account', accountId)
 
       await button(run.page, 'Import').click()
       const dlg = modal(run.page)
@@ -1353,7 +1354,7 @@ test('R1: delayed resume, category creation, same-user re-login, and logout neve
       await field(run.page, 'Password').fill('synthetic-only')
       await button(run.page, 'Sign in').click()
       await expect(run.page.locator('header')).toContainText('Alex Morgan')
-      await field(run.page, 'Account').selectOption(accountId)
+      await selectScope(run.page, 'Account', accountId)
 
       await button(run.page, 'Import').click()
       const dlg = modal(run.page)
@@ -1460,7 +1461,7 @@ test('R1: delayed resume, category creation, same-user re-login, and logout neve
       await field(run.page, 'Password').fill('synthetic-only')
       await button(run.page, 'Sign in').click()
       await expect(run.page.locator('header')).toContainText('Alex Morgan')
-      await field(run.page, 'Account').selectOption(accountId)
+      await selectScope(run.page, 'Account', accountId)
 
       // 251 rows -> 2 batches; first attempt interrupted with 502, then normal same-session Resume
       // executes Batch 1 and Batch 2 across genuine TOKEN_REFRESHED rotations!
@@ -1551,7 +1552,7 @@ test('R2: every contextual conflict is inspectable with scope and notes across 8
   }
 
   await login(page, member)
-  await field(page, 'Account').selectOption(accountId)
+  await selectScope(page, 'Account', accountId)
 
   await button(page, 'Import').click()
   let dlg = modal(page)
@@ -1876,7 +1877,7 @@ test('R4 (editor & categories): transient token refresh outage preserves drafts,
       await field(run.page, 'Password').fill('synthetic-only')
       await button(run.page, 'Sign in').click()
       await expect(run.page.locator('header')).toContainText('Alex Morgan')
-      await field(run.page, 'Account').selectOption(accountId)
+      await selectScope(run.page, 'Account', accountId)
 
       await button(run.page, 'Add term').click()
       const dlg = modal(run.page)
@@ -2015,7 +2016,7 @@ test('R4 (editor & categories): transient token refresh outage preserves drafts,
       await field(run.page, 'Password').fill('synthetic-only')
       await button(run.page, 'Sign in').click()
       await expect(run.page.locator('header')).toContainText('Alex Morgan')
-      await field(run.page, 'Account').selectOption(accountId)
+      await selectScope(run.page, 'Account', accountId)
 
       await button(run.page, 'Add term').click()
       const dlg = modal(run.page)
@@ -2086,7 +2087,7 @@ test('R4 (editor & categories): transient token refresh outage preserves drafts,
       await field(run.page, 'Password').fill('synthetic-only')
       await button(run.page, 'Sign in').click()
       await expect(run.page.locator('header')).toContainText('Alex Morgan')
-      await field(run.page, 'Account').selectOption(accountId)
+      await selectScope(run.page, 'Account', accountId)
 
       await button(run.page, 'Add term').click()
       const dlg = modal(run.page)
@@ -2211,7 +2212,7 @@ test('R4 (create & merge partial imports): transient refresh outage after 250 co
       await field(run.page, 'Password').fill('synthetic-only')
       await button(run.page, 'Sign in').click()
       await expect(run.page.locator('header')).toContainText('Alex Morgan')
-      await field(run.page, 'Account').selectOption(accountId)
+      await selectScope(run.page, 'Account', accountId)
 
       await button(run.page, 'Import').click()
       const dlg = modal(run.page)
@@ -2313,7 +2314,7 @@ test('R4 (create & merge partial imports): transient refresh outage after 250 co
       await field(run.page, 'Password').fill('synthetic-only')
       await button(run.page, 'Sign in').click()
       await expect(run.page.locator('header')).toContainText('Alex Morgan')
-      await field(run.page, 'Account').selectOption(accountId)
+      await selectScope(run.page, 'Account', accountId)
 
       await button(run.page, 'Import').click()
       const dlg = modal(run.page)
@@ -2396,7 +2397,7 @@ test('R4 (create & merge partial imports): transient refresh outage after 250 co
       await field(run.page, 'Password').fill('synthetic-only')
       await button(run.page, 'Sign in').click()
       await expect(run.page.locator('header')).toContainText('Alex Morgan')
-      await field(run.page, 'Account').selectOption(accountId)
+      await selectScope(run.page, 'Account', accountId)
 
       await button(run.page, 'Import').click()
       const dlg = modal(run.page)
@@ -2500,7 +2501,7 @@ test('R4 (create & merge partial imports): transient refresh outage after 250 co
       await field(run.page, 'Password').fill('synthetic-only')
       await button(run.page, 'Sign in').click()
       await expect(run.page.locator('header')).toContainText('Alex Morgan')
-      await field(run.page, 'Account').selectOption(accountId)
+      await selectScope(run.page, 'Account', accountId)
 
       await button(run.page, 'Import').click()
       const dlg = modal(run.page)
@@ -3844,7 +3845,7 @@ test('CI qualification fix: cross-account Add term waits for post-offline revisi
   })
 
   await login(page, member)
-  await field(page, 'Account').selectOption(alphaId)
+  await selectScope(page, 'Account', alphaId)
 
   // Case 1: No remote drift during offline — Add term MUST stay disabled while post-offline
   // glossary_revision sync is pending (SyncNotice visible), then enable atomically once settled.

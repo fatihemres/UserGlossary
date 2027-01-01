@@ -2,7 +2,15 @@ import { test, expect } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { colleague, member } from '../postgres.mjs'
-import { db, registerDatabase, login, button, field, modal } from './harness.mjs'
+import {
+  db,
+  registerDatabase,
+  login,
+  button,
+  modal,
+  selectScope,
+  setThemeForTest,
+} from './harness.mjs'
 
 registerDatabase()
 
@@ -84,7 +92,7 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
 
   await login(page, member)
   await page.setViewportSize({ width: 1280, height: 900 })
-  await field(page, 'Account').selectOption(acctAlpha)
+  await selectScope(page, 'Account', acctAlpha)
   await expect(page.locator('tbody tr.term-row')).toHaveCount(2)
 
   // Search controls: Exact match and Match case removed; case-insensitive substring retained
@@ -214,11 +222,9 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   // Capture Add Term form screenshots (Light & Dark + Narrow)
   await dlg.evaluate((el) => el.scrollTo(0, 0))
   await snap(page, browserName, '01-add-term-light')
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await setThemeForTest(page, 'dark')
   await snap(page, browserName, '02-add-term-dark')
-  await page.emulateMedia({ colorScheme: 'light' })
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await setThemeForTest(page, 'light')
 
   await page.setViewportSize({ width: 390, height: 844 })
   await dlg.evaluate((el) => el.scrollTo(0, 0))
@@ -326,11 +332,9 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
 
   // Capture expanded accordion screenshots (Light, Dark, Narrow)
   await snap(page, browserName, '05-table-expanded-accordion-light')
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await setThemeForTest(page, 'dark')
   await snap(page, browserName, '06-table-expanded-accordion-dark')
-  await page.emulateMedia({ colorScheme: 'light' })
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await setThemeForTest(page, 'light')
 
   await page.setViewportSize({ width: 390, height: 844 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391)

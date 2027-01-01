@@ -17,3 +17,11 @@ export function writePreference(key: string, value: string): void {
     /* Optional preference storage. */
   }
 }
+
+export function removePreference(key: string): void {
+  try {
+    localStorage.removeItem(key)
+  } catch {
+    /* Optional preference storage. */
+  }
+}

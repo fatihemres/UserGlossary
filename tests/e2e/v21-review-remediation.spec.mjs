@@ -10,6 +10,7 @@ import {
   login,
   modal,
   registerDatabase,
+  selectScope,
 } from './harness.mjs'
 
 registerDatabase()
@@ -236,7 +237,7 @@ test('Finding #1 (P1): two-user revision 3->4->5 bypass blocked — category cre
 
   // User A opens Add term at initial revision, reviews existing alternative, and checks reviewed
   await login(page, member)
-  await field(page, 'Account').selectOption(acctId)
+  await selectScope(page, 'Account', acctId)
   await expect(page.locator('tbody')).toContainText('Konuşlandır')
   await button(page, 'Add term').click()
   const dlg = modal(page)
@@ -346,7 +347,7 @@ test('Finding #2 (P1): first Escape dismisses visible tooltip inside dialog with
   const start = Date.now()
   await page.clock.install({ time: start })
   await login(page, member)
-  await field(page, 'Account').selectOption(acctId)
+  await selectScope(page, 'Account', acctId)
   await button(page, 'Add term').click()
   const dlg = modal(page)
 
@@ -410,7 +411,7 @@ test('Findings #3 & #4 (P2): category refresh recovery, archived category guard 
   const tempCatId = await add('category', { name: 'TemporaryCat', notes: '' })
 
   await login(page, member)
-  await field(page, 'Account').selectOption(acctId)
+  await selectScope(page, 'Account', acctId)
 
   // --- Finding #4: Unfinished, pending, or failed inline category blocks term submission ---
   await button(page, 'Add term').click()
@@ -621,7 +622,7 @@ test('Findings #5 & #7 (P2): geometry, clipping, overlap, tooltip containment & 
   )
 
   await login(page, member)
-  await field(page, 'Account').selectOption(acctId)
+  await selectScope(page, 'Account', acctId)
   await expect(page.locator('tbody')).toContainText('supercalifragilisticexpialidocious')
 
   const widths = [320, 375, 390, 430, 768, 1024, 1440, 1920]
@@ -798,7 +799,7 @@ test('Follow-up #1 & #3: export snapshots stay independent from workspace snapsh
   )
 
   await login(page, member)
-  await field(page, 'Account').selectOption(acctId)
+  await selectScope(page, 'Account', acctId)
   await expect(page.locator('tbody tr.term-row')).toHaveCount(1)
   await expect(page.locator('tbody')).toContainText('Konuşlandır')
 
@@ -902,7 +903,7 @@ test('Follow-up #2: delayed and out-of-order async responses cannot corrupt a cl
   })
 
   await login(page, member)
-  await field(page, 'Account').selectOption(acctA)
+  await selectScope(page, 'Account', acctA)
   await expect(page.locator('tbody')).toContainText('AlphaTerm')
 
   // --- Sub-case 2A: Late Refresh & review latest response after closing Editor & switching Workspace to Account B ---
@@ -948,18 +949,21 @@ test('Follow-up #2: delayed and out-of-order async responses cannot corrupt a cl
   await heldAlphaStarted
   await dlg1.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(modal(page)).toHaveCount(0)
-  await field(page, 'Account').selectOption(acctB)
+  await selectScope(page, 'Account', acctB)
   await expect(page.locator('tbody')).toContainText('BetaOnly')
 
   // Now release the late Account A response -> MUST NOT overwrite Account B in Workspace!
   releaseLateAlpha()
-  await expect(field(page, 'Account')).toHaveValue(acctB)
+  await expect(page.getByRole('combobox', { name: 'Account', exact: true })).toHaveAttribute(
+    'data-account-id',
+    acctB,
+  )
   await expect(page.locator('tbody')).toContainText('BetaOnly')
   await expect(page.locator('tbody')).not.toContainText('AlphaSecond')
 
   // --- Sub-case 2B: Out-of-order Account switching inside Add Term (Account B slow, Account C fast) ---
   await page.unroute('**/rest/v1/rpc/glossary_snapshot_v2')
-  await field(page, 'Account').selectOption(acctA)
+  await selectScope(page, 'Account', acctA)
   await expect(page.locator('tbody')).toContainText('AlphaSecond')
 
   let releaseSlowBeta = null
@@ -1055,7 +1059,7 @@ test('Follow-up #4: cross-account category creation & Edit-term archived-categor
   })
 
   await login(page, member)
-  await field(page, 'Account').selectOption(acctA)
+  await selectScope(page, 'Account', acctA)
   await expect(page.locator('tbody')).toContainText('Liability')
 
   // --- Sub-case 4A: Cross-account category creation + concurrent PM write on Account B + heartbeat stale ---
@@ -1189,7 +1193,7 @@ test('Final PR #15 #1: switching accounts while snapshot recovery is pending can
   const betaProd = await add(cAdmin, 'product', { accountId: acctB, name: 'BetaSuite' })
 
   await login(page, member)
-  await field(page, 'Account').selectOption(acctA)
+  await selectScope(page, 'Account', acctA)
   await button(page, 'Add term').click()
   const dlg = modal(page)
 
@@ -1351,7 +1355,7 @@ test('Final PR #15 #2: category archival recovery uses original persisted catego
   })
 
   await login(page, member)
-  await field(page, 'Account').selectOption(acctId)
+  await selectScope(page, 'Account', acctId)
   await expect(page.locator('tbody')).toContainText('Warranty')
 
   // --- Sub-case A: User selects valid KeepValidCat in draft while original OldPersistedCat is archived & reassigned ---

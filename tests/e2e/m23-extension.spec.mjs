@@ -11,6 +11,7 @@ import {
   modal,
   registerDatabase,
   selectScope,
+  setThemeForTest,
 } from './harness.mjs'
 
 registerDatabase()
@@ -227,11 +228,9 @@ test('M2.3 Ext: customer glossary merge, ambiguous review, auto-categories, per-
   await expect(firstDetails.locator('.detail-examples-col')).toContainText('Target only')
   await capture(page, browserName, '03-accordion-two-column-light')
 
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await setThemeForTest(page, 'dark')
   await capture(page, browserName, '04-accordion-two-column-dark')
-  await page.emulateMedia({ colorScheme: 'light' })
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await setThemeForTest(page, 'light')
 
   // Narrow viewport stacks left & right columns vertically with zero horizontal overflow
   await page.setViewportSize({ width: 390, height: 844 })

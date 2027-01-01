@@ -13,6 +13,7 @@ import {
   login,
   modal,
   registerDatabase,
+  selectScope,
 } from './harness.mjs'
 
 registerDatabase()
@@ -81,7 +82,7 @@ test('M2.3: real-world external Excel & Xbench TXT imports plus V2 multilingual 
   const catUi = await add('category', { name: 'UI & Navigation', notes: 'UI labels' })
 
   await login(page, colleague)
-  await field(page, 'Account').selectOption(accountId)
+  await selectScope(page, 'Account', accountId)
 
   // 1. Real-world external Excel (.xlsx) through actual browser Web Worker
   await button(page, 'Import').click()
@@ -267,7 +268,7 @@ test('M2.3: real-world external Excel & Xbench TXT imports plus V2 multilingual 
       const extraPage = await page.context().newPage()
       try {
         await login(extraPage, colleague)
-        await field(extraPage, 'Account').selectOption(accountId)
+        await selectScope(extraPage, 'Account', accountId)
         await extraPage.getByTitle('Change languages').click()
         await field(extraPage, 'Target locale').fill(targetLocale)
         await applyLanguagePair(extraPage, `en-US->${targetLocale}`)
@@ -297,7 +298,7 @@ test('M2.3: large multi-batch import (2,200 rows) validates upfront, cancels cle
     (await c.query("select glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
   const accountId = await add('account', { name: 'Large Import Co', notes: '' })
   await login(page, colleague)
-  await field(page, 'Account').selectOption(accountId)
+  await selectScope(page, 'Account', accountId)
 
   // Build 2,200-row external Xbench TXT (9 batches: 8*250 + 200) with literal quotes
   // AND a noted alternative on row 1 paired with its blank-note base on row 2,200 (cross-batch!).
@@ -411,7 +412,7 @@ test('M2.3: explicit invalid-row exclusion distinguishes missing source/target, 
     (await c.query("select glossary_write_v2($1,'create',$2) id", [kind, item])).rows[0].id
   const accountId = await add('account', { name: 'Partial Valid Co', notes: '' })
   await login(page, colleague)
-  await field(page, 'Account').selectOption(accountId)
+  await selectScope(page, 'Account', accountId)
 
   const mixedTxt = Buffer.from(
     '\uFEFF' +
