@@ -1,9 +1,10 @@
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { test, expect } from '@playwright/test'
-import { member, translator } from '../postgres.mjs'
+import { colleague, member, translator } from '../postgres.mjs'
 import {
   button,
+  create,
   db,
   expectWorkspaceReady,
   field,
@@ -149,10 +150,35 @@ test('V2.1.2: searchable Account dropdown limits height to 10 rows, prioritizes 
 
   // Verify Escape closes dropdown without changing selection and restores focus to trigger
   const initialAccountId = await trigger.getAttribute('data-account-id')
+  const initialAccountName = (await trigger.locator('.account-trigger-label').innerText()).trim()
   await page.keyboard.press('Escape')
   await expect(listbox).toHaveCount(0)
   await expect(trigger).toHaveAttribute('data-account-id', initialAccountId)
+  await expect(trigger.locator('.account-trigger-label')).toHaveText(initialAccountName)
   await expect(trigger).toBeFocused()
+
+  // Verify outside-click dismissal closes dropdown without changing selection
+  await trigger.click()
+  await expect(listbox).toBeVisible()
+  await page.getByRole('heading', { name: 'Glossary', exact: true }).click()
+  await expect(listbox).toHaveCount(0)
+  await expect(trigger).toHaveAttribute('data-account-id', initialAccountId)
+  await expect(trigger.locator('.account-trigger-label')).toHaveText(initialAccountName)
+
+  // Verify Tab dismissal closes dropdown once focus leaves the Account combobox without changing selection
+  await trigger.click()
+  await expect(listbox).toBeVisible()
+  await expect(searchBox).toBeFocused()
+  for (let step = 0; step < 3; step++) {
+    await page.keyboard.press('Tab')
+    if ((await listbox.count()) === 0) break
+  }
+  await expect(listbox).toHaveCount(0)
+  expect(
+    await page.evaluate(() => !document.querySelector('.account-combobox')?.contains(document.activeElement)),
+  ).toBe(true)
+  await expect(trigger).toHaveAttribute('data-account-id', initialAccountId)
+  await expect(trigger.locator('.account-trigger-label')).toHaveText(initialAccountName)
 
   // 2. Select 6 distinct accounts via click, search + Enter, and keyboard ArrowDown + Enter
   await selectAccount(page, byName.Alpha.id)
@@ -255,8 +281,94 @@ test('V2.1.2: searchable Account dropdown limits height to 10 rows, prioritizes 
   expect(storageCheck.raw).not.toContain(runTag)
   expect(storageCheck.fullStorage).not.toContain('OmegaAccountTerm')
 
+  // 4b. Scroll to the very last account (beyond initial 10 visible rows) and select it via click
+  const lastOptionInfo = await page.evaluate(() => {
+    const list = document.querySelector('.account-listbox')
+    const opts = Array.from(list.querySelectorAll('[role="option"]'))
+    const last = opts[opts.length - 1]
+    const listRect = list.getBoundingClientRect()
+    const lastRect = last.getBoundingClientRect()
+    return {
+      id: last.getAttribute('data-account-id'),
+      name: last.querySelector('.account-option-name').textContent.trim(),
+      initiallyBelowViewport: lastRect.bottom > listRect.bottom + 1,
+    }
+  })
+  expect(lastOptionInfo.initiallyBelowViewport).toBe(true)
+  await page.evaluate(() => {
+    const list = document.querySelector('.account-listbox')
+    list.scrollTop = list.scrollHeight
+  })
+  const lastAfterScroll = await page.evaluate(() => {
+    const list = document.querySelector('.account-listbox')
+    const opts = Array.from(list.querySelectorAll('[role="option"]'))
+    const last = opts[opts.length - 1]
+    const listRect = list.getBoundingClientRect()
+    const lastRect = last.getBoundingClientRect()
+    return {
+      inViewport: lastRect.top >= listRect.top - 1 && lastRect.bottom <= listRect.bottom + 1,
+    }
+  })
+  expect(lastAfterScroll.inViewport).toBe(true)
+  await listbox.locator(`[role="option"][data-account-id="${lastOptionInfo.id}"]`).click()
+  await expectWorkspaceReady(page)
+  await expect(listbox).toHaveCount(0)
+  await expect(trigger).toHaveAttribute('data-account-id', lastOptionInfo.id)
+  await expect(trigger.locator('.account-trigger-label')).toHaveText(lastOptionInfo.name)
+
+  // 4c. Keyboard selection beyond the initially visible 10 rows (ArrowDown past row 10 + Enter)
+  await trigger.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(listbox).toBeVisible()
+  await expect(searchBox).toBeFocused()
+  const beyondTen = await page.evaluate(() => {
+    const list = document.querySelector('.account-listbox')
+    const opts = Array.from(list.querySelectorAll('[role="option"]'))
+    const targetIdx = Math.min(12, opts.length - 1)
+    const target = opts[targetIdx]
+    const listRect = list.getBoundingClientRect()
+    const targetRect = target.getBoundingClientRect()
+    const activeId = document.querySelector('.account-search-input')?.getAttribute('aria-activedescendant')
+    const startIdx = opts.findIndex((o) => o.id === activeId)
+    return {
+      startIdx,
+      targetIdx,
+      id: target.getAttribute('data-account-id'),
+      name: target.querySelector('.account-option-name').textContent.trim(),
+      initiallyBelowViewport: targetRect.bottom > listRect.bottom + 1,
+    }
+  })
+  expect(beyondTen.startIdx).toBe(0)
+  expect(beyondTen.targetIdx).toBeGreaterThanOrEqual(11)
+  expect(beyondTen.initiallyBelowViewport).toBe(true)
+
+  for (let i = 0; i < beyondTen.targetIdx; i++) {
+    await page.keyboard.press('ArrowDown')
+  }
+  const keyboardTargetState = await page.evaluate((targetIdx) => {
+    const list = document.querySelector('.account-listbox')
+    const opts = Array.from(list.querySelectorAll('[role="option"]'))
+    const target = opts[targetIdx]
+    const activeId = document.querySelector('.account-search-input')?.getAttribute('aria-activedescendant')
+    const listRect = list.getBoundingClientRect()
+    const targetRect = target.getBoundingClientRect()
+    return {
+      activeMatchesTarget: activeId === target.id,
+      scrolledIntoViewport:
+        targetRect.top >= listRect.top - 1 && targetRect.bottom <= listRect.bottom + 1,
+    }
+  }, beyondTen.targetIdx)
+  expect(keyboardTargetState.activeMatchesTarget).toBe(true)
+  expect(keyboardTargetState.scrolledIntoViewport).toBe(true)
+
+  await page.keyboard.press('Enter')
+  await expectWorkspaceReady(page)
+  await expect(listbox).toHaveCount(0)
+  await expect(trigger).toHaveAttribute('data-account-id', beyondTen.id)
+  await expect(trigger.locator('.account-trigger-label')).toHaveText(beyondTen.name)
+  await expect(trigger).toBeFocused()
+
   // 5. Capture responsive Light & Dark screenshots with Account dropdown open and verify zero horizontal overflow
-  await page.keyboard.press('Escape')
   for (const theme of ['light', 'dark']) {
     await field(page, 'Theme').selectOption(theme)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
@@ -284,11 +396,12 @@ test('V2.1.2: searchable Account dropdown limits height to 10 rows, prioritizes 
   expect(errors).toEqual([])
 })
 
-test('V2.1.2: recent accounts enforce user isolation, prune revoked account grants, and clear on membership withdrawal', async ({
+test('V2.1.2: recent accounts clear departing user on normal logout while preserving theme & other users, prune revoked grants on both refresh and open-editor Refresh & review latest, and clear on membership withdrawal', async ({
   browser,
 }) => {
   test.setTimeout(90000)
   const runTag = Date.now().toString(36).slice(-4)
+  const otherUserId = '00000000-0000-4000-8000-000000000099'
   const c = await db.connect(member)
   const acctA = (
     await c.query("select glossary_write_v2('account','create',$1) id", [
@@ -300,20 +413,27 @@ test('V2.1.2: recent accounts enforce user isolation, prune revoked account gran
       { name: `ScopeB ${runTag}`, notes: '' },
     ])
   ).rows[0].id
+  const acctC = (
+    await c.query("select glossary_write_v2('account','create',$1) id", [
+      { name: `ScopeC ${runTag}`, notes: '' },
+    ])
+  ).rows[0].id
 
-  // Grant Translator access to both ScopeA and ScopeB
+  // Grant Translator access to ScopeA (with add-term permission), ScopeB, and ScopeC
   await db.admin.query(
     `insert into public.member_grants(user_id, account_id, product_id, source_locale, target_locale, permissions)
      values
-       ($1, $2, null, 'en-US', 'tr-TR', '{"viewGlossary":true}'::jsonb),
-       ($1, $3, null, 'en-US', 'tr-TR', '{"viewGlossary":true}'::jsonb)`,
-    [translator, acctA, acctB],
+       ($1, $2, null, 'en-US', 'tr-TR', '{"viewGlossary":true,"createUserEntry":true}'::jsonb),
+       ($1, $3, null, 'en-US', 'tr-TR', '{"viewGlossary":true}'::jsonb),
+       ($1, $4, null, 'en-US', 'tr-TR', '{"viewGlossary":true}'::jsonb)`,
+    [translator, acctA, acctB, acctC],
   )
 
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 } })
   const page = await ctx.newPage()
   try {
-    // 1. User A (Admin) selects ScopeB -> signs out -> User B (Colleague) logs in on same browser context
+    // 1. R1: User A (Admin) switches theme to Dark via UI, selects ScopeB, and another user's preferences exist ->
+    //    normal logout clears ONLY User A's recent-account storage while preserving theme and other users' preferences!
     await installRoutes(page, null)
     await page.addInitScript(() => {
       const sw = navigator.serviceWorker
@@ -325,37 +445,135 @@ test('V2.1.2: recent accounts enforce user isolation, prune revoked account gran
     await field(page, 'Password').fill('synthetic-only')
     await button(page, 'Sign in').click()
     await expectWorkspaceReady(page)
+    await field(page, 'Theme').selectOption('dark')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
     await selectAccount(page, acctB)
+    await page.evaluate(
+      ({ colId, othId, aId }) => {
+        localStorage.setItem('ug-recent-accounts:' + colId, JSON.stringify([aId]))
+        localStorage.setItem('ug-recent-accounts:' + othId, JSON.stringify([aId]))
+      },
+      { colId: colleague, othId: otherUserId, aId: acctA },
+    )
     expect(
       await page.evaluate((u) => JSON.parse(localStorage.getItem('ug-recent-accounts:' + u) || '[]'), member),
     ).toContain(acctB)
 
     await button(page, 'Sign out').click()
     await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible()
+    const afterAdminLogout = await page.evaluate(
+      ({ admId, colId, othId }) => ({
+        adminRecent: localStorage.getItem('ug-recent-accounts:' + admId),
+        colleagueRecent: JSON.parse(localStorage.getItem('ug-recent-accounts:' + colId) || 'null'),
+        otherRecent: JSON.parse(localStorage.getItem('ug-recent-accounts:' + othId) || 'null'),
+        theme: localStorage.getItem('ug-theme'),
+      }),
+      { admId: member, colId: colleague, othId: otherUserId },
+    )
+    expect(afterAdminLogout.adminRecent).toBeNull()
+    expect(afterAdminLogout.theme).toBe('dark')
+    expect(afterAdminLogout.colleagueRecent).toEqual([acctA])
+    expect(afterAdminLogout.otherRecent).toEqual([acctA])
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
 
-    // Colleague logs in on the same shared browser -> must NOT see Admin's recent accounts
+    // Colleague logs in on the same shared browser -> keeps own preference [acctA], never sees Admin's departed acctB
     await field(page, 'Email').fill('deniz@example.test')
+    await field(page, 'Password').fill('synthetic-only')
+    await button(page, 'Sign in').click()
+    await expectWorkspaceReady(page)
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+    await page.getByRole('combobox', { name: 'Account', exact: true }).click()
+    const colleagueRecentIds = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('.account-listbox [data-account-group="recent"]')).map((o) =>
+        o.getAttribute('data-account-id'),
+      ),
+    )
+    expect(colleagueRecentIds).toEqual([acctA])
+    expect(colleagueRecentIds).not.toContain(acctB)
+    await page.keyboard.press('Escape')
+    await field(page, 'Theme').selectOption('light')
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+    await button(page, 'Sign out').click()
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible()
+    // Colleague's normal logout clears Colleague's recent-account storage while preserving theme & third-party user key
+    expect(
+      await page.evaluate((u) => localStorage.getItem('ug-recent-accounts:' + u), colleague),
+    ).toBeNull()
+    expect(
+      await page.evaluate((u) => JSON.parse(localStorage.getItem('ug-recent-accounts:' + u) || 'null'), otherUserId),
+    ).toEqual([acctA])
+    expect(await page.evaluate(() => localStorage.getItem('ug-theme'))).toBe('light')
+
+    // 2. Translator signs in (clean MRU), verifies single-Tab dismissal with no footer button,
+    //    then selects ScopeB -> ScopeC -> ScopeA (MRU = [acctA, acctC, acctB])
+    await field(page, 'Email').fill('elena@example.test')
     await field(page, 'Password').fill('synthetic-only')
     await button(page, 'Sign in').click()
     await expectWorkspaceReady(page)
     await page.getByRole('combobox', { name: 'Account', exact: true }).click()
     await expect(page.locator('.account-listbox [data-account-group="recent"]')).toHaveCount(0)
-    await page.keyboard.press('Escape')
-    await button(page, 'Sign out').click()
-    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible()
+    await page.keyboard.press('Tab')
+    await expect(page.getByRole('listbox', { name: 'Account options', exact: true })).toHaveCount(0)
 
-    // 2. Translator signs in, selects ScopeA then ScopeB -> both recorded under Translator's key
-    await field(page, 'Email').fill('elena@example.test')
-    await field(page, 'Password').fill('synthetic-only')
-    await button(page, 'Sign in').click()
-    await expectWorkspaceReady(page)
-    await selectAccount(page, acctA)
     await selectAccount(page, acctB)
+    await selectAccount(page, acctC)
+    await selectAccount(page, acctA)
     expect(
       await page.evaluate((u) => JSON.parse(localStorage.getItem('ug-recent-accounts:' + u) || '[]'), translator),
-    ).toEqual([acctB, acctA])
+    ).toEqual([acctA, acctC, acctB])
 
-    // Admin revokes Translator's grant to ScopeB in PostgreSQL!
+    // 2a. R2: Open Add term editor on ScopeA with an unsaved draft. While editor is open, revoke ScopeC
+    //     and advance revision in PostgreSQL -> Refresh & review latest adopts snapshot & prunes ScopeC immediately!
+    await button(page, 'Add term').click()
+    const addDlg = page.getByRole('dialog', { name: 'Add term', exact: true })
+    await expect(addDlg).toBeVisible()
+    await addDlg.getByLabel(/^Source ·/).fill(`DraftR2 ${runTag}`)
+    await addDlg.getByLabel(/^Target ·/).fill(`TaslakR2 ${runTag}`)
+
+    await db.admin.query(
+      'delete from public.member_grants where user_id = $1 and account_id = $2',
+      [translator, acctC],
+    )
+    await c.query("select glossary_write_v2('term','create',$1)", [
+      {
+        accountId: acctA,
+        productId: null,
+        sourceLocale: 'en-US',
+        targetLocale: 'tr-TR',
+        source: `ConcurrentR2 ${runTag}`,
+        target: `EsZamanliR2 ${runTag}`,
+        partOfSpeech: 'noun',
+        provenance: 'user_contribution',
+        notes: '',
+        examples: [],
+      },
+    ])
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(button(addDlg, 'Refresh & review latest')).toBeVisible()
+    await button(addDlg, 'Refresh & review latest').click()
+    await expect(addDlg.getByText(/Loaded latest glossary state/)).toBeVisible()
+
+    // While editor is STILL open, ScopeC MUST already be pruned from MRU storage and draft MUST survive!
+    expect(
+      await page.evaluate((u) => JSON.parse(localStorage.getItem('ug-recent-accounts:' + u) || '[]'), translator),
+    ).toEqual([acctA, acctB])
+    await expect(addDlg.getByLabel(/^Source ·/)).toHaveValue(`DraftR2 ${runTag}`)
+    await expect(addDlg.getByLabel(/^Target ·/)).toHaveValue(`TaslakR2 ${runTag}`)
+
+    await button(addDlg, 'Cancel').click()
+    await expect(addDlg).toHaveCount(0)
+    await page.getByRole('combobox', { name: 'Account', exact: true }).click()
+    const idsAfterEditorAdopt = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('.account-listbox [role="option"]')).map((o) =>
+        o.getAttribute('data-account-id'),
+      ),
+    )
+    expect(idsAfterEditorAdopt).toContain(acctA)
+    expect(idsAfterEditorAdopt).toContain(acctB)
+    expect(idsAfterEditorAdopt).not.toContain(acctC)
+    await page.keyboard.press('Escape')
+
+    // 2b. Normal workspace Refresh glossary also prunes newly revoked ScopeB!
     await db.admin.query(
       'delete from public.member_grants where user_id = $1 and account_id = $2',
       [translator, acctB],
@@ -363,7 +581,6 @@ test('V2.1.2: recent accounts enforce user isolation, prune revoked account gran
     await button(page, 'Refresh glossary').click()
     await expectWorkspaceReady(page)
 
-    // ScopeB MUST NEVER be displayed in the Account dropdown AND must be pruned from localStorage
     await page.getByRole('combobox', { name: 'Account', exact: true }).click()
     const visibleIds = await page.evaluate(() =>
       Array.from(document.querySelectorAll('.account-listbox [role="option"]')).map((o) =>
@@ -372,6 +589,7 @@ test('V2.1.2: recent accounts enforce user isolation, prune revoked account gran
     )
     expect(visibleIds).toContain(acctA)
     expect(visibleIds).not.toContain(acctB)
+    expect(visibleIds).not.toContain(acctC)
     await page.keyboard.press('Escape')
     expect(
       await page.evaluate((u) => JSON.parse(localStorage.getItem('ug-recent-accounts:' + u) || '[]'), translator),
@@ -391,10 +609,117 @@ test('V2.1.2: recent accounts enforce user isolation, prune revoked account gran
       translator,
     ])
     await db.admin.query(
-      'delete from public.member_grants where user_id = $1 and account_id in ($2, $3)',
-      [translator, acctA, acctB],
+      'delete from public.member_grants where user_id = $1 and account_id in ($2, $3, $4)',
+      [translator, acctA, acctB, acctC],
     )
     await ctx.close()
+  }
+})
+
+test('V2.1.2 (R4): overlapping account names resolve exact UUID and exact label without substring ambiguity', async ({
+  page,
+}) => {
+  test.setTimeout(90000)
+  const runTag = Date.now().toString(36).slice(-4)
+  const shortName = `Atlas${runTag}`
+  const baseName = `${shortName} Core`
+  const corpName = `${baseName} Corp`
+  const cloudName = `${baseName} Cloud`
+
+  await login(page, member)
+  await expectWorkspaceReady(page)
+
+  const trigger = page.getByRole('combobox', { name: 'Account', exact: true })
+  async function openAddAccount() {
+    if ((await trigger.count()) > 0) {
+      await selectAccount(page, 'add', { waitReady: false })
+    } else {
+      await button(page, 'Add account').click()
+    }
+  }
+
+  // Create overlapping accounts through the real UI (verifies exact label + UUID assertion in create())
+  await openAddAccount()
+  await create(page, 'account', { Name: corpName, Notes: '' })
+  const corpId = await trigger.getAttribute('data-account-id')
+
+  await openAddAccount()
+  await create(page, 'account', { Name: cloudName, Notes: '' })
+  const cloudId = await trigger.getAttribute('data-account-id')
+
+  await openAddAccount()
+  await create(page, 'account', { Name: baseName, Notes: '' })
+  const baseId = await trigger.getAttribute('data-account-id')
+
+  await openAddAccount()
+  await create(page, 'account', { Name: shortName, Notes: '' })
+  const shortId = await trigger.getAttribute('data-account-id')
+
+  expect(new Set([shortId, baseId, corpId, cloudId]).size).toBe(4)
+
+  // Seed one unique term in each overlapping account to verify exact account scoping
+  const c = await db.connect(member)
+  for (const [id, src, tgt] of [
+    [shortId, `ShortTerm ${runTag}`, 'KisaTerim'],
+    [baseId, `BaseTerm ${runTag}`, 'TemelTerim'],
+    [corpId, `CorpTerm ${runTag}`, 'KurumTerim'],
+    [cloudId, `CloudTerm ${runTag}`, 'BulutTerim'],
+  ]) {
+    await c.query("select glossary_write_v2('term','create',$1)", [
+      {
+        accountId: id,
+        productId: null,
+        sourceLocale: 'en-US',
+        targetLocale: 'tr-TR',
+        source: src,
+        target: tgt,
+        partOfSpeech: 'noun',
+        provenance: 'user_contribution',
+        notes: '',
+        examples: [],
+      },
+    ])
+  }
+
+  // Search overlapping prefix -> all 4 variants appear for shortName, 3 for baseName, distinct UUIDs, zero duplicates
+  await trigger.click()
+  const listbox = page.getByRole('listbox', { name: 'Account options', exact: true })
+  const searchBox = page.getByRole('searchbox', { name: 'Search accounts', exact: true })
+  await searchBox.fill(shortName)
+  const allFour = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('.account-listbox [role="option"]')).map((o) => ({
+      id: o.getAttribute('data-account-id'),
+      name: o.querySelector('.account-option-name').textContent.trim(),
+    })),
+  )
+  expect(allFour.map((m) => m.name).sort()).toEqual([shortName, baseName, cloudName, corpName].sort())
+  expect(new Set(allFour.map((m) => m.id)).size).toBe(4)
+
+  await searchBox.fill(baseName)
+  const threeCore = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('.account-listbox [role="option"]')).map((o) => ({
+      id: o.getAttribute('data-account-id'),
+      name: o.querySelector('.account-option-name').textContent.trim(),
+    })),
+  )
+  expect(threeCore.map((m) => m.name).sort()).toEqual([baseName, cloudName, corpName].sort())
+  expect(new Set(threeCore.map((m) => m.id)).size).toBe(3)
+  await page.keyboard.press('Escape')
+  await expect(listbox).toHaveCount(0)
+
+  // Exact label selection distinguishes baseName, corpName, cloudName, and shortName (with exact UUID + scoped term)
+  for (const [label, expectedId, expectedTerm, absentTerm] of [
+    [baseName, baseId, `BaseTerm ${runTag}`, `CorpTerm ${runTag}`],
+    [corpName, corpId, `CorpTerm ${runTag}`, `BaseTerm ${runTag}`],
+    [cloudName, cloudId, `CloudTerm ${runTag}`, `CorpTerm ${runTag}`],
+    [shortName, shortId, `ShortTerm ${runTag}`, `BaseTerm ${runTag}`],
+  ]) {
+    const picked = await selectAccount(page, { label })
+    expect(picked).toBe(expectedId)
+    await expect(trigger).toHaveAttribute('data-account-id', expectedId)
+    await expect(trigger.locator('.account-trigger-label')).toHaveText(label)
+    await expect(page.locator('tbody')).toContainText(expectedTerm)
+    await expect(page.locator('tbody')).not.toContainText(absentTerm)
   }
 })
 

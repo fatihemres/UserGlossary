@@ -1370,6 +1370,7 @@ export function Workspace({
                   }}
                   onAdoptSnapshot={(sessionId, reqScope, fresh) => {
                     if (
+                      !isAuthSessionActive(session) ||
                       sessionId !== editorSessionRef.current ||
                       !dialogRef.current ||
                       typeof dialogRef.current !== 'object' ||
@@ -1382,6 +1383,8 @@ export function Workspace({
                     }
                     requests.current.sequence++
                     setData(fresh)
+                    const authorizedIds = new Set(fresh.accounts.map((a) => a.id.toLowerCase()))
+                    setRecentAccountIds(pruneRecentAccountIds(userId, authorizedIds))
                     setLatestRevision((prev) =>
                       prev === null ? fresh.revision : Math.max(prev, fresh.revision),
                     )

@@ -30,7 +30,7 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
     if (response.status() >= 400) errors.push(response.status() + ' ' + new URL(response.url()).pathname)
   })
 
-  async function inspect(name) {
+  async function inspect(name, { dialogOpen = false } = {}) {
     await page.evaluate(() => document.fonts.ready.then(() => true))
     // Wide tables scroll inside their own container. Page and dialog edges must fit.
     const overflow = await page.evaluate(() =>
@@ -54,6 +54,15 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
         }),
       )
       expect(aligned, name + ' picker icons must be centered beside their fields').toBe(true)
+    }
+    if (dialogOpen) {
+      await page.screenshot({
+        path: info.outputPath(name + '.png'),
+        caret: 'initial',
+        animations: 'disabled',
+        fullPage: true,
+      })
+      return
     }
     await setThemeForTest(page, 'dark')
     await page.screenshot({ path: info.outputPath(name + '-dark.png'), fullPage: true })
@@ -93,14 +102,19 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
   await create(page, 'account', { Name: 'Atlas' })
   await button(page, 'Add product').click()
   await create(page, 'product', { Name: 'Mobile' })
-  await expect(page.getByRole('combobox', { name: 'Account', exact: true })).toContainText('Atlas')
+  const accountTrigger = page.getByRole('combobox', { name: 'Account', exact: true })
+  await expect(accountTrigger).toHaveAttribute(
+    'data-account-id',
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  )
+  await expect(accountTrigger.locator('.account-trigger-label')).toHaveText('Atlas')
   await selectScope(page, 'Product', '')
   await selectScope(page, 'Product', { label: 'Mobile' })
   await page.getByTitle('Change languages').click()
   await field(page, 'Target locale').fill('en-US')
   await button(page, 'Apply').click()
   await expect(modal(page).getByRole('alert')).toContainText('different full locales')
-  await inspect('locale-error')
+  await inspect('locale-error', { dialogOpen: true })
   await field(page, 'Target locale').fill('ar-SA')
   await applyLanguagePair(page, 'en-US->ar-SA')
   await expect(page.getByText('No terms in this scope')).toBeVisible()
@@ -108,10 +122,13 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
   await button(page, 'Add term').click()
   await expect(button(modal(page), 'Add term')).toBeDisabled()
   await create(page, 'term', { Source: 'Coffee', Target: 'بن' })
+  await setThemeForTest(page, 'dark')
   await page.getByRole('button', { name: /^Edit term for / }).click()
   await modal(page).getByLabel('Target').fill('قهوة')
-  await inspect('editor')
+  await inspect('editor-dark', { dialogOpen: true })
   await button(page, 'Save changes').click()
+  await expect(modal(page)).toHaveCount(0)
+  await setThemeForTest(page, 'light')
   await expect(page.locator('tbody').getByText('قهوة', { exact: true })).toHaveCSS('direction', 'rtl')
   await page.locator('h1').click()
   await page.keyboard.press(
@@ -138,7 +155,7 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
   await modal(page).getByLabel('Paste spreadsheet rows').fill('Tea\tشاي\tMobile\tİstanbul · Αθήνα')
   await button(page, 'Preview paste').click()
   await expect(modal(page)).toContainText('1 rows · 0 errors')
-  await inspect('import')
+  await inspect('import', { dialogOpen: true })
   await button(page, 'Confirm import (1)').click()
   await expect(page.locator('tbody tr')).toHaveCount(2)
   await inspect('desktop')
@@ -148,7 +165,7 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
   await inspect('mobile')
   await button(page, 'Export').click()
   await expect(modal(page)).toContainText('2 terms')
-  await inspect('mobile-export')
+  await inspect('mobile-export', { dialogOpen: true })
   const pending = page.waitForEvent('download')
   await button(page, 'Download .md').click()
   const download = await pending
@@ -160,12 +177,12 @@ test('smoke: signed-in glossary lifecycle', async ({ page, context }, info) => {
   await page.setViewportSize({ width: 1360, height: 1020 })
   await page.getByLabel('Select Tea', { exact: true }).check()
   await button(page, 'Archive selected').click()
-  await inspect('confirm')
+  await inspect('confirm', { dialogOpen: true })
   await button(page, 'Confirm archive (1)').click()
   await expect(page.locator('tbody tr')).toHaveCount(1)
   await button(page, 'Recycle bin').click()
   await expect(button(page, 'Restore')).toBeVisible()
-  await inspect('trash')
+  await inspect('trash', { dialogOpen: true })
   await button(page, 'Restore').click()
   await button(page, 'Confirm restore (1)').click()
   await expect(page.locator('tbody tr')).toHaveCount(2)

@@ -328,3 +328,26 @@ Pinned Node.js `v24.24.0`, npm `11.21.3`, PostgreSQL `17.12`, and Playwright `1.
 
 - Initial visual inspection of the open Account dropdown screenshots caught a CSS specificity overlap between the `<Search />` icon and `"Search accounts…"` placeholder text (`input:not([type='checkbox']):not([type='radio'])` overriding `input.account-search-input` left padding). Fixed the selector specificity (`.account-search-wrap input[type='text'].account-search-input`), added a permanent geometry assertion (`searchIconRight <= searchTextStart - 4`) in `tests/e2e/v212-account-selector-and-theme.spec.mjs`, and re-inspected after-fix Chromium and WebKit screenshots across Light and Dark themes on desktop (`1360×900`), tablet (`820×900`), and mobile (`390×844`) — confirming crisp icon separation, 10-row bounded height, clean `Recent` / `Other accounts` grouping, `v2.1.2` login/footer placement, Light/Dark contrast, and zero clipping, overlap, or horizontal overflow (automated geometry also verified `320×640`).
 - Local results cover macOS ARM64 Playwright Chromium and WebKit engines only. Native Windows 10/11 Chrome/Edge, native macOS Safari/Edge, interactive installed-PWA behavior, hosted four-platform Release Qualification (Ubuntu, Windows, macOS ARM64, macOS Intel, npm audit, CodeQL), independent Astra review, staging, and production remain open. No push, merge, tag, deployment, or GitHub Actions workflow was executed.
+
+### V2.1.2 R1–R4 review remediation (on top of `95af97e7`)
+
+Resolved all four independent Astra review requirements (`R1–R4`) on `release/v2.1.2` with parent `95af97e7b5c16b051cf2753dc3af9e6cbaae9564` preserved unchanged:
+
+- **R1 (Normal-logout departing-user MRU cleanup — `src/main.tsx`):** Moved `clearRecentAccountIds(departingUserId)` into `logout()` (also applied to `fallbackToManualSignIn` and departing `prevUserId` transitions in `onAuthStateChange`), clearing only `ug-recent-accounts:${departingUserId}` on normal logout and membership denial while preserving `ug-theme` and other users' independent preferences.
+- **R2 (All workspace snapshot adoption paths — `src/Workspace.tsx`):** Audited all `setData` / snapshot adoption call sites and added `isAuthSessionActive(session)` + `pruneRecentAccountIds(userId, authorizedIds)` inside `onAdoptSnapshot` (invoked by `"Refresh & review latest"` inside an open `Editor`), preserving all existing `editorSessionRef`, `dialogRef`, and `scopeRef` guards.
+- **R3 (UI-driven theme selection in behavioral E2E tests — `tests/e2e/harness.mjs`, `tests/e2e/smoke.spec.mjs`, `tests/e2e/app.spec.mjs`, `tests/e2e/m22-term-form-and-accordion.spec.mjs`):** Removed the direct `document.documentElement.dataset.theme` fallback from `setThemeForTest` (`grep -rn "dataset.theme" tests/` returns 0 matches) and updated dialog dark-mode checks to select Light or Dark via the real `Theme` `<select>` before opening modals.
+- **R4 (Exact account-name and UUID assertions — `tests/e2e/harness.mjs`, `tests/e2e/smoke.spec.mjs`, `tests/e2e/v212-account-selector-and-theme.spec.mjs`):** Restored exact `data-account-id` UUID checks and exact `.account-trigger-label` `.toHaveText(...)` assertions in `selectAccount()`, `create()`, and `smoke.spec.mjs`, and added a dedicated overlapping-account-name regression test (`Atlas<tag>`, `Atlas<tag> Core`, `Atlas<tag> Core Corp`, `Atlas<tag> Core Cloud`).
+- **Focused combobox interaction tests & two Chromium UX fixes (`src/AccountCombobox.tsx`, `tests/e2e/v212-account-selector-and-theme.spec.mjs`):** Added permanent E2E coverage for scrolling to the last account beyond 10 rows, keyboard selection past row 10 (`ArrowDown` + `Enter`), `Tab` dismissal (both with and without the manager footer button), and outside-click dismissal. The keyboard-beyond-10-rows test reproduced and resolved two Chromium-only combobox defects: (1) scrolling options under a stationary pointer synthesized `mouseenter` and reset `activeIndex` (fixed via real pointer-coordinate tracking in `onMouseMove` + `lastPointerRef`), and (2) disabling the trigger button during async account reload dropped keyboard focus to `document.body` (fixed via `restoreFocusAfterLoadRef` restoring focus to the trigger when `disabled` transitions `true -> false` without stealing user-moved focus).
+
+| R1–R4 validation command (Node `v24.24.0`, zero retries) | Result |
+| --- | --- |
+| `npm run lint` | Passed (`eslint .`, 0 errors/warnings) |
+| `npm run typecheck` | Passed (`tsc --noEmit`) |
+| `npm run test` | Passed: 7/7 Node + 96/96 Vitest (16 files) |
+| `npm run test:db` | Passed: 34/34 PostgreSQL integration tests |
+| `npm run test:backup` | Passed: 1/1 logical dump & restore drill |
+| `npm run build` | Passed (`266 ms`, `dist/assets/index-CvBoQ8mz.js`) |
+| `CI=true npm run test:smoke` | Passed: 2/2 (Chromium + WebKit, `12.1 s`, zero retries) |
+| `CI=true npm run test:e2e` | Passed: 132/132 (66 per engine across Chromium & WebKit, `4.3 m`, zero retries) |
+
+Approved V2.1.2 visual design, CSS, version display (`v2.1.2`), dependencies, migrations, Edge Functions, and CI workflows remain untouched. Native OS/branded browser, hosted 4-platform CI, and independent Astra review of R1–R4 remain open.

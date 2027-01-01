@@ -313,6 +313,8 @@ export async function expectWorkspaceReady(page) {
   await expect(page.locator('main .sync')).toHaveText('Auto-sync on')
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export async function selectAccount(page, option, { waitReady = true } = {}) {
   const trigger = page.getByRole('combobox', { name: 'Account', exact: true })
   await trigger.click()
@@ -325,8 +327,11 @@ export async function selectAccount(page, option, { waitReady = true } = {}) {
   const item =
     typeof option === 'string'
       ? listbox.locator(`[role="option"][data-account-id="${option}"]`)
-      : listbox.getByRole('option', { name: option.label, exact: true })
+      : listbox.locator('[role="option"]').filter({
+          has: page.locator('.account-option-name', { hasText: new RegExp(`^${option.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }),
+        })
   const selectedId = await item.getAttribute('data-account-id')
+  const expectedName = (await item.locator('.account-option-name').innerText()).trim()
   await item.click()
   if (waitReady) {
     await expectWorkspaceReady(page)
@@ -334,17 +339,14 @@ export async function selectAccount(page, option, { waitReady = true } = {}) {
   if (selectedId) {
     await expect(trigger).toHaveAttribute('data-account-id', selectedId)
   }
+  if (expectedName) {
+    await expect(trigger.locator('.account-trigger-label')).toHaveText(expectedName)
+  }
   return selectedId
 }
 
 export async function setThemeForTest(page, theme) {
-  if ((await modal(page).count()) === 0) {
-    await field(page, 'Theme').selectOption(theme)
-  } else {
-    await page.evaluate((next) => {
-      document.documentElement.dataset.theme = next
-    }, theme)
-  }
+  await field(page, 'Theme').selectOption(theme)
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
 }
 
@@ -381,9 +383,9 @@ export async function create(page, kind, values) {
   await button(dlg, 'Add ' + kind).click()
   await expectWorkspaceReady(page)
   if (kind === 'account') {
-    await expect(page.getByRole('combobox', { name: 'Account', exact: true })).toContainText(
-      values.Name,
-    )
+    const trigger = page.getByRole('combobox', { name: 'Account', exact: true })
+    await expect(trigger).toHaveAttribute('data-account-id', UUID_RE)
+    await expect(trigger.locator('.account-trigger-label')).toHaveText(values.Name)
   } else if (kind === 'product') {
     const picker = field(page, 'Product')
     await expect(picker.locator('option:checked')).toHaveText(values.Name)

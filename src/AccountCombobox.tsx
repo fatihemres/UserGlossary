@@ -40,6 +40,9 @@ export function AccountCombobox({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null)
+  const restoreFocusAfterLoadRef = useRef(false)
+  const wasDisabledRef = useRef(disabled)
 
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -80,8 +83,19 @@ export function AccountCombobox({
     optionEl?.scrollIntoView({ block: 'nearest' })
   }, [isOpen, clampedIndex, query])
 
+  useEffect(() => {
+    if (wasDisabledRef.current && !disabled && restoreFocusAfterLoadRef.current) {
+      restoreFocusAfterLoadRef.current = false
+      if (!document.activeElement || document.activeElement === document.body) {
+        triggerRef.current?.focus()
+      }
+    }
+    wasDisabledRef.current = disabled
+  }, [disabled])
+
   function openDropdown(position: 'current' | 'first' | 'last' = 'current') {
     if (disabled) return
+    restoreFocusAfterLoadRef.current = false
     const initialList = orderAccountsForSelector(accounts, recentIds, '').all
     let nextIdx = 0
     if (position === 'last') {
@@ -108,6 +122,7 @@ export function AccountCombobox({
     if (acct.id === value) {
       onReselect?.(acct.id)
     } else {
+      restoreFocusAfterLoadRef.current = true
       onChange(acct.id)
     }
   }
@@ -171,8 +186,16 @@ export function AccountCombobox({
                 ? 'account-option selected'
                 : 'account-option'
         }
-        onMouseEnter={() => setActiveIndex(idx)}
-        onMouseDown={(e) => e.preventDefault()}
+        onMouseMove={(e) => {
+          const prev = lastPointerRef.current
+          if (prev && prev.x === e.clientX && prev.y === e.clientY) return
+          lastPointerRef.current = { x: e.clientX, y: e.clientY }
+          if (activeIndex !== idx) setActiveIndex(idx)
+        }}
+        onMouseDown={(e) => {
+          lastPointerRef.current = { x: e.clientX, y: e.clientY }
+          e.preventDefault()
+        }}
         onClick={() => chooseAccount(acct)}
       >
         <span className="account-option-name" dir="auto">
@@ -208,6 +231,9 @@ export function AccountCombobox({
             aria-controls={listboxId}
             data-account-id={value ?? ''}
             disabled={disabled}
+            onMouseDown={(e) => {
+              lastPointerRef.current = { x: e.clientX, y: e.clientY }
+            }}
             onClick={() => {
               if (isOpen) closeDropdown(true)
               else openDropdown('current')
@@ -229,6 +255,9 @@ export function AccountCombobox({
             ariaLabel={active ? 'Edit account' : 'Add account'}
             align="end"
             disabled={disabled}
+            onMouseDown={(e) => {
+              lastPointerRef.current = { x: e.clientX, y: e.clientY }
+            }}
             onClick={() => {
               if (isOpen) closeDropdown(false)
               onEdit(active)

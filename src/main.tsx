@@ -155,6 +155,8 @@ function App() {
   }, [clearAdminRevalidationTimer])
 
   const logout = useCallback(async () => {
+    const departingUserId = activeUserIdRef.current
+    if (departingUserId) clearRecentAccountIds(departingUserId)
     const nextEpoch = advanceAuthSessionEpoch(null)
     setSessionEpoch(nextEpoch)
     profileReqRef.current += 1
@@ -354,6 +356,7 @@ function App() {
         // Password was updated on the server, but automatic sign-in could not complete.
         // Clear local session state and ask the user to sign in fresh with their new password.
         if (isSuperseded()) return
+        clearRecentAccountIds(expectedUserId)
         await client!.auth.signOut({ scope: 'local' }).catch(() => {})
         if (isSuperseded()) return
         const nextEpoch = advanceAuthSessionEpoch(null)
@@ -485,7 +488,6 @@ function App() {
     }
     const denied = () => {
       if (!activeUserIdRef.current && !rotatingSession.current) return
-      if (activeUserIdRef.current) clearRecentAccountIds(activeUserIdRef.current)
       if (rotatingSession.current) accessDeniedDuringRotation.current = true
       setNotice('')
       setError('Access denied. Ask your administrator to check membership, then sign in again.')
@@ -522,6 +524,7 @@ function App() {
         const prevUserId = activeUserIdRef.current
         const nextUserId = nextUser?.id ?? null
         if (nextUserId !== prevUserId) {
+          if (prevUserId) clearRecentAccountIds(prevUserId)
           const nextEpoch = advanceAuthSessionEpoch(nextUserId)
           setSessionEpoch(nextEpoch)
           profileReqRef.current += 1

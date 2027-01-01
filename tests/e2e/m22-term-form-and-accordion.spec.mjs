@@ -219,12 +219,9 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   await expect(productSelect).toHaveValue('')
   await productSelect.selectOption(prodStudio)
 
-  // Capture Add Term form screenshots (Light & Dark + Narrow)
+  // Capture Add Term form screenshots (Light + Narrow)
   await dlg.evaluate((el) => el.scrollTo(0, 0))
   await snap(page, browserName, '01-add-term-light')
-  await setThemeForTest(page, 'dark')
-  await snap(page, browserName, '02-add-term-dark')
-  await setThemeForTest(page, 'light')
 
   await page.setViewportSize({ width: 390, height: 844 })
   await dlg.evaluate((el) => el.scrollTo(0, 0))
@@ -242,7 +239,10 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   await expect(dlg).toHaveCount(0)
 
   // Add homograph Save (Noun) -> Kayıt with blank notes -> allowed without conflict!
+  // Select Dark theme via actual UI before opening dialog to verify Dark Add Term modal.
+  await setThemeForTest(page, 'dark')
   await button(page, 'Add term').click()
+  await snap(page, browserName, '02-add-term-dark')
   await sourceInput.fill('Save')
   await targetInput.fill('Kayıt')
   await posSelect.selectOption('noun')
@@ -251,6 +251,7 @@ test('M2.2: 6-row Add/Edit Term form, zero-discard examples, compact table, POS 
   await expect(button(dlg, 'Add term')).toBeEnabled()
   await button(dlg, 'Add term').click()
   await expect(dlg).toHaveCount(0)
+  await setThemeForTest(page, 'light')
   await expect(page.locator('tbody tr.term-row')).toHaveCount(4)
 
   // Collapsed table + POS badge tooltip on hover AND keyboard focus (without toggling accordion!)

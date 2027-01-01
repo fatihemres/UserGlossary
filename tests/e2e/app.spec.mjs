@@ -804,9 +804,6 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   await page.setViewportSize({ width: 1280, height: 900 })
   await assertNoOverflow()
   await page.screenshot({ path: info.outputPath('m3c-01-add-term-desktop-light.png'), fullPage: true })
-  await setThemeForTest(page, 'dark')
-  await page.screenshot({ path: info.outputPath('m3c-01-add-term-desktop-dark.png'), fullPage: true })
-  await setThemeForTest(page, 'light')
 
   await page.setViewportSize({ width: 820, height: 900 })
   await assertNoOverflow()
@@ -900,7 +897,11 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   ])
 
   // Remote-archived destination account cannot silently fall back to another account
+  // Also exercise Add term dialog in Dark theme selected via actual UI before opening dialog
+  await setThemeForTest(page, 'dark')
   await button(page, 'Add term').click()
+  await assertNoOverflow()
+  await page.screenshot({ path: info.outputPath('m3c-01-add-term-desktop-dark.png'), fullPage: true })
   const gammaRev = (await c.query('select revision from public.accounts where id=$1', [gammaId])).rows[0].revision
   await c.query("select glossary_write_v2('account','archive',$1)", [{ id: gammaId, revision: gammaRev }])
   await accountSelect.selectOption(gammaId)
@@ -913,6 +914,7 @@ test('M3C-01: Add term allows switching destination account, refreshes products,
   await expect(button(dlg, 'Add term')).toBeDisabled()
   await button(dlg, 'Cancel').click()
   await expect(dlg).toHaveCount(0)
+  await setThemeForTest(page, 'light')
 
   // Switch workspace to Beta Labs and confirm both cross-account saved terms render cleanly
   await selectScope(page, 'Account', betaId)
