@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased — V2.1.1 (P1 production hotfix)
+## Unreleased — V2.1.2 (Application version display)
+
+Branched from released V2.1.1 (`616d30f5691ce7e733fc080a7efbdb69f54a42e4`, tag `v2.1.1`) without V2.2 features, Turnstile, dependency changes, Edge Function changes or database migrations:
+
+- **Single centralized release version source (`package.json` → `vite.config.ts` → `src/domain/version.ts`):** Updated `package.json` and matching `package-lock.json` root version to `2.1.2`, validated the semantic version string at Vite config load time, injected only the literal string via `__APP_VERSION__` (without bundling `package.json`), and exposed `APP_VERSION`, `APP_VERSION_LABEL` (`v2.1.2`), and `formatAppVersion()` in `src/domain/version.ts`.
+- **Subtle, consistent version display across unauthenticated and authenticated views (`src/main.tsx`, `src/style.css`):** Displayed `v2.1.2` centered below the sign-in card (`.login-stack` / `.app-version-login`) and in a subtle shared bottom footer (`footer.app-footer`, `contentinfo` landmark) across all authenticated views (`Glossary`, `Users`, `Terminology Log`, `Administrator Log`, password-change gate, and status/access-denied views), preserving the existing top-header layout, Light/Dark theme contrast, and responsive behavior across `320px–1360px` viewports.
+- **Permanent regression tests:** Added unit tests in `tests/unit/version.test.ts` verifying centralized `package.json` / `package-lock.json` parity and version formatting validation, and Chromium/WebKit E2E tests in `tests/e2e/v212-app-version.spec.mjs` verifying login and multi-page/multi-role footer version display, geometry, Light/Dark theme adaptation, and zero horizontal overflow across desktop, tablet, mobile, and `320px` viewports.
+
+## [V2.1.1](https://github.com/fatihemres/UserGlossary/tree/v2.1.1) — 2027-01-01 (P1 production hotfix)
 
 Branched from released V2.1.0 (`91f1b8602f517e560462cd818d2edbc1474ced0e`) without V2.2 features, Turnstile, dependency changes or database migrations:
 

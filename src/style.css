@@ -1004,14 +1004,64 @@ tbody tr.term-row.expanded {
   margin: 6px 0 18px;
   max-width: 440px;
 }
+.app-shell {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+.app-content {
+  flex: 1 0 auto;
+}
+.app-content:has(> main.welcome) {
+  display: flex;
+  flex-direction: column;
+}
 .welcome {
   min-height: 100dvh;
   align-items: center;
   background: radial-gradient(ellipse at 50% 0, var(--glow), transparent 68%);
 }
-header + main.welcome {
-  min-height: calc(100dvh - 65px);
+header + main.welcome,
+.app-content > main.welcome {
+  flex: 1 0 auto;
+  min-height: 0;
   padding-block: 28px;
+}
+.login-stack {
+  width: min(100%, 420px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.login-stack > .login {
+  width: 100%;
+}
+.app-version {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  user-select: text;
+}
+.app-version-login {
+  text-align: center;
+}
+footer.app-footer {
+  display: block;
+  flex: none;
+  margin-top: auto;
+  padding: 12px 0 18px;
+  gap: 0;
+  border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+}
+.app-footer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
 }
 .login {
   text-align: left;
@@ -2681,6 +2731,13 @@ dialog label.checkbox-inline input {
   footer button {
     font-size: 13.5px;
     padding-inline: 12px;
+  }
+  footer.app-footer {
+    padding: 10px 0 14px;
+    gap: 0;
+  }
+  .app-footer-bar {
+    justify-content: center;
   }
   .temp-pw-row {
     flex-wrap: wrap;

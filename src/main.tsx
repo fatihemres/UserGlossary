@@ -24,6 +24,7 @@ import { UI_LABELS } from './domain/labels'
 import type { MemberProfile } from './domain/model'
 import { isAdmin, ROLE_LABELS } from './domain/permissions'
 import { isAdminRoute, navigateTo, parseRoute, ROUTE_HASH, type AppRoute } from './domain/routes'
+import { APP_VERSION, APP_VERSION_LABEL } from './domain/version'
 import { PasswordChangeGate } from './PasswordChangeGate'
 import { DialogSuspended } from './Editor'
 import { IconButton } from './Tooltip'
@@ -599,44 +600,53 @@ function App() {
   if (!user)
     return (
       <main className="welcome">
-        <div className="card login">
-          <div className="bar">
-            <Brand />
-            <ThemePicker />
-          </div>
-          {client ? (
-            <form onSubmit={login}>
-              <h1>Sign in</h1>
-              <p>Use the account provided by your team.</p>
-              <label>
-                Email
-                <input name="email" autoComplete="email" type="email" required />
-              </label>
-              <label>
-                Password
-                <input name="password" type="password" autoComplete="current-password" required />
-              </label>
-              {notice && (
-                <p role="status" className="login-notice">
-                  {notice}
+        <div className="login-stack">
+          <div className="card login">
+            <div className="bar">
+              <Brand />
+              <ThemePicker />
+            </div>
+            {client ? (
+              <form onSubmit={login}>
+                <h1>Sign in</h1>
+                <p>Use the account provided by your team.</p>
+                <label>
+                  Email
+                  <input name="email" autoComplete="email" type="email" required />
+                </label>
+                <label>
+                  Password
+                  <input name="password" type="password" autoComplete="current-password" required />
+                </label>
+                {notice && (
+                  <p role="status" className="login-notice">
+                    {notice}
+                  </p>
+                )}
+                {error && <p role="alert">{error}</p>}
+                {!online && <p role="alert">Offline. Reconnect to sign in.</p>}
+                <button className="primary" disabled={busy || !online}>
+                  {busy ? 'Please wait…' : 'Sign in'}
+                  <ArrowRight />
+                </button>
+              </form>
+            ) : (
+              <>
+                <h1>Connect your glossary</h1>
+                <p>
+                  Set the Supabase URL and publishable key in <code>.env.local</code>, then restart
+                  Vite. Follow the database and membership steps in README.md.
                 </p>
-              )}
-              {error && <p role="alert">{error}</p>}
-              {!online && <p role="alert">Offline. Reconnect to sign in.</p>}
-              <button className="primary" disabled={busy || !online}>
-                {busy ? 'Please wait…' : 'Sign in'}
-                <ArrowRight />
-              </button>
-            </form>
-          ) : (
-            <>
-              <h1>Connect your glossary</h1>
-              <p>
-                Set the Supabase URL and publishable key in <code>.env.local</code>, then restart
-                Vite. Follow the database and membership steps in README.md.
-              </p>
-            </>
-          )}
+              </>
+            )}
+          </div>
+          <p
+            className="app-version app-version-login"
+            aria-label={`Application version ${APP_VERSION_LABEL}`}
+            data-app-version={APP_VERSION}
+          >
+            {APP_VERSION_LABEL}
+          </p>
         </div>
       </main>
     )
@@ -655,7 +665,7 @@ function App() {
   const suspendAdminRoute = Boolean(adminAccessUnconfirmed && isAdminRoute(route))
 
   return (
-    <>
+    <div className="app-shell">
       <header>
         <div className="wrap bar header-bar">
           <div className="header-left">
@@ -710,7 +720,8 @@ function App() {
           </div>
         </div>
       </header>
-      {profile?.mustChangePassword ? (
+      <div className="app-content">
+        {profile?.mustChangePassword ? (
         <PasswordChangeGate
           displayName={profile.displayName}
           online={online}
@@ -822,7 +833,15 @@ function App() {
           </button>
         </main>
       )}
-    </>
+      </div>
+      <footer className="app-footer" aria-label="Application version">
+        <div className="wrap app-footer-bar">
+          <span className="app-version" data-app-version={APP_VERSION}>
+            {APP_VERSION_LABEL}
+          </span>
+        </div>
+      </footer>
+    </div>
   )
 }
 createRoot(document.getElementById('root')!).render(

@@ -296,3 +296,34 @@ macOS ARM64, Node.js 24.24.0, npm 11.21.3, PostgreSQL 17.12 and Playwright 1.66.
 - Browser smoke passed 2/2 and the complete E2E suite passed 120/120, 60 per engine. The additional Chromium import preview capture passed 1/1. Desktop, tablet and mobile screenshots covered light and dark views, RTL editing, invalid locale, empty and offline states. No clipping or overflow was visible in the reviewed captures.
 - The frame-aligned replay passed 10/10 across both engines. Every recorded Add term pointer event began with the Arabic scope active and the button enabled. The first stress matrix passed 36/36, including the two stale-export cases and both held-snapshot cases. The second passed 24/24. The eight intentional failures above were separate from these positive runs.
 - These results cover local macOS ARM64. Native Ubuntu, Windows and Intel macOS behavior remains unverified on this change. The hosted screenshot supports the local reproduction but cannot establish the hosted event order. No qualification run was dispatched.
+
+## V2.1.2 application version display
+
+### Scope and design
+
+Branched from released V2.1.1 (`616d30f5691ce7e733fc080a7efbdb69f54a42e4`, annotated tag `v2.1.1`) on isolated local branch `release/v2.1.2`, keeping V2.2 development, `main`, `hotfix/v2.1.1-p1`, `v2.1.1`, `supabase/`, dependencies, and CI workflows unchanged.
+
+- **Single centralized version source:** `package.json` (`"version": "2.1.2"`) and matching root metadata in `package-lock.json` serve as the single release version source. `vite.config.ts` validates the semantic version format at config load time and injects only the literal string via `define.__APP_VERSION__` (so `package.json` metadata is never bundled into browser assets). `src/domain/version.ts` exports `APP_VERSION`, `APP_VERSION_LABEL` (`v2.1.2`), and `formatAppVersion()`.
+- **UI placement (Product Owner clarified):** Because V2.1.1 uses a top navigation header rather than a sidebar on authenticated pages, the Product Owner approved placing `v2.1.2` below the sign-in form (`.login-stack` / `.app-version-login` in `src/main.tsx`) and in a subtle shared bottom footer (`footer.app-footer`, `contentinfo` landmark) across all authenticated views (`Glossary`, `Users`, `Terminology Log`, `Administrator Log`, mandatory password-change gate, and status/access-denied views), preserving the existing top-header layout and `320px` single-row header guarantee.
+- **Styling and accessibility:** Uses existing `--muted` (`#506176` on Light `#f4f6f9`, `#b3c5d9` on Dark `#0f1822`) and `--line` tokens in `src/style.css`, right-aligned inside `.wrap` on desktop/tablet and centered on compact mobile (`<= 480px`), with `footer.app-footer` isolated from modal `dialog footer` button rules.
+
+### Local verification on macOS ARM64
+
+Pinned Node.js `v24.24.0`, npm `11.21.3`, PostgreSQL `17.12`, and Playwright `1.66.0` in an isolated worktree using synthetic fixtures and loopback endpoints only, zero retries.
+
+| Command | Result |
+| --- | --- |
+| `npm ci --no-audit --prefer-offline` | Passed (213 packages, lockfile dependency tree unchanged) |
+| `npm run lint` | Passed (`eslint .`, 0 errors/warnings) |
+| `npm run typecheck` | Passed (`tsc --noEmit`) |
+| `npm run test` | Passed: 7/7 Node glossary tests + 87/87 Vitest unit tests (14 files, including `tests/unit/version.test.ts`) |
+| `npm run test:db` | Passed: 34/34 real PostgreSQL integration tests |
+| `npm run test:backup` | Passed: 1/1 logical dump & restore drill |
+| `npm run build` | Passed (`560 ms`; existing large-chunk Vite advisory unchanged) |
+| `CI=true npm run test:smoke` | Passed: 2/2 (Chromium + WebKit, zero retries) |
+| `CI=true npm run test:e2e` | Passed: 124/124 (62 per engine across Chromium & WebKit, zero retries, including `tests/e2e/v212-app-version.spec.mjs`) |
+
+### Visual inspection & limitations
+
+- Visually inspected 10 rendered Chromium and WebKit screenshots covering Login (Light/Dark, desktop `1360×900` and mobile `390×844`), Glossary (Light desktop, Dark tablet `820×900`, Light/Dark mobile `390×844`), and Users (Light desktop). Verified subtle muted contrast in both themes, clean placement below the login card and inside the bottom authenticated footer, zero clipping, zero overlap, and zero horizontal overflow (automated geometry assertions also covered `320×640`).
+- Local results cover macOS ARM64 Chromium and WebKit engines only. Native Windows 10/11 Chrome/Edge, native macOS Safari/Edge, interactive installed-PWA behavior, hosted four-platform Release Qualification (Ubuntu, Windows, macOS ARM64, macOS Intel, npm audit, CodeQL), independent Astra review, staging, and production remain open. No push, merge, tag, deployment, or GitHub Actions workflow was executed.

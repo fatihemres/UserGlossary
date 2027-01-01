@@ -5,6 +5,12 @@ import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 export default defineConfig(({ mode }) => {
+  const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
+    version?: unknown
+  }
+  if (typeof pkg.version !== 'string' || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(pkg.version)) {
+    throw new Error(`Invalid package.json version: ${String(pkg.version)}`)
+  }
   const env = loadEnv(mode, process.cwd(), 'VITE_')
   const key = env.VITE_SUPABASE_PUBLISHABLE_KEY
   if (key && !/^sb_publishable_[\w-]+$/.test(key))
@@ -43,6 +49,9 @@ export default defineConfig(({ mode }) => {
     '/icon-*.png': 'no-cache',
   }
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(pkg.version),
+    },
     plugins: [
       react(),
       {
