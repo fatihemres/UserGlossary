@@ -351,3 +351,23 @@ Resolved all four independent Astra review requirements (`R1–R4`) on `release/
 | `CI=true npm run test:e2e` | Passed: 132/132 (66 per engine across Chromium & WebKit, `4.3 m`, zero retries) |
 
 Approved V2.1.2 visual design, CSS, version display (`v2.1.2`), dependencies, migrations, Edge Functions, and CI workflows remain untouched. Native OS/branded browser, hosted 4-platform CI, and independent Astra review of R1–R4 remain open.
+
+### V2.1.2 hosted CI test-synchronization fix (after run `53265435036`)
+
+Hosted Release Qualification run `53265435036` on `6d6c46b866bf3da92e007546f78600ca45d6a08f` passed `CodeQL`, `npm audit`, `Ubuntu` (`132/132`), and `macOS Intel` (`132/132`), with two isolated test-synchronization failures (`526/528` E2E passed overall; zero application defects):
+
+- **`tests/e2e/release.spec.mjs` (`two members sync` — Windows Chromium):** After waiting ~15 s for `page`'s real interval to discover `Portal`, `other`'s staggered 15 s heartbeat landed mid-`Promise.all(create)` and legitimately froze `other`'s open `Add term` dialog. Synchronized on `other`'s scheduled `glossary_revision` HTTP 200 completion, two animation frames, and `expectWorkspaceReady` on both tabs before opening the concurrent `Add term` dialogs.
+- **`tests/e2e/shell.spec.mjs` (`static-only shell` — macOS ARM64 Chromium):** Replaced same-tab `page.goto('about:blank')` → immediate `page.goto(origin)` with closing the tab and reopening in a fresh `context.newPage()` (matching `restart()` and the user-facing *"close all tabs, then reopen"* contract), preserving active service-worker, cache-retirement, login-screen, and `privacy()` assertions.
+
+| Validation command (Node `v24.24.0`, zero retries) | Result |
+| --- | --- |
+| Focused repetitions: `release.spec.mjs -g "two members sync" --repeat-each=3` | Passed `6/6` (3× Chromium, 3× WebKit) |
+| Focused repetitions: `shell.spec.mjs:219` inside `--repeat-each=5` | Updated Test 1 passed `10/10` (5× Chromium, 5× WebKit; untouched Test 3 hit one `repeat1` late WebKit teardown fetch from prior Test 2 against shared `missing`) |
+| `npm run lint`, `npm run typecheck` | Passed (0 errors/warnings) |
+| `npm run test` | Passed: `7/7` Node + `96/96` Vitest (`16` files) |
+| `npm run test:db`, `npm run test:backup` | Passed: `34/34` DB integrations, `1/1` backup/restore |
+| `npm run build` | Passed (`271 ms`, byte-identical bundle `dist/assets/index-CvBoQ8mz.js`) |
+| `CI=true npm run test:smoke` | Passed: `2/2` (`11.6 s`, Chromium + WebKit, zero retries) |
+| `CI=true npm run test:e2e` | Passed: `132/132` (`66` per engine, `4.4 m`, zero retries) |
+
+Zero changes to application code (`src/`, `shell-worker.js`), dependencies, workflows, timeouts, retries, or assertion strength. Native hosted four-platform re-qualification and focused Astra review remain open.

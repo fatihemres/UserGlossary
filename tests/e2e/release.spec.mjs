@@ -5,6 +5,7 @@ import {
   button,
   create,
   db,
+  expectWorkspaceReady,
   field,
   login,
   modal,
@@ -56,8 +57,22 @@ test('two members sync without manual refresh, preserve stale drafts, and revoke
     await button(other, 'Add product').click()
     await create(other, 'product', { Name: 'Portal' })
     await selectScope(other, 'Product', '')
+    // Wait for both tabs' real 15 s heartbeats to finish processing before opening
+    // concurrent dialogs so other's scheduled tick cannot land mid-submit.
+    const otherHeartbeat = other.waitForEvent('requestfinished', {
+      predicate: (req) =>
+        req.method() === 'POST' && new URL(req.url()).pathname === '/rest/v1/rpc/glossary_revision',
+      timeout: 22000,
+    })
     // Real interval, with no Refresh click or simulated change event.
     await expect(field(page, 'Product').locator('option')).toContainText(['Portal'], { timeout: 22000 })
+    await expectWorkspaceReady(page)
+    const heartbeatReq = await otherHeartbeat
+    expect((await heartbeatReq.response())?.status()).toBe(200)
+    await other.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    )
+    await expectWorkspaceReady(other)
     await Promise.all([page, other].map((p) => button(p, 'Add term').click()))
     await Promise.all([
       create(page, 'term', { Source: 'Alpha', Target: 'Bir' }),

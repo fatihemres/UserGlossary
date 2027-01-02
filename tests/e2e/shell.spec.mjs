@@ -276,11 +276,31 @@ test('static-only shell, private storage, offline reload, headers and controlled
   await expect(page.getByText(/Update available.*close all tabs/)).toBeVisible({ timeout: 12000 })
   await page.screenshot({ path: info.outputPath('update.png') })
   await page.goto('about:blank')
-  await page.goto(origin)
+  await page.close()
+  const reopened = await context.newPage()
+  // Closing the only tab releases the retiring worker so the waiting worker activates
+  // and retires stale shell caches before reopening on a fresh tab.
   await expect
-    .poll(() => page.evaluate(() => caches.keys()))
+    .poll(
+      async () => {
+        await reopened.goto(origin)
+        const cacheKeys = await reopened.evaluate(() => caches.keys())
+        if (cacheKeys.includes('user-glossary-shell-' + '0'.repeat(64))) {
+          await reopened.goto('about:blank')
+        }
+        return cacheKeys
+      },
+      { timeout: 12000 },
+    )
     .not.toContain('user-glossary-shell-' + '0'.repeat(64))
-  const keys = await privacy(page)
+  await expect
+    .poll(
+      () => reopened.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())?.active),
+      { timeout: 12000 },
+    )
+    .toBe(true)
+  await expect(field(reopened, 'Email')).toBeVisible()
+  const keys = await privacy(reopened)
   expect(keys).toContain('unrelated-cache')
   expect(keys).not.toContain('user-glossary-shell-' + '0'.repeat(64))
 })
