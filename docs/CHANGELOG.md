@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased — V2.1.2 (UX & release display improvements)
+## Unreleased — V2.1.3 (XLSX import compatibility & hidden-sheet safety)
+
+Branched from released [V2.1.2](https://github.com/fatihemres/UserGlossary/tree/v2.1.2) (`6ed297e8ddaef1be57a41a53c44ed770b0aad1dd`, tag `v2.1.2`) without V2.2 features, Turnstile, dependency changes, Edge Function changes, or database migrations:
+
+- **Safe stripping of unreferenced `[trash]/XXXX.dat` OPC tombstones (`src/formats/ooxml.ts`):** Allowed unreferenced hex-named Office Open XML trash entries (`/^\[trash\]\/[0-9a-f]{4,8}\.dat$/i`, e.g. `[trash]/0000.dat`) only after full ZIP bounds, declared-size, expansion-budget (48 MiB), member-count (200), and CRC32 validation in `unpack()`, then discarded them completely so discarded binary bytes never enter the repacked ZIP or reach SheetJS (`X.read`). Added fail-closed rejection for any `[trash]` reference in `.rels` `Target` or `[Content_Types].xml` `Override PartName` (including percent-, double-, XML-entity-encoded, and backslash forms), `<Default Extension="dat">` declarations when `[trash]` entries are present, and any non-matching path under `[trash]/` (including `.xml`, `.rels`, `.bin`, or nested paths).
+- **Visible-worksheet preference & fail-closed hidden-sheet protection (`src/formats/ooxml.ts`, `src/formats/excel.ts`):** Parsed authoritative sheet visibility from OOXML `xl/workbook.xml` (`SaxesParser`) and combined it fail-closed with SheetJS `Workbook.Sheets` metadata for both `.xlsx` and legacy `.xls` workbooks. Excluded `hidden` and `veryHidden` worksheets from automatic selection (even if a hidden sheet is first or named `"Glossary"`), preferred a visible `"Glossary"` sheet or otherwise the first visible non-`"Metadata"` data sheet, failed closed when all worksheets are hidden/veryHidden, reported skipped hidden sheets transparently in `grid.note`, and kept formula/error security validation active across all worksheets including hidden ones.
+- **Underscore locale & remarks header auto-mapping (`src/domain/preview.ts`):** Normalized `_` to `-` when matching full locale column headings (`en_US`, `tr_TR`) against the active scope without cross-matching mismatched regions, and recognized `remark`/`remarks` as `Notes` aliases (preserving `definition` priority when both appear).
+- **Centralized release version (`package.json`, `package-lock.json`, `tests/unit/version.test.ts`):** Bumped release version to `2.1.3`.
+- **Synthetic regression & security tests (`tests/unit/v213-xlsx-compat-and-security.test.ts`, `tests/e2e/v213-xlsx-import-compat.spec.mjs`):** Added 10 unit/security tests and Chromium/WebKit browser E2E coverage (against real Web Worker + PostgreSQL) using synthetic fixtures only, verifying discarded-binary stripping, `[trash]` reference/bomb/tampering rejections, visible-sheet selection across `.xlsx` and `.xls`, all-hidden fail-closed rejection, hidden-sheet formula/error rejection, and Light/Dark responsive preview rendering.
+
+## [V2.1.2](https://github.com/fatihemres/UserGlossary/tree/v2.1.2) — 2027-01-02 (UX & release display improvements)
 
 Branched from released V2.1.1 (`616d30f5691ce7e733fc080a7efbdb69f54a42e4`, tag `v2.1.1`) without V2.2 features, Turnstile, dependency changes, Edge Function changes or database migrations:
 

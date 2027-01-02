@@ -1,6 +1,6 @@
 import * as X from 'xlsx'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
-import { checkedZip, exactString } from './ooxml'
+import { exactString, inspectCheckedZip, type SheetVisibility } from './ooxml'
 import {
   FormatError,
   grid,
@@ -190,7 +190,8 @@ function readValues(bytes: Uint8Array, legacy: boolean) {
       : 'File signature does not match Excel (.xlsx). Check the file extension or save as .xlsx.',
   )
 
-  const book = X.read(legacy ? bytes : checkedZip(bytes), {
+  const inspected = legacy ? null : inspectCheckedZip(bytes)
+  const book = X.read(legacy ? bytes : inspected!.zip, {
     cellFormula: true,
     bookVBA: true,
     cellHTML: false,
@@ -203,7 +204,7 @@ function readValues(bytes: Uint8Array, legacy: boolean) {
   )
   requireValid(book.SheetNames.length >= 1, 'Workbook does not contain any worksheets.')
 
-  // Guard every worksheet against formulas or formula errors (especially for legacy .xls).
+  // Guard every worksheet (including hidden ones) against formulas or formula errors.
   for (const sheetName of book.SheetNames) {
     const s = book.Sheets[sheetName]
     if (!s) continue
@@ -221,10 +222,53 @@ function readValues(bytes: Uint8Array, legacy: boolean) {
     }
   }
 
-  // Prefer a worksheet named "Glossary" (case-insensitive), otherwise import the first sheet.
-  const targetSheetName =
-    book.SheetNames.find((n) => n.trim().toLowerCase() === 'glossary') ?? book.SheetNames[0]
-  const sheet = book.Sheets[targetSheetName]
+  // Resolve sheet visibility fail-closed across both OOXML xl/workbook.xml and SheetJS metadata.
+  const wbSheets = book.Workbook?.Sheets ?? []
+  const resolvedSheets = book.SheetNames.map((sheetName, idx) => {
+    const sheet = book.Sheets[sheetName]
+    const wbMeta =
+      wbSheets[idx]?.name === sheetName
+        ? wbSheets[idx]
+        : wbSheets.find((entry) => entry?.name === sheetName) ?? wbSheets[idx]
+    const sheetJsHidden = Number(wbMeta?.Hidden ?? 0)
+    const xmlMeta = inspected
+      ? inspected.sheets[idx]?.name === sheetName
+        ? inspected.sheets[idx]
+        : inspected.sheets.find((entry) => entry.name === sheetName) ??
+          (inspected.sheets.length === book.SheetNames.length ? inspected.sheets[idx] : undefined)
+      : undefined
+    const xmlHidden = inspected ? !xmlMeta || xmlMeta.state !== 'visible' : false
+    const visibility: SheetVisibility =
+      sheetJsHidden === 2 || xmlMeta?.state === 'veryHidden'
+        ? 'veryHidden'
+        : sheetJsHidden !== 0 || xmlHidden
+          ? 'hidden'
+          : 'visible'
+    return {
+      name: sheetName,
+      sheet,
+      visibility,
+      isDataSheet: Boolean(sheet && !sheet['!type']),
+    }
+  })
+
+  const hiddenCount = resolvedSheets.filter((s) => s.visibility !== 'visible').length
+  const visibleDataSheets = resolvedSheets.filter((s) => s.visibility === 'visible' && s.isDataSheet)
+  requireValid(
+    visibleDataSheets.length >= 1,
+    hiddenCount > 0
+      ? 'Workbook contains only hidden worksheets. Unhide the intended glossary worksheet in Excel and retry.'
+      : 'Workbook does not contain any visible data worksheets.',
+  )
+
+  // Prefer a visible worksheet named "Glossary" (case-insensitive), otherwise the first visible
+  // non-Metadata data sheet. Never silently import hidden or veryHidden worksheets.
+  const selected =
+    visibleDataSheets.find((s) => s.name.trim().toLowerCase() === 'glossary') ??
+    visibleDataSheets.find((s) => s.name.trim().toLowerCase() !== 'metadata') ??
+    visibleDataSheets[0]
+  const targetSheetName = selected.name
+  const sheet = selected.sheet!
   requireValid(sheet && !sheet['!type'], `Worksheet "${targetSheetName}" is not a standard data sheet.`)
 
   if (sheet['!merges'] && sheet['!merges'].length > 0) {
@@ -297,11 +341,20 @@ function readValues(bytes: Uint8Array, legacy: boolean) {
 
   const exactV2 = JSON.stringify(columns) === JSON.stringify(headers)
   const exactV1 = JSON.stringify(columns) === JSON.stringify(v1Headers)
+  const isStandardExportPair =
+    hiddenCount === 0 &&
+    book.SheetNames.length === 2 &&
+    targetSheetName.trim().toLowerCase() === 'glossary' &&
+    book.SheetNames[1] === 'Metadata'
+  const hiddenLabel = `${hiddenCount} hidden ${hiddenCount === 1 ? 'sheet' : 'sheets'} skipped`
   const extraSheetsNote =
-    book.SheetNames.length > 1 &&
-    !(book.SheetNames.length === 2 && book.SheetNames[1] === 'Metadata')
-      ? `Imported worksheet "${targetSheetName}" (${book.SheetNames.length} sheets in workbook).`
-      : undefined
+    hiddenCount > 0
+      ? visibleDataSheets.length > 1
+        ? `Imported worksheet "${targetSheetName}" (${visibleDataSheets.length} visible sheets in workbook; ${hiddenLabel}).`
+        : `Imported worksheet "${targetSheetName}" (${hiddenLabel}).`
+      : book.SheetNames.length > 1 && !isStandardExportPair
+        ? `Imported worksheet "${targetSheetName}" (${book.SheetNames.length} sheets in workbook).`
+        : undefined
 
   return grid(matrix, columns, exactV2 || exactV1, { note: extraSheetsNote })
 }

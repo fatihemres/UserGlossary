@@ -21,9 +21,44 @@ const DANGEROUS_FORMULA_EXPR =
 const BENIGN_NON_XML_PART =
   /^(?:xl\/printerSettings\/[\w.-]+\.bin|docProps\/thumbnail\.[a-z0-9]+|xl\/media\/[^/]+|xl\/drawings\/[^/]+\.vml)$/i
 
+// Unreferenced OPC trash tombstones written by Microsoft Office / Excel incremental saves
+// (e.g. [trash]/0000.dat). Validated for ZIP bounds/budget/CRC during unpack, verified to be
+// unreferenced by [Content_Types].xml and all .rels parts, and stripped before SheetJS.
+const TRASH_PART_PREFIX = /^\[trash\]\//i
+const UNREFERENCED_TRASH_PART = /^\[trash\]\/[0-9a-f]{4,8}\.dat$/i
+const TRASH_REF_SEGMENT = /(?:^|\/)\[trash\](?:\/|$)/i
+
 const MACRO_PATH = /(?:^|\/)(?:vbaProject\.bin|vbaData\.xml|macrosheets\/|dialogsheets\/)/i
 const EMBEDDED_PATH = /(?:^|\/)(?:embeddings\/|activeX\/|ctrlProps\/)/i
 const EXTERNAL_PATH = /(?:^|\/)(?:externalLinks\/|connections\.xml|queryTables\/)/i
+
+export type SheetVisibility = 'visible' | 'hidden' | 'veryHidden'
+
+export type WorkbookSheetMeta = {
+  name: string
+  state: SheetVisibility
+}
+
+export type CheckedZipResult = {
+  zip: Uint8Array
+  sheets: WorkbookSheetMeta[]
+  discardedTrashParts: string[]
+}
+
+function referencesTrash(raw: string): boolean {
+  let current = raw.trim().replace(/\\/g, '/')
+  for (let i = 0; i < 3; i++) {
+    if (TRASH_REF_SEGMENT.test(current)) return true
+    try {
+      const decoded = decodeURIComponent(current).replace(/\\/g, '/')
+      if (decoded === current) break
+      current = decoded
+    } catch {
+      return /(?:^|\/)(?:\[|%5b)trash(?:\]|%5d)(?:\/|$)/i.test(current)
+    }
+  }
+  return TRASH_REF_SEGMENT.test(current)
+}
 
 function hasControlChar(s: string) {
   for (let i = 0; i < s.length; i++) {
@@ -150,7 +185,12 @@ function unpack(bytes: Uint8Array) {
   return files
 }
 
-function inspectXml(name: string, value: Uint8Array) {
+type XmlInspectState = {
+  sheets: WorkbookSheetMeta[]
+  hasDatDefaultContentType: boolean
+}
+
+function inspectXml(name: string, value: Uint8Array, state: XmlInspectState) {
   const encoding =
     value[0] === 255 && value[1] === 254
       ? 'utf-16le'
@@ -158,10 +198,12 @@ function inspectXml(name: string, value: Uint8Array) {
         ? 'utf-16be'
         : 'utf-8'
   const text = new TextDecoder(encoding, { fatal: true }).decode(value)
+  const lowerName = name.toLowerCase()
+  const isWorkbook = lowerName === 'xl/workbook.xml'
   const isWorksheet = /^xl\/worksheets\/[^/]+\.xml$/i.test(name)
   const isWorksheetRels = /^xl\/worksheets\/_rels\/[^/]+\.rels$/i.test(name)
   const isRels = /\.rels$/i.test(name)
-  const isContentTypes = name.toLowerCase() === '[content_types].xml'
+  const isContentTypes = lowerName === '[content_types].xml'
 
   const parser = new SaxesParser({ xmlns: true })
   const stack: string[] = []
@@ -196,6 +238,18 @@ function inspectXml(name: string, value: Uint8Array) {
     const lower = local.toLowerCase()
     if (isWorksheet && lower === 'c') {
       currentCellRef = attributes.r?.value?.trim() ?? ''
+    }
+
+    if (isWorkbook && lower === 'sheet' && stack.includes('sheets')) {
+      const sheetName = attributes.name?.value ?? ''
+      const rawState = (attributes.state?.value ?? '').trim().toLowerCase()
+      const visibility: SheetVisibility =
+        !rawState || rawState === 'visible'
+          ? 'visible'
+          : rawState === 'veryhidden'
+            ? 'veryHidden'
+            : 'hidden'
+      state.sheets.push({ name: sheetName, state: visibility })
     }
 
     // Always block embedded objects, ActiveX controls, scripts, DDE/OLE links, external workbook refs & table formulas.
@@ -258,6 +312,11 @@ function inspectXml(name: string, value: Uint8Array) {
         `Workbook contains unsafe active or external relationship (${relType}) in ${name}. Remove macros, embedded objects, or external links and retry.`,
       )
 
+      requireValid(
+        !referencesTrash(relTarget),
+        `Workbook contains an unsafe reference to discarded package content (${relTarget}) in ${name}. Save a fresh .xlsx copy and retry.`,
+      )
+
       if (targetMode !== 'internal') {
         // Allow ONLY benign http(s)/mailto cell hyperlinks inside worksheet rels (stripped on import; never executed).
         const benignCellHyperlink =
@@ -276,6 +335,16 @@ function inspectXml(name: string, value: Uint8Array) {
         )
       }
     } else if (isContentTypes) {
+      if (lower === 'override') {
+        const partName = (attributes.PartName?.value ?? '').trim()
+        requireValid(
+          !referencesTrash(partName),
+          `Workbook declares an unsafe reference to discarded package content (${partName}) in [Content_Types].xml. Save a fresh .xlsx copy and retry.`,
+        )
+      }
+      if (lower === 'default' && (attributes.Extension?.value ?? '').trim().toLowerCase() === 'dat') {
+        state.hasDatDefaultContentType = true
+      }
       for (const attr of Object.values(attributes)) {
         const field = attr.local.toLowerCase()
         const v = attr.value.trim()
@@ -364,7 +433,7 @@ function inspectXml(name: string, value: Uint8Array) {
   return new TextEncoder().encode(text.replace(/^<\?xml\s.*?\?>/s, ''))
 }
 
-export function checkedZip(bytes: Uint8Array) {
+export function inspectCheckedZip(bytes: Uint8Array): CheckedZipResult {
   const files = unpack(bytes)
   requireValid(
     files['xl/workbook.xml'] && files['[Content_Types].xml'] && files['_rels/.rels'],
@@ -372,6 +441,8 @@ export function checkedZip(bytes: Uint8Array) {
   )
 
   const safeFiles: Record<string, Uint8Array> = Object.create(null)
+  const xmlState: XmlInspectState = { sheets: [], hasDatDefaultContentType: false }
+  const discardedTrashParts: string[] = []
   let total = 0
 
   for (const [name, value] of Object.entries(files)) {
@@ -389,9 +460,20 @@ export function checkedZip(bytes: Uint8Array) {
       `Workbook contains unsafe external links or data connections (${name}). Break external links and save a values-only copy.`,
     )
 
+    if (TRASH_PART_PREFIX.test(name)) {
+      requireValid(
+        UNREFERENCED_TRASH_PART.test(name),
+        `Workbook contains an unsafe or unsupported file (${name}). Remove formulas, macros, embedded objects, or links and retry.`,
+      )
+      // Verified for ZIP bounds, expansion budget & CRC during unpack; stripped so discarded binary
+      // content never enters the repacked archive or reaches SheetJS.
+      discardedTrashParts.push(name)
+      continue
+    }
+
     const isXml = /\.(xml|rels)$/i.test(name)
     if (isXml) {
-      const normalized = inspectXml(name, value)
+      const normalized = inspectXml(name, value, xmlState)
       safeFiles[name] = normalized
       total += normalized.length
       requireValid(total <= budget, tooLarge)
@@ -405,7 +487,21 @@ export function checkedZip(bytes: Uint8Array) {
       )
     }
   }
-  return zipSync(safeFiles, { level: 0 })
+
+  requireValid(
+    !(discardedTrashParts.length > 0 && xmlState.hasDatDefaultContentType),
+    'Workbook declares a content type for discarded .dat package entries in [Content_Types].xml. Save a fresh .xlsx copy and retry.',
+  )
+
+  return {
+    zip: zipSync(safeFiles, { level: 0 }),
+    sheets: xmlState.sheets,
+    discardedTrashParts,
+  }
+}
+
+export function checkedZip(bytes: Uint8Array) {
+  return inspectCheckedZip(bytes).zip
 }
 
 // SheetJS normalizes decoded CRLF to LF. Read the original text runs when

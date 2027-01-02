@@ -11,7 +11,7 @@ describe('centralized application version', () => {
       readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf8'),
     ) as { version: string; packages: { '': { version: string } } }
 
-    expect(pkg.version).toBe('2.1.2')
+    expect(pkg.version).toBe('2.1.3')
     expect(lock.version).toBe(pkg.version)
     expect(lock.packages[''].version).toBe(pkg.version)
     expect(APP_VERSION).toBe(pkg.version)
@@ -19,9 +19,9 @@ describe('centralized application version', () => {
   })
 
   it('formats valid semantic versions and rejects malformed inputs', () => {
-    expect(formatAppVersion('2.1.2')).toBe('v2.1.2')
-    expect(formatAppVersion('v2.1.2')).toBe('v2.1.2')
-    expect(formatAppVersion(' V2.1.2-rc.1 ')).toBe('v2.1.2-rc.1')
+    expect(formatAppVersion('2.1.3')).toBe('v2.1.3')
+    expect(formatAppVersion('v2.1.3')).toBe('v2.1.3')
+    expect(formatAppVersion(' V2.1.3-rc.1 ')).toBe('v2.1.3-rc.1')
     expect(() => formatAppVersion('')).toThrow(/Invalid application version/)
     expect(() => formatAppVersion('   ')).toThrow(/Invalid application version/)
     expect(() => formatAppVersion('2.1')).toThrow(/Invalid application version/)
