@@ -5,6 +5,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { checkedZip, inspectCheckedZip } from '../../src/formats/ooxml'
 import { parseWorkbook } from '../../src/formats/excel'
 import { FIELD_INDEX, mapping, preview } from '../../src/domain/preview'
+import { headers } from '../../src/formats/common'
 import { DEFAULT_CATEGORY_ID, type Snapshot } from '../../src/domain/model'
 import type { Scope } from '../../src/domain/glossary'
 
@@ -43,6 +44,7 @@ function escapeXmlAttr(value: string): string {
 function buildSyntheticXlsx(
   sheets: SyntheticSheetSpec[],
   extraFiles?: Record<string, Uint8Array>,
+  options?: { includeSharePointCustomXml?: boolean },
 ): Uint8Array {
   const book = X.utils.book_new()
   for (const spec of sheets) {
@@ -65,6 +67,48 @@ function buildSyntheticXlsx(
   files['xl/workbook.xml'] = strToU8(wbXml)
 
   const merged: Record<string, Uint8Array> = { ...files }
+
+  if (options?.includeSharePointCustomXml) {
+    merged['[Content_Types].xml'] = strToU8(
+      strFromU8(merged['[Content_Types].xml']).replace(
+        '</Types>',
+        '<Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>' +
+          '<Override PartName="/customXml/itemProps2.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/>' +
+          '<Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/>' +
+          '</Types>',
+      ),
+    )
+    merged['xl/_rels/workbook.xml.rels'] = strToU8(
+      strFromU8(merged['xl/_rels/workbook.xml.rels']).replace(
+        '</Relationships>',
+        '<Relationship Id="rIdCxml1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/>' +
+          '<Relationship Id="rIdCxml2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item2.xml"/>' +
+          '</Relationships>',
+      ),
+    )
+    merged['customXml/item1.xml'] = strToU8(
+      '<?xml version="1.0" encoding="utf-8"?><ct:contentTypeSchema xmlns:ct="http://schemas.microsoft.com/office/2006/metadata/contentType"/>',
+    )
+    merged['customXml/item2.xml'] = strToU8(
+      '<?mso-contentType?><FormTemplates xmlns="http://schemas.microsoft.com/sharepoint/v3/contenttype/forms"><Display>DocumentLibraryForm</Display><Edit>DocumentLibraryForm</Edit><New>DocumentLibraryForm</New></FormTemplates>',
+    )
+    merged['customXml/itemProps1.xml'] = strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="no"?><ds:datastoreItem ds:itemID="{11111111-1111-4111-8111-111111111111}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"/>',
+    )
+    merged['customXml/itemProps2.xml'] = strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="no"?><ds:datastoreItem ds:itemID="{22222222-2222-4222-8222-222222222222}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="http://schemas.microsoft.com/sharepoint/v3/contenttype/forms"/></ds:schemaRefs></ds:datastoreItem>',
+    )
+    merged['customXml/_rels/item1.xml.rels'] = strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps1.xml"/></Relationships>',
+    )
+    merged['customXml/_rels/item2.xml.rels'] = strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps2.xml"/></Relationships>',
+    )
+    merged['docProps/custom.xml'] = strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="ContentTypeId"><vt:lpwstr>0x010100TEST</vt:lpwstr></property></Properties>',
+    )
+  }
+
   if (extraFiles) {
     for (const [k, v] of Object.entries(extraFiles)) merged[k] = v
   }
@@ -96,7 +140,7 @@ function paddedMemberWorkbook(
   return new Uint8Array(data)
 }
 
-describe('V2.1.3 XLSX [trash]/0000.dat compatibility & binary-stripping security', () => {
+describe('V2.1.3 XLSX [trash]/0000.dat & Office SharePoint customXml compatibility and security', () => {
   const cleanThreeSheetSpec: SyntheticSheetSpec[] = [
     {
       name: 'Legacy Terms OLD',
@@ -111,9 +155,9 @@ describe('V2.1.3 XLSX [trash]/0000.dat compatibility & binary-stripping security
       name: 'Current Terms Sept 2025',
       state: 'visible',
       rows: [
-        ['en_US', 'tr_TR', 'Part of Speech', 'definition', 'remarks'],
+        ['en_US', 'tr_TR', 'part of speach', 'definition', 'remarks'],
         ['Calibration Frame', 'Kalibrasyon Çerçevesi', 'noun', 'Alignment reference\nLine 2', 'Translate'],
-        ['Beam Alignment\u00A0', 'Işın Hizalama', 'noun', 'Unicode Türkçe · Αθήνα · مرحبا', ''],
+        ['Beam Alignment\u00A0', 'Işın Hizalama', 'noun', 'Unicode Türkçe · Αθήνα · مرحبا', 'DNT note'],
         ['Untranslated Row', '', 'adjective', 'Missing target test', ''],
       ],
     },
@@ -127,18 +171,22 @@ describe('V2.1.3 XLSX [trash]/0000.dat compatibility & binary-stripping security
     },
   ]
 
-  it('accepts unreferenced [trash]/0000.dat (and multiple hex .dat trash entries), strips all discarded binary bytes before SheetJS, and imports only the visible worksheet', () => {
+  it('strips unreferenced [trash]/XXXX.dat and SharePoint customXml metadata before SheetJS, imports only the visible worksheet, and preserves all raw columns for manual mapping', () => {
     const discardedBinary = new Uint8Array([
       0x50, 0x4b, 0x03, 0x04, 0xd0, 0xcf, 0x11, 0xe0, 0x00, 0xff, 0xfe,
       ...strToU8('<f>WEBSERVICE("https://evil.test")</f><!DOCTYPE x>'),
     ])
-    const bytes = buildSyntheticXlsx(cleanThreeSheetSpec, {
-      '[trash]/0000.dat': discardedBinary,
-      '[trash]/0001.dat': new Uint8Array(0),
-      '[TRASH]/00AF.DAT': new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
-    })
+    const bytes = buildSyntheticXlsx(
+      cleanThreeSheetSpec,
+      {
+        '[trash]/0000.dat': discardedBinary,
+        '[trash]/0001.dat': new Uint8Array(0),
+        '[TRASH]/00AF.DAT': new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+      },
+      { includeSharePointCustomXml: true },
+    )
 
-    // Prove discarded binary content NEVER survives checkedZip() / inspectCheckedZip() into the repacked ZIP passed to SheetJS
+    // Prove discarded binary [trash] AND Office customXml metadata NEVER survive into the repacked ZIP passed to SheetJS
     const inspected = inspectCheckedZip(bytes)
     expect(inspected.discardedTrashParts).toEqual([
       '[trash]/0000.dat',
@@ -147,38 +195,132 @@ describe('V2.1.3 XLSX [trash]/0000.dat compatibility & binary-stripping security
     ])
     const repackedEntries = Object.keys(unzipSync(inspected.zip))
     expect(repackedEntries.some((p) => /trash|\.dat$/i.test(p))).toBe(false)
-    expect(Object.keys(unzipSync(checkedZip(bytes))).some((p) => /trash|\.dat$/i.test(p))).toBe(false)
-    expect(strFromU8(inspected.zip)).not.toContain('WEBSERVICE')
+    expect(repackedEntries.some((p) => /^customxml\//i.test(p))).toBe(false)
+    expect(Object.keys(unzipSync(checkedZip(bytes))).some((p) => /trash|\.dat$|^customxml\//i.test(p))).toBe(false)
+    const repackedText = strFromU8(inspected.zip)
+    expect(repackedText).not.toContain('WEBSERVICE')
+    expect(repackedText).not.toContain('mso-contentType')
 
-    // Prove exact visible worksheet is imported and hidden/obsolete sheets are skipped
+    // Prove exact visible worksheet is imported with all 5 raw columns intact for manual mapping
     const parsed = parseWorkbook(bytes, false)
     expect(parsed.fixed).toBe(false)
     expect(parsed.note).toBe('Imported worksheet "Current Terms Sept 2025" (2 hidden sheets skipped).')
-    expect(parsed.columns).toEqual(['en_US', 'tr_TR', 'Part of Speech', 'definition', 'remarks'])
+    expect(parsed.columns).toEqual(['en_US', 'tr_TR', 'part of speach', 'definition', 'remarks'])
     expect(parsed.rows).toEqual([
       ['Calibration Frame', 'Kalibrasyon Çerçevesi', 'noun', 'Alignment reference\nLine 2', 'Translate'],
-      ['Beam Alignment\u00A0', 'Işın Hizalama', 'noun', 'Unicode Türkçe · Αθήνα · مرحبا', ''],
+      ['Beam Alignment\u00A0', 'Işın Hizalama', 'noun', 'Unicode Türkçe · Αθήνα · مرحبا', 'DNT note'],
       ['Untranslated Row', '', 'adjective', 'Missing target test', ''],
     ])
 
-    // Auto-maps underscore locale headers (en_US, tr_TR), POS, and definition -> Notes
-    const map = mapping(parsed, scope)
-    expect(map[FIELD_INDEX.source]).toBe(0)
-    expect(map[FIELD_INDEX.target]).toBe(1)
-    expect(map[FIELD_INDEX.partOfSpeech]).toBe(2)
-    expect(map[FIELD_INDEX.notes]).toBe(3)
+    // Preserve existing V2.1.2 manual mapping behavior (no customer-specific auto-mapping changes)
+    const defaultMap = mapping(parsed, scope)
+    expect(defaultMap[FIELD_INDEX.source]).toBe(-1)
+    expect(defaultMap[FIELD_INDEX.target]).toBe(-1)
+    expect(defaultMap[FIELD_INDEX.partOfSpeech]).toBe(-1)
+    expect(defaultMap[FIELD_INDEX.notes]).toBe(3)
 
-    const items = preview(parsed, map, snapshot, scope)
+    // Manual column mapping can select any raw column (including remarks or definition, and part of speach)
+    const manualMap = Array<number>(headers.length).fill(-1)
+    manualMap[FIELD_INDEX.source] = 0
+    manualMap[FIELD_INDEX.target] = 1
+    manualMap[FIELD_INDEX.partOfSpeech] = 2
+    manualMap[FIELD_INDEX.notes] = 4
+
+    const items = preview(parsed, manualMap, snapshot, scope)
     expect(items[0].error).toBe('')
     expect(items[0].term).toMatchObject({
       source: 'Calibration Frame',
       target: 'Kalibrasyon Çerçevesi',
       partOfSpeech: 'noun',
-      notes: 'Alignment reference\nLine 2',
+      notes: 'Translate',
     })
     expect(items[1].error).toBe('')
-    expect(items[1].term.notes).toBe('Unicode Türkçe · Αθήνα · مرحبا')
+    expect(items[1].term).toMatchObject({
+      source: 'Beam Alignment\u00A0',
+      target: 'Işın Hizalama',
+      partOfSpeech: 'noun',
+      notes: 'DNT note',
+    })
     expect(items[2].error).toBe('Target is required')
+  })
+
+  it('keeps strict XML security inside customXml/ and rejects non-empty or non-SharePoint processing instructions, misplaced PIs, DOCTYPE, external rels, active tags, and binaries', () => {
+    const baseBytes = buildSyntheticXlsx([cleanThreeSheetSpec[1]], undefined, {
+      includeSharePointCustomXml: true,
+    })
+    const baseFiles = unzipSync(baseBytes)
+
+    // 1. Non-empty <?mso-contentType ...?> body inside customXml/item2.xml rejected
+    const nonEmptyPi = zipSync({
+      ...baseFiles,
+      'customXml/item2.xml': strToU8(
+        '<?mso-contentType payload="1"?><FormTemplates xmlns="http://schemas.microsoft.com/sharepoint/v3/contenttype/forms"/>',
+      ),
+    })
+    expect(() => parseWorkbook(nonEmptyPi, false)).toThrow(/processing instruction/i)
+
+    // 2. Non-SharePoint PI inside customXml/item2.xml rejected
+    for (const pi of ['<?xml-stylesheet type="text/xsl" href="evil.xsl"?>', '<?php system("id"); ?>', '<?mso-application progid="Excel.Sheet"?>']) {
+      const otherPi = zipSync({
+        ...baseFiles,
+        'customXml/item2.xml': strToU8(
+          `${pi}<FormTemplates xmlns="http://schemas.microsoft.com/sharepoint/v3/contenttype/forms"/>`,
+        ),
+      })
+      expect(() => parseWorkbook(otherPi, false), pi).toThrow(/processing instruction/i)
+    }
+
+    // 3. <?mso-contentType?> nested inside root element (not document prolog) rejected
+    const nestedPi = zipSync({
+      ...baseFiles,
+      'customXml/item2.xml': strToU8(
+        '<FormTemplates xmlns="http://schemas.microsoft.com/sharepoint/v3/contenttype/forms"><?mso-contentType?></FormTemplates>',
+      ),
+    })
+    expect(() => parseWorkbook(nestedPi, false)).toThrow(/processing instruction/i)
+
+    // 4. <?mso-contentType?> outside customXml/item<N>.xml rejected (workbook, worksheet, itemProps, customXml/other.xml)
+    for (const [part, xml] of [
+      ['xl/workbook.xml', '<?mso-contentType?>' + strFromU8(baseFiles['xl/workbook.xml']).replace(/^<\?xml[^?]*\?>\s*/, '')],
+      ['xl/worksheets/sheet1.xml', '<?mso-contentType?>' + strFromU8(baseFiles['xl/worksheets/sheet1.xml']).replace(/^<\?xml[^?]*\?>\s*/, '')],
+      ['customXml/itemProps2.xml', '<?mso-contentType?><ds:datastoreItem xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"/>'],
+      ['customXml/other.xml', '<?mso-contentType?><root/>'],
+    ] as const) {
+      const misplacedPi = zipSync({ ...baseFiles, [part]: strToU8(xml) })
+      expect(() => parseWorkbook(misplacedPi, false), part).toThrow(/processing instruction/i)
+    }
+
+    // 5. DOCTYPE/XXE inside customXml/item2.xml still rejected
+    const doctypeCustomXml = zipSync({
+      ...baseFiles,
+      'customXml/item2.xml': strToU8(
+        '<?mso-contentType?><!DOCTYPE x [<!ENTITY e "boom">]><FormTemplates/>',
+      ),
+    })
+    expect(() => parseWorkbook(doctypeCustomXml, false)).toThrow(/DOCTYPE/i)
+
+    // 6. Active/script/oleObject tag inside customXml/item1.xml still rejected
+    const scriptCustomXml = zipSync({
+      ...baseFiles,
+      'customXml/item1.xml': strToU8('<root><script>alert(1)</script></root>'),
+    })
+    expect(() => parseWorkbook(scriptCustomXml, false)).toThrow(/unsafe or active content/i)
+
+    // 7. External relationship inside customXml/_rels/item1.xml.rels still rejected
+    const extCustomRel = zipSync({
+      ...baseFiles,
+      'customXml/_rels/item1.xml.rels': strToU8(
+        '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="https://evil.test/x.xml" TargetMode="External"/></Relationships>',
+      ),
+    })
+    expect(() => parseWorkbook(extCustomRel, false)).toThrow(/external link/i)
+
+    // 8. Non-XML binary file under customXml/ rejected
+    const binInCustomXml = zipSync({
+      ...baseFiles,
+      'customXml/payload.bin': new Uint8Array([1, 2, 3]),
+    })
+    expect(() => parseWorkbook(binInCustomXml, false)).toThrow(/unsafe or unsupported file/i)
   })
 
   it('rejects any [trash]/0000.dat entry referenced by .rels or [Content_Types].xml (including percent-, double-, entity-encoded, or backslash targets)', () => {
@@ -220,7 +362,7 @@ describe('V2.1.3 XLSX [trash]/0000.dat compatibility & binary-stripping security
       expect(() => parseWorkbook(wbRel, false), target).toThrow(/discarded package content|unsafe relationship/i)
     }
 
-    // 3. Referenced via [Content_Types].xml Override (raw and percent-encoded)
+    // 3. Referenced via [Content_Types].xml Override (raw, percent-encoded, backslash)
     for (const partName of ['/[trash]/0000.dat', '/%5btrash%5d/0000.dat', '\\[trash]\\0000.dat']) {
       const ctOverride = zipSync({
         ...baseFiles,
@@ -251,7 +393,6 @@ describe('V2.1.3 XLSX [trash]/0000.dat compatibility & binary-stripping security
     const baseBytes = buildSyntheticXlsx([cleanThreeSheetSpec[1]])
     const baseFiles = unzipSync(baseBytes)
 
-    // Non-matching paths under [trash]/ (even .xml / .rels) or nested under xl/
     for (const badPath of [
       '[trash]/0000.xml',
       '[trash]/0000.rels',
@@ -336,7 +477,7 @@ describe('V2.1.3 Worksheet visibility selection & fail-closed hidden-sheet prote
         name: 'R&D — Türkçe Sept 2025',
         state: 'visible',
         rows: [
-          ['en_US', 'tr_TR', 'remarks'],
+          ['en-US', 'tr-TR', 'Comment'],
           ['Active Term', 'Aktif Terim', 'Use in release notes'],
         ],
       },
@@ -537,22 +678,5 @@ describe('V2.1.3 Worksheet visibility selection & fail-closed hidden-sheet prote
     }
     const allHiddenXls = new Uint8Array(X.write(xlsBook, { bookType: 'xls', type: 'array' }))
     expect(() => parseWorkbook(allHiddenXls, true)).toThrow(/contains only hidden worksheets/i)
-  })
-
-  it('auto-maps underscore locale headers without cross-matching mismatched regional locales', () => {
-    const exactMatch = mapping(
-      { columns: ['en_US', 'tr_TR', 'remarks'], rows: [['A', 'B', 'Note']] },
-      { sourceLocale: 'en-US', targetLocale: 'tr-TR' },
-    )
-    expect(exactMatch[FIELD_INDEX.source]).toBe(0)
-    expect(exactMatch[FIELD_INDEX.target]).toBe(1)
-    expect(exactMatch[FIELD_INDEX.notes]).toBe(2)
-
-    const wrongRegion = mapping(
-      { columns: ['en_GB', 'tr_TR'], rows: [['A', 'B']] },
-      { sourceLocale: 'en-US', targetLocale: 'tr-TR' },
-    )
-    expect(wrongRegion[FIELD_INDEX.source]).toBe(-1)
-    expect(wrongRegion[FIELD_INDEX.target]).toBe(1)
   })
 })

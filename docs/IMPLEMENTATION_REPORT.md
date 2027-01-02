@@ -391,15 +391,17 @@ Resolved Astra's two remaining `tests/e2e/shell.spec.mjs` review items without c
 
 ## V2.1.3 XLSX import compatibility and hidden-sheet safety
 
-Branched from released V2.1.2 (`6ed297e8ddaef1be57a41a53c44ed770b0aad1dd`, tag `v2.1.2`) on `release/v2.1.3` in an isolated worktree without modifying dependencies, SQL migrations, Edge Functions, CI workflows, or the separate security worktree:
+Branched from released V2.1.2 (`6ed297e8ddaef1be57a41a53c44ed770b0aad1dd`, tag `v2.1.2`) on `release/v2.1.3` in an isolated worktree without modifying `src/domain/preview.ts` manual column mapping behavior, dependencies, SQL migrations, Edge Functions, CI workflows, or the separate security worktree:
 
 1. **Unreferenced `[trash]/XXXX.dat` OPC tombstones (`src/formats/ooxml.ts`):**
    - **Root cause:** `checkedZip()` rejected valid Office Open XML workbooks containing unreferenced incremental-save trash tombstones (such as `[trash]/0000.dat`) with `"Workbook contains an unsafe or unsupported file ([trash]/0000.dat)..."`.
    - **Fix:** Added `inspectCheckedZip()` (wrapped by `checkedZip()`) that validates every `[trash]/...` entry through `unpack()` first (preserving the 16 MiB raw limit, 48 MiB expanded budget, 200-member cap, declared-size check, CRC32 check, and non-overlapping span check), allows only strict flat hex-numbered `/^\[trash\]\/[0-9a-f]{4,8}\.dat$/i` entries to be discarded before repacking, never copies discarded binary bytes into `safeFiles` or passes them to SheetJS (`X.read`), and fails closed if any `.rels` `Target` or `[Content_Types].xml` `Override PartName` references `[trash]` (including percent-, double-, XML-entity-encoded, or backslash variants), if `[Content_Types].xml` declares `<Default Extension="dat">` alongside `[trash]` entries, or if any other path under `[trash]/` (including `.xml`, `.rels`, `.bin`, or subdirectories) appears.
-2. **Visible-worksheet selection & hidden-sheet safety (`src/formats/ooxml.ts`, `src/formats/excel.ts`):**
+2. **SharePoint / Office `customXml` metadata compatibility & stripping (`src/formats/ooxml.ts`):**
+   - **Root cause:** Microsoft 365 / SharePoint Excel workbooks include `customXml/item<N>.xml` containing the standard empty document-prolog marker `<?mso-contentType?><FormTemplates xmlns="http://schemas.microsoft.com/sharepoint/v3/contenttype/forms">...`, which previously triggered `inspectXml`'s unconditional XML processing-instruction rejection.
+   - **Fix:** Continued full XML inspection of every `customXml/*.xml` and `customXml/_rels/*.rels` part (preserving DOCTYPE/XXE, external relationship, `[trash]` reference, active/script/object tag, and binary-file rejection), permitted only the exact empty document-prolog `<?mso-contentType?>` marker strictly inside `customXml/item<N>.xml`, and stripped all `customXml/*` parts from `safeFiles` after inspection so unused Office metadata never enters the repacked archive or reaches SheetJS.
+3. **Visible-worksheet selection & hidden-sheet safety (`src/formats/ooxml.ts`, `src/formats/excel.ts`):**
    - **Root cause:** `readValues()` selected `book.SheetNames[0]` whenever no sheet was named `"Glossary"`, silently importing a hidden/obsolete first worksheet instead of the visible target worksheet.
-   - **Fix:** Parsed `<sheet name state>` visibility directly from `xl/workbook.xml` via `SaxesParser` (case-insensitive fail-closed: only omitted or `"visible"` counts as visible) and combined it fail-closed with SheetJS `book.Workbook?.Sheets` visibility metadata across both `.xlsx` and legacy `.xls`. Excluded `hidden` and `veryHidden` sheets from selection (even if named `"Glossary"`), rejected workbooks with zero visible data sheets (`"Workbook contains only hidden worksheets..."`), preferred a visible `"Glossary"` tab or otherwise the first visible non-`"Metadata"` data tab, reported skipped hidden sheet counts transparently in `grid.note`, and kept formula/error security validation enforced across all worksheets including hidden ones.
-3. **Underscore locale & remarks column auto-mapping (`src/domain/preview.ts`):** Normalized `_` to `-` when matching full locale column headers (e.g. `en_US`, `tr_TR`) against the active scope without cross-matching different regions, and added `remark`/`remarks` to `Notes` aliases after `definition`.
+   - **Fix:** Parsed `<sheet name state>` visibility directly from `xl/workbook.xml` via `SaxesParser` (case-insensitive fail-closed: only omitted or `"visible"` counts as visible) and combined it fail-closed with SheetJS `book.Workbook?.Sheets` visibility metadata across both `.xlsx` and legacy `.xls`. Excludes `hidden` and `veryHidden` sheets from selection (even if named `"Glossary"`), rejects workbooks with zero visible data sheets (`"Workbook contains only hidden worksheets..."`), prefers a visible `"Glossary"` tab or otherwise the first visible non-`"Metadata"` data tab, reports skipped hidden sheet counts transparently in `grid.note`, preserves all raw column headers and cell values for existing manual column mapping (`src/domain/preview.ts` unchanged from `v2.1.2`), and keeps formula/error security validation enforced across all worksheets including hidden ones.
 4. **Version bump:** Updated `package.json`, `package-lock.json`, and `tests/unit/version.test.ts` to `2.1.3`.
 
 ### V2.1.3 local validation evidence (Node `v24.24.0`, macOS ARM64, synthetic fixtures only, zero retries)
@@ -409,12 +411,12 @@ Branched from released V2.1.2 (`6ed297e8ddaef1be57a41a53c44ed770b0aad1dd`, tag `
 | `npm ci` (clean lockfile install in isolated `UserGlossary-v213` worktree) | Passed (`213` packages installed from existing lockfile) |
 | `npm run lint` | Passed (`eslint .`, 0 errors/warnings) |
 | `npm run typecheck` | Passed (`tsc --noEmit`) |
-| `npm test` | Passed: `7/7` Node domain tests + `106/106` Vitest unit/security tests (`17` files, including `10/10` new tests in `tests/unit/v213-xlsx-compat-and-security.test.ts`) |
+| `npm test` | Passed: `7/7` Node domain tests + `106/106` Vitest unit/security tests (`17` files, including `10/10` tests in `tests/unit/v213-xlsx-compat-and-security.test.ts`) |
 | `npm run test:db` | Passed: `34/34` disposable PostgreSQL 17 integration tests |
 | `npm run test:backup` | Passed: `1/1` logical `pg_dump` / `pg_restore` drill |
-| `npm run build` | Passed (`485 ms`, `dist/assets/index-BKrBKtwr.js`, `dist/assets/workbook.worker-DeHVQ9jg.js`) |
-| `npm run test:smoke` | Passed: `2/2` (Chromium + WebKit, `12.7 s`, zero retries) |
-| `tests/e2e/v213-xlsx-import-compat.spec.mjs --retries=0` (with screenshot capture) | Passed: `2/2` (Chromium + WebKit, `8.2 s`); visually verified Light & Dark Import previews across desktop (`1360×900`), tablet (`820×900`), and mobile (`390×844`) with zero clipping, overflow, or console/page errors |
-| `npm run test:e2e -- --retries=0` | Passed: `134/134` (`67` per engine across Chromium & WebKit, `4.5 m`, zero retries) |
+| `npm run build` | Passed (`dist/assets/index-*.js`, `dist/assets/workbook.worker-*.js`) |
+| `npm run test:smoke` | Passed: `2/2` (Chromium + WebKit, zero retries) |
+| `tests/e2e/v213-xlsx-import-compat.spec.mjs --retries=0` (with screenshot capture) | Passed: `2/2` (Chromium + WebKit); visually verified Light & Dark manual column-mapping previews across desktop (`1360×900`), tablet (`820×900`), and mobile (`390×844`) with zero clipping, overflow, or console/page errors |
+| `npm run test:e2e -- --retries=0` | Passed: `134/134` (`67` per engine across Chromium & WebKit, zero retries) |
 
 **Limitations & remaining gates:** Local validation covers Playwright Chromium and WebKit on macOS ARM64 using synthetic fixtures only. Independent Astra review, hosted four-platform Release Qualification (Ubuntu, Windows, macOS ARM64, macOS Intel, `npm audit`, CodeQL), native OS/branded-browser verification, staging deployment, and production deployment remain open. No push, tag, deployment, or CI dispatch was executed.

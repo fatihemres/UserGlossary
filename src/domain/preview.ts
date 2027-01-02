@@ -53,16 +53,7 @@ const HEADER_ALIASES: Record<number, readonly string[]> = {
   [FIELD_INDEX.ex3Target]: ['example 3 target', 'example 3 tgt', 'example 3'],
   [FIELD_INDEX.ex4Source]: ['example 4 source', 'example 4 src'],
   [FIELD_INDEX.ex4Target]: ['example 4 target', 'example 4 tgt', 'example 4'],
-  [FIELD_INDEX.notes]: [
-    'notes',
-    'note',
-    'comment',
-    'comments',
-    'description',
-    'definition',
-    'remark',
-    'remarks',
-  ],
+  [FIELD_INDEX.notes]: ['notes', 'note', 'comment', 'comments', 'description', 'definition'],
   [FIELD_INDEX.account]: ['account', 'client', 'customer'],
   [FIELD_INDEX.sourceLocale]: ['source locale', 'source language', 'source lang'],
   [FIELD_INDEX.targetLocale]: ['target locale', 'target language', 'target lang'],
@@ -87,9 +78,7 @@ export function mapping(grid: Grid, scope?: Pick<Scope, 'sourceLocale' | 'target
       const targetLoc = (i === FIELD_INDEX.source ? scope.sourceLocale : scope.targetLocale).toLowerCase()
       const langOnly = targetLoc.split('-')[0]
       const locPos = normalizedCols.findIndex(
-        (c, idx) =>
-          !used.has(idx) &&
-          (c === targetLoc || c.replace(/_/g, '-') === targetLoc || c === langOnly),
+        (c, idx) => !used.has(idx) && (c === targetLoc || c === langOnly),
       )
       if (locPos >= 0) {
         used.add(locPos)

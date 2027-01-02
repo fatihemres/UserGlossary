@@ -28,6 +28,12 @@ const TRASH_PART_PREFIX = /^\[trash\]\//i
 const UNREFERENCED_TRASH_PART = /^\[trash\]\/[0-9a-f]{4,8}\.dat$/i
 const TRASH_REF_SEGMENT = /(?:^|\/)\[trash\](?:\/|$)/i
 
+// SharePoint / Microsoft 365 document-library metadata parts under customXml/.
+// Validated via strict XML inspection (allowing only the empty <?mso-contentType?> marker
+// inside customXml/item<N>.xml) and then stripped so unused Office metadata never reaches SheetJS.
+const CUSTOM_XML_PREFIX = /^customXml\//i
+const CUSTOM_XML_ITEM = /^customXml\/item\d+\.xml$/i
+
 const MACRO_PATH = /(?:^|\/)(?:vbaProject\.bin|vbaData\.xml|macrosheets\/|dialogsheets\/)/i
 const EMBEDDED_PATH = /(?:^|\/)(?:embeddings\/|activeX\/|ctrlProps\/)/i
 const EXTERNAL_PATH = /(?:^|\/)(?:externalLinks\/|connections\.xml|queryTables\/)/i
@@ -202,11 +208,13 @@ function inspectXml(name: string, value: Uint8Array, state: XmlInspectState) {
   const isWorkbook = lowerName === 'xl/workbook.xml'
   const isWorksheet = /^xl\/worksheets\/[^/]+\.xml$/i.test(name)
   const isWorksheetRels = /^xl\/worksheets\/_rels\/[^/]+\.rels$/i.test(name)
+  const isCustomXmlItem = CUSTOM_XML_ITEM.test(name)
   const isRels = /\.rels$/i.test(name)
   const isContentTypes = lowerName === '[content_types].xml'
 
   const parser = new SaxesParser({ xmlns: true })
   const stack: string[] = []
+  let seenRoot = false
   let currentCellRef = ''
   let captureKind: '' | 'definedName' | 'ruleFormula' = ''
   let captured = ''
@@ -228,13 +236,16 @@ function inspectXml(name: string, value: Uint8Array, state: XmlInspectState) {
       `Workbook contains unsafe XML (DOCTYPE/entity declaration) in ${name}. Save a fresh values-only copy and retry.`,
     ),
   )
-  parser.on('processinginstruction', () =>
+  parser.on('processinginstruction', ({ target, body }) => {
+    const benignSharePointContentTypeMarker =
+      isCustomXmlItem && !seenRoot && target === 'mso-contentType' && body.trim() === ''
     requireValid(
-      false,
+      benignSharePointContentTypeMarker,
       `Workbook contains unsafe XML (processing instruction) in ${name}. Save a fresh values-only copy and retry.`,
-    ),
-  )
+    )
+  })
   parser.on('opentag', ({ local, attributes }) => {
+    seenRoot = true
     const lower = local.toLowerCase()
     if (isWorksheet && lower === 'c') {
       currentCellRef = attributes.r?.value?.trim() ?? ''
@@ -474,6 +485,11 @@ export function inspectCheckedZip(bytes: Uint8Array): CheckedZipResult {
     const isXml = /\.(xml|rels)$/i.test(name)
     if (isXml) {
       const normalized = inspectXml(name, value, xmlState)
+      if (CUSTOM_XML_PREFIX.test(name)) {
+        // Validated strictly for XML safety above; strip unused SharePoint/Office customXml
+        // metadata so it never enters the repacked archive or reaches SheetJS.
+        continue
+      }
       safeFiles[name] = normalized
       total += normalized.length
       requireValid(total <= budget, tooLarge)
