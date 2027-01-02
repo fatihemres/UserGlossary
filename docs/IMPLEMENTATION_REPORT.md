@@ -371,3 +371,20 @@ Hosted Release Qualification run `53265435036` on `6d6c46b866bf3da92e007546f7860
 | `CI=true npm run test:e2e` | Passed: `132/132` (`66` per engine, `4.4 m`, zero retries) |
 
 Zero changes to application code (`src/`, `shell-worker.js`), dependencies, workflows, timeouts, retries, or assertion strength. Native hosted four-platform re-qualification and focused Astra review remain open.
+
+#### Follow-up shell-test isolation & controller-identity hardening (on top of `51d76cf9`)
+
+Resolved Astra's two remaining `tests/e2e/shell.spec.mjs` review items without changing any application code, dependencies, workflows, timeouts, or retries:
+
+1. **Separated PWA reopening from cache polling & verified exact controller identity:** Removed navigation inside `expect.poll` callbacks in both Test 1 (`static-only shell`) and `restart()` (Tests 2 & 3). Reopening now performs a single `goto(s.origin)` on a fresh tab, then verifies worker activation and exact controller object identity (`activeUrl`, `activeState: 'activated'`, `controllerUrl`, `controllerState: 'activated'`, and `controllerMatchesActive: controller === reg.active`) separately from cache retirement, login visibility, and `privacy()` checks. (Adding `controllerMatchesActive: true` also resolved a 1-in-60 WebKit race where `v1` and `v2` shared the `/sw.js` URL and `restart()` could otherwise proceed before `clients.claim()` transferred the controller from retiring `v1` to active `v2`.)
+2. **Isolated shell scenarios & request tracking (WebKit missing-asset root cause):** Confirmed that the intermittent WebKit `missing = ["/assets/workbook.worker-v2-BjOFqiNz.js"]` failure in Test 3 came from a departing WebKit context from prior Test 2 (`current = v2`) issuing a late `v2` asset request against the shared loopback server after Test 3's `beforeEach` reset `current = v1` and `missing.length = 0`. Replaced the shared server/globals with a per-scenario isolated `startScenario` Playwright fixture giving each test its own ephemeral loopback port/`origin`, unique Vite build bundles, isolated `current`/`fault` state, and isolated `missing` array (torn down after `context`/`page` close via fixture LIFO), preserving strict `expect(s.missing).toEqual([])` across all three scenarios.
+
+| Validation command (Node `v24.24.0`, zero retries) | Result |
+| --- | --- |
+| `CI=true npx playwright test tests/e2e/shell.spec.mjs --repeat-each=10 --retries=0` | Passed `60/60` (`30` Chromium + `30` WebKit, `2.7 m`, `0` missing-asset failures) |
+| `npm run lint`, `npm run typecheck` | Passed (0 errors/warnings) |
+| `npm run test` | Passed: `7/7` Node + `96/96` Vitest (`16` files) |
+| `npm run test:db`, `npm run test:backup` | Passed: `34/34` DB integrations, `1/1` backup/restore |
+| `npm run build` | Passed (byte-identical production bundle `dist/assets/index-CvBoQ8mz.js`) |
+| `CI=true npm run test:smoke` | Passed: `2/2` (`13.1 s`, Chromium + WebKit; an initial smoke attempt hit a brief host Wi-Fi drop showing `"Offline. Reconnect to sign in."` in Chromium before reconnecting) |
+| `CI=true npm run test:e2e` | Passed: `132/132` (`66` per engine, `4.4 m`, zero retries) |
